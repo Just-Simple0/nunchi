@@ -1,0 +1,402 @@
+//! SQLite ledger: tasks as a materialized view over an append-only event log,
+//! with trigram full-text search so Korean substrings match.
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, Value, ValueRef};
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
+
+use crate::model::{Event, EventKind, HistoryQuery, Task, TaskState};
+use crate::provider::ProviderEvent;
+use crate::{Error, Result};
+
+const SCHEMA_VERSION: i32 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE tasks (
+    id TEXT PRIMARY KEY,
+    agent TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    state TEXT NOT NULL,
+    result TEXT,
+    error TEXT,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+CREATE TABLE events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    kind TEXT NOT NULL,
+    text TEXT NOT NULL,
+    ts_ms INTEGER NOT NULL
+);
+CREATE INDEX events_by_task ON events(task_id, seq);
+CREATE VIRTUAL TABLE events_fts USING fts5(
+    text, content='events', content_rowid='seq', tokenize='trigram'
+);
+CREATE TRIGGER events_fts_insert AFTER INSERT ON events BEGIN
+    INSERT INTO events_fts(rowid, text) VALUES (new.seq, new.text);
+END;
+";
+
+const TASK_COLUMNS: &str = "id, agent, prompt, state, result, error, created_ms, updated_ms";
+
+/// The trigram tokenizer cannot match queries shorter than three characters.
+const MIN_FTS_CHARS: usize = 3;
+
+pub struct Ledger {
+    conn: Mutex<Connection>,
+}
+
+impl Ledger {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+        conn.pragma_update(None, "foreign_keys", true)?;
+        migrate(&conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    pub fn create_task(&self, agent: &str, prompt: &str) -> Result<Task> {
+        let task = Task {
+            id: uuid::Uuid::now_v7().to_string(),
+            agent: agent.to_owned(),
+            prompt: prompt.to_owned(),
+            state: TaskState::Submitted,
+            result: None,
+            error: None,
+            created_ms: now_ms(),
+            updated_ms: now_ms(),
+        };
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"),
+            params![
+                task.id,
+                task.agent,
+                task.prompt,
+                task.state,
+                task.result,
+                task.error,
+                task.created_ms,
+                task.updated_ms
+            ],
+        )?;
+        insert_event(&tx, &task.id, EventKind::Submitted, prompt, task.created_ms)?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    /// Appends the event and applies it to the task. A task in a terminal state
+    /// keeps its state; the event is still logged.
+    pub fn record(&self, task_id: &str, event: &ProviderEvent) -> Result<Task> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let current =
+            load_task(&tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
+        let now = now_ms();
+        insert_event(&tx, task_id, event.kind(), event.text(), now)?;
+        let task = if current.state.is_terminal() {
+            current
+        } else {
+            let next = apply(current, event, now);
+            tx.execute(
+                "UPDATE tasks SET state = ?2, result = ?3, error = ?4, updated_ms = ?5 WHERE id = ?1",
+                params![next.id, next.state, next.result, next.error, next.updated_ms],
+            )?;
+            next
+        };
+        tx.commit()?;
+        Ok(task)
+    }
+
+    pub fn task(&self, id: &str) -> Result<Option<Task>> {
+        load_task(&self.lock(), id)
+    }
+
+    /// The newest matching events, oldest first.
+    pub fn history(&self, query: &HistoryQuery) -> Result<Vec<Event>> {
+        let mut sql = String::from(
+            "SELECT e.seq, e.task_id, t.agent, e.kind, e.text, e.ts_ms
+             FROM events e JOIN tasks t ON t.id = e.task_id WHERE 1 = 1",
+        );
+        let mut args: Vec<Value> = Vec::new();
+        if let Some(agent) = &query.agent {
+            sql.push_str(" AND t.agent = ?");
+            args.push(agent.clone().into());
+        }
+        if let Some(search) = query
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if search.chars().count() >= MIN_FTS_CHARS {
+                sql.push_str(
+                    " AND e.seq IN (SELECT rowid FROM events_fts WHERE events_fts MATCH ?)",
+                );
+                args.push(fts_phrase(search).into());
+            } else {
+                sql.push_str(" AND e.text LIKE ? ESCAPE '\\'");
+                args.push(like_pattern(search).into());
+            }
+        }
+        sql.push_str(" ORDER BY e.seq DESC LIMIT ?");
+        args.push(i64::from(query.limit.clamp(1, 1000)).into());
+
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&sql)?;
+        let mut events = stmt
+            .query_map(params_from_iter(args.iter()), event_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        events.reverse();
+        Ok(events)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        // A panic mid-transaction rolls the transaction back when it drops,
+        // so a poisoned connection is still consistent.
+        self.conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+fn migrate(conn: &Connection) -> Result<()> {
+    let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    match version {
+        0 => {
+            conn.execute_batch(&format!(
+                "BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))?;
+            Ok(())
+        }
+        SCHEMA_VERSION => Ok(()),
+        newer => Err(Error::Config(format!(
+            "ledger schema version {newer} is newer than this build supports ({SCHEMA_VERSION})"
+        ))),
+    }
+}
+
+fn apply(mut task: Task, event: &ProviderEvent, now: i64) -> Task {
+    match event {
+        ProviderEvent::Delivered | ProviderEvent::Progress(_) => task.state = TaskState::Working,
+        ProviderEvent::Reply(text) => {
+            task.state = TaskState::Completed;
+            task.result = Some(text.clone());
+        }
+        ProviderEvent::Failed(reason) => {
+            task.state = TaskState::Failed;
+            task.error = Some(reason.clone());
+        }
+    }
+    task.updated_ms = now;
+    task
+}
+
+fn insert_event(
+    conn: &Connection,
+    task_id: &str,
+    kind: EventKind,
+    text: &str,
+    ts_ms: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO events (task_id, kind, text, ts_ms) VALUES (?1, ?2, ?3, ?4)",
+        params![task_id, kind, text, ts_ms],
+    )?;
+    Ok(())
+}
+
+fn load_task(conn: &Connection, id: &str) -> Result<Option<Task>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {TASK_COLUMNS} FROM tasks WHERE id = ?1"),
+            [id],
+            task_from_row,
+        )
+        .optional()?)
+}
+
+fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
+    Ok(Task {
+        id: row.get(0)?,
+        agent: row.get(1)?,
+        prompt: row.get(2)?,
+        state: row.get(3)?,
+        result: row.get(4)?,
+        error: row.get(5)?,
+        created_ms: row.get(6)?,
+        updated_ms: row.get(7)?,
+    })
+}
+
+fn event_from_row(row: &Row<'_>) -> rusqlite::Result<Event> {
+    Ok(Event {
+        seq: row.get(0)?,
+        task_id: row.get(1)?,
+        agent: row.get(2)?,
+        kind: row.get(3)?,
+        text: row.get(4)?,
+        ts_ms: row.get(5)?,
+    })
+}
+
+/// Quotes user input as one FTS5 phrase so its punctuation is not query syntax.
+fn fts_phrase(search: &str) -> String {
+    format!("\"{}\"", search.replace('"', "\"\""))
+}
+
+fn like_pattern(search: &str) -> String {
+    let escaped = search
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
+fn now_ms() -> i64 {
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock is before 1970");
+    i64::try_from(since_epoch.as_millis()).expect("timestamp fits in i64")
+}
+
+macro_rules! sql_text_enum {
+    ($ty:ty) => {
+        impl ToSql for $ty {
+            fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
+                self.as_str().to_sql(target)
+            }
+        }
+
+        impl FromSql for $ty {
+            fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+                let text = value.as_str()?;
+                <$ty>::parse(text).ok_or_else(|| {
+                    FromSqlError::Other(format!("unknown {} `{text}`", stringify!($ty)).into())
+                })
+            }
+        }
+    };
+}
+
+sql_text_enum!(TaskState);
+sql_text_enum!(EventKind);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ledger() -> (Ledger, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        (Ledger::open(&dir.path().join("ledger.db")).unwrap(), dir)
+    }
+
+    fn search(ledger: &Ledger, text: &str) -> Vec<Event> {
+        ledger
+            .history(&HistoryQuery {
+                search: Some(text.into()),
+                limit: 50,
+                ..Default::default()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn search_matches_korean_substrings_and_short_queries() {
+        let (ledger, _dir) = ledger();
+        ledger
+            .create_task("pickle", "피클한테 토요일 저녁 예약 부탁해")
+            .unwrap();
+
+        assert_eq!(search(&ledger, "저녁 예약").len(), 1);
+        assert_eq!(
+            search(&ledger, "예약").len(),
+            1,
+            "two-character queries fall back to LIKE"
+        );
+        assert!(search(&ledger, "점심 예약").is_empty());
+        assert!(
+            search(&ledger, "100%").is_empty(),
+            "LIKE wildcards in input are literal"
+        );
+    }
+
+    #[test]
+    fn history_filters_by_agent_and_keeps_chronological_order() {
+        let (ledger, _dir) = ledger();
+        let pickle = ledger.create_task("pickle", "first").unwrap();
+        ledger.create_task("muse", "other").unwrap();
+        ledger
+            .record(&pickle.id, &ProviderEvent::Reply("second".into()))
+            .unwrap();
+
+        let events = ledger
+            .history(&HistoryQuery {
+                agent: Some("pickle".into()),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        let texts: Vec<_> = events.iter().map(|e| e.text.as_str()).collect();
+        assert_eq!(texts, ["first", "second"]);
+    }
+
+    #[test]
+    fn terminal_state_is_sticky_but_late_events_are_logged() {
+        let (ledger, _dir) = ledger();
+        let task = ledger.create_task("pickle", "book a table").unwrap();
+        ledger
+            .record(&task.id, &ProviderEvent::Reply("booked".into()))
+            .unwrap();
+        let after = ledger
+            .record(&task.id, &ProviderEvent::Failed("late error".into()))
+            .unwrap();
+
+        assert_eq!(after.state, TaskState::Completed);
+        assert_eq!(after.result.as_deref(), Some("booked"));
+        assert_eq!(after.error, None);
+        let kinds: Vec<_> = ledger
+            .history(&HistoryQuery {
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [EventKind::Submitted, EventKind::Reply, EventKind::Failed]
+        );
+    }
+
+    #[test]
+    fn reopening_keeps_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.db");
+        let id = Ledger::open(&path)
+            .unwrap()
+            .create_task("echo", "hi")
+            .unwrap()
+            .id;
+
+        let reopened = Ledger::open(&path).unwrap();
+        assert_eq!(reopened.task(&id).unwrap().unwrap().prompt, "hi");
+    }
+
+    #[test]
+    fn recording_for_an_unknown_task_fails() {
+        let (ledger, _dir) = ledger();
+        let err = ledger
+            .record("missing", &ProviderEvent::Delivered)
+            .unwrap_err();
+        assert!(matches!(err, Error::TaskNotFound(id) if id == "missing"));
+    }
+}

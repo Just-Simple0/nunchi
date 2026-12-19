@@ -1,0 +1,20 @@
+[package]
+name = "nunchi-cli"
+description = "The nunchi command: run the hub daemon and delegate tasks to agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nunchi"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+nunchi-core.workspace = true
+nunchi-providers.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
