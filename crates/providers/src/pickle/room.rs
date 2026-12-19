@@ -169,9 +169,17 @@ pub(crate) fn normalize(item: &Value) -> Option<Entry> {
     let entry = match text_of(item, "role") {
         "agent_request" => {
             let request = item.get("request")?;
+            // The key reaches the ledger and the terminal, so only a short identifier.
             let key = integer(item.get("seq"))
                 .map(|seq| seq.to_string())
-                .or_else(|| item.get("id")?.as_str().map(str::to_owned))?;
+                .or_else(|| {
+                    let id = item.get("id")?.as_str()?;
+                    (id.len() <= 64
+                        && id
+                            .chars()
+                            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'))
+                    .then(|| id.to_owned())
+                })?;
             let kind = match text_of(request, "kind") {
                 "choice" => ApprovalKind::Choice,
                 "otp" => ApprovalKind::Otp,
@@ -235,6 +243,16 @@ mod tests {
                 open: true,
             }))
         );
+        let keyed = |id: &str| match normalize(
+            &json!({"id": id, "role": "agent_request", "request": {}}),
+        ) {
+            Some(Entry::Card(card)) => Some(card.key),
+            _ => None,
+        };
+        assert_eq!(keyed("card-1_a").as_deref(), Some("card-1_a"));
+        for forged in ["a\tb", "x\n1\tpickle", "승인", &"a".repeat(65)] {
+            assert_eq!(keyed(forged), None, "{forged:?}");
+        }
         assert_eq!(
             normalize(&json!({"role": "subagent", "path": "a/b/검색"})),
             Some(Entry::Progress("작업 위임: 검색".into()))

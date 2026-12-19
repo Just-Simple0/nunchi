@@ -27,14 +27,16 @@ use crate::LoginError;
     about = "Log in to Pickle and keep the session in the macOS keychain"
 )]
 struct Args {
-    /// Log in with a code sent by SMS to this phone number
+    /// Log in with a code sent by SMS. Without NUMBER it is asked for at the terminal,
+    /// which keeps it out of the shell history
     #[arg(
         long,
         value_name = "NUMBER",
+        num_args = 0..=1,
         conflicts_with = "kakao",
         required_unless_present = "kakao"
     )]
-    phone: Option<String>,
+    phone: Option<Option<String>>,
     /// Log in with Kakao in the browser (for accounts that signed up with Kakao)
     #[arg(long)]
     kakao: bool,
@@ -58,12 +60,14 @@ pub async fn login(args: &[String], home: &Path) -> Result<(), LoginError> {
     )?;
     let session = session(home)?;
     let issued = match args.phone {
-        Some(phone) => phone_login(&session, &phone).await?,
+        Some(Some(phone)) => phone_login(&session, &phone).await?,
+        Some(None) => phone_login(&session, &prompt_line("Phone number: ").await?).await?,
         None => super::kakao::login(&session, home).await?,
     };
     session.issue(&issued).await?;
     println!(
-        "logged in to Pickle; the session is in the macOS keychain (service nunchi, account pickle-session)"
+        "logged in to Pickle; the session is in the macOS keychain (service nunchi, account {})",
+        session.account()
     );
     Ok(())
 }
@@ -167,6 +171,21 @@ async fn prompt_line(prompt: &str) -> Result<String, LoginError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_flag_takes_an_optional_number() {
+        let parse = |args: &[&str]| {
+            Args::try_parse_from(std::iter::once("nunchi login pickle").chain(args.iter().copied()))
+        };
+        assert_eq!(parse(&["--phone"]).unwrap().phone, Some(None));
+        assert_eq!(
+            parse(&["--phone", "010-0000-0000"]).unwrap().phone,
+            Some(Some("010-0000-0000".into()))
+        );
+        assert_eq!(parse(&["--kakao"]).unwrap().phone, None);
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["--phone", "--kakao"]).is_err());
+    }
 
     #[test]
     fn phone_numbers_normalise_to_international_form() {

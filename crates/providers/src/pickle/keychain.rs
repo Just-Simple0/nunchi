@@ -123,11 +123,13 @@ mod macos {
         }
     }
 
+    /// Account names go into a `security -i` command line, so only characters that need
+    /// no quoting are allowed (`pickle-session@127.0.0.1:18765`).
     fn checked(account: &str) -> Result<&str, StoreError> {
         let valid = !account.is_empty()
             && account
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+                .all(|ch| ch.is_ascii_alphanumeric() || "-_@.:".contains(ch));
         valid
             .then_some(account)
             .ok_or_else(|| StoreError("invalid account name".into()))

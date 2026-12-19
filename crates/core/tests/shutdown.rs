@@ -6,7 +6,7 @@ use nunchi_core::hub::Hub;
 use nunchi_core::ipc::Server;
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{Capabilities, Delivery, EventKind, HistoryQuery, TaskState, Transport};
-use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError};
+use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
@@ -44,6 +44,68 @@ impl Provider for Blocked {
         delivery.send(()).unwrap();
         Ok(())
     }
+}
+
+/// Signals a suspension as soon as it is polled.
+struct Suspends;
+
+#[async_trait]
+impl Provider for Suspends {
+    fn id(&self) -> &str {
+        "suspends"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            delivery: Delivery::Sync,
+            transport: Transport::Private,
+            wakeable: true,
+            files: false,
+            approvals: false,
+        }
+    }
+
+    async fn send(&self, _: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        sink.emit(ProviderEvent::Delivered)?;
+        Err(ProviderError::Blocked {
+            reason: "account suspended".into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn block_signal_racing_shutdown_still_disables_the_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::bind(&nunchi_core::socket_path(dir.path()))
+        .await
+        .unwrap();
+    let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+    let hub = Arc::new(Hub::new(ledger, vec![Arc::new(Suspends)]).unwrap());
+    // On this current-thread runtime the send and its recorder only run once the test
+    // yields, inside `run`: shutdown is signalled first, the send (spawned first) then
+    // finishes with the block, and the recorder takes its shutdown branch.
+    let task = hub.submit("suspends", "hello").await.unwrap();
+    timeout(
+        Duration::from_secs(2),
+        server.run(Arc::clone(&hub), async {}),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let failed = hub.task(&task.id).await.unwrap();
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("route blocked by the agent: account suspended")
+    );
+    let routes = hub.routes().await.unwrap();
+    assert_eq!(
+        routes[0]
+            .disabled
+            .as_ref()
+            .map(|block| block.reason.as_str()),
+        Some("account suspended")
+    );
 }
 
 #[tokio::test]

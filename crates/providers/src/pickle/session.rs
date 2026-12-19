@@ -4,6 +4,12 @@
 //! and the daemon are serialised with an flock on `$NUNCHI_HOME/pickle-session.lock`.
 //! The short-lived JWT stays in memory.
 //!
+//! A stored session belongs to one backend origin. The production backend uses the
+//! keychain account `pickle-session`; a loopback test backend gets its own account
+//! (`pickle-session@127.0.0.1:18765`), so a test run never touches the real session.
+//! The origin is also stored in the value, and a session from another origin is refused
+//! before its token is sent anywhere.
+//!
 //! Refresh flow ported from oheasy `rust/src/api.rs` (`jwt`, `issued`, `revoke`) at
 //! commit 90356628 (MIT License, Copyright (c) 2026 fivetaku); see THIRD_PARTY_NOTICES.md.
 
@@ -19,6 +25,7 @@ use tokio::time::Instant;
 
 use super::api::{Api, ApiError};
 use super::keychain::SecretStore;
+use super::settings::PRODUCTION;
 
 const ACCOUNT: &str = "pickle-session";
 const JWT_LIFETIME: Duration = Duration::from_secs(300);
@@ -28,6 +35,7 @@ const REFRESH_MARGIN: Duration = Duration::from_secs(60);
 struct StoredSession {
     login_session_token: String,
     user_id: Option<String>,
+    origin: String,
 }
 
 pub(crate) enum Logout {
@@ -41,6 +49,8 @@ pub(crate) struct Session {
     api: Api,
     store: Arc<dyn SecretStore>,
     lock_path: PathBuf,
+    origin: String,
+    account: String,
     jwt: tokio::sync::Mutex<Option<(String, Instant)>>,
 }
 
@@ -48,18 +58,40 @@ pub(crate) fn lock_path(home: &Path) -> PathBuf {
     home.join("pickle-session.lock")
 }
 
+/// `pickle-session` for the production backend, `pickle-session@<host>:<port>` for any
+/// other (loopback test) backend.
+fn account(api: &Api) -> String {
+    let base = api.base();
+    if base.as_str().trim_end_matches('/') == PRODUCTION {
+        return ACCOUNT.to_owned();
+    }
+    let host = base.host_str().unwrap_or_default();
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let port = base.port_or_known_default().unwrap_or_default();
+    format!("{ACCOUNT}@{host}:{port}")
+}
+
 impl Session {
     pub(crate) fn new(api: Api, store: Arc<dyn SecretStore>, home: &Path) -> Self {
+        let origin = api.base().origin().ascii_serialization();
+        let account = account(&api);
         Self {
             api,
             store,
             lock_path: lock_path(home),
+            origin,
+            account,
             jwt: tokio::sync::Mutex::new(None),
         }
     }
 
     pub(crate) fn api(&self) -> &Api {
         &self.api
+    }
+
+    /// The keychain account holding this backend's session.
+    pub(crate) fn account(&self) -> &str {
+        &self.account
     }
 
     /// A JWT valid for at least another minute, refreshing (and rotating the stored
@@ -80,13 +112,8 @@ impl Session {
             .request(Method::POST, "/api/login-sessions/refresh", None)
             .header("X-Pickle-Login-Session-Rotation", "1")
             .json(&json!({ "login_session_token": stored.login_session_token }));
-        let response = self.api.send(request).await.map_err(|err| match err {
-            ApiError::Suspended { .. }
-            | ApiError::LoginBlocked { .. }
-            | ApiError::Outdated
-            | ApiError::Transport(_) => err,
-            _ => ApiError::LoginRequired,
-        })?;
+        // The classification stands: only `session_not_found` means a new login is needed.
+        let response = self.api.send(request).await?;
         let jwt = response
             .get("login_session_jwt")
             .and_then(Value::as_str)
@@ -96,6 +123,7 @@ impl Session {
             self.save(StoredSession {
                 login_session_token: token.to_owned(),
                 user_id: stored.user_id,
+                origin: stored.origin,
             })
             .await?;
         }
@@ -139,22 +167,28 @@ impl Session {
         self.save(StoredSession {
             login_session_token: token.to_owned(),
             user_id,
+            origin: self.origin.clone(),
         })
         .await
     }
 
-    /// Revokes the stored session on the backend, then deletes it from the store.
+    /// Revokes the stored session on the backend, then deletes it from the store. A
+    /// session that is unreadable or belongs to another origin is deleted unsent.
     pub(crate) async fn logout(&self) -> Result<Logout, ApiError> {
         let _lock = self.file_lock().await?;
-        let Some(stored) = self.load().await? else {
-            return Ok(Logout::NoSession);
+        let revoked = match self.load().await {
+            Ok(None) => return Ok(Logout::NoSession),
+            Ok(Some(stored)) => {
+                let request = self
+                    .api
+                    .request(Method::POST, "/api/login-sessions/revoke", None)
+                    .json(&json!({ "login_session_token": stored.login_session_token }));
+                self.api.send(request).await
+            }
+            Err(err) => Err(err),
         };
-        let request = self
-            .api
-            .request(Method::POST, "/api/login-sessions/revoke", None)
-            .json(&json!({ "login_session_token": stored.login_session_token }));
-        let revoked = self.api.send(request).await;
-        self.blocking(|store| store.delete(ACCOUNT)).await?;
+        let account = self.account.clone();
+        self.blocking(move |store| store.delete(&account)).await?;
         Ok(match revoked {
             Ok(_) => Logout::Revoked,
             Err(err) => Logout::RevokeFailed(err),
@@ -162,20 +196,30 @@ impl Session {
     }
 
     async fn load(&self) -> Result<Option<StoredSession>, ApiError> {
-        let Some(raw) = self.blocking(|store| store.get(ACCOUNT)).await? else {
+        let account = self.account.clone();
+        let Some(raw) = self.blocking(move |store| store.get(&account)).await? else {
             return Ok(None);
         };
-        serde_json::from_str(&raw).map(Some).map_err(|_| {
+        let stored: StoredSession = serde_json::from_str(&raw).map_err(|_| {
             ApiError::Session("the stored Pickle session is unreadable; log in again".into())
-        })
+        })?;
+        if stored.origin != self.origin {
+            return Err(ApiError::Session(
+                "the stored Pickle session belongs to a different backend; it was not sent. \
+                 Log in again"
+                    .into(),
+            ));
+        }
+        Ok(Some(stored))
     }
 
     async fn save(&self, session: StoredSession) -> Result<(), ApiError> {
         let raw = serde_json::to_string(&session).expect("session serialises");
-        let written = raw.clone();
-        self.blocking(move |store| store.set(ACCOUNT, &written))
+        let (written, account) = (raw.clone(), self.account.clone());
+        self.blocking(move |store| store.set(&account, &written))
             .await?;
-        let read_back = self.blocking(|store| store.get(ACCOUNT)).await?;
+        let account = self.account.clone();
+        let read_back = self.blocking(move |store| store.get(&account)).await?;
         if read_back.as_deref() == Some(raw.as_str()) {
             Ok(())
         } else {

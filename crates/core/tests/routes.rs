@@ -13,7 +13,12 @@ use nunchi_core::model::{
 use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
 
 /// Reports progress, then a suspension signal on its first send; replies afterwards.
-struct Suspending(AtomicBool);
+/// The second flag records the hub's `route_enabled` call.
+struct Suspending(AtomicBool, AtomicBool);
+
+fn suspending() -> Arc<Suspending> {
+    Arc::new(Suspending(AtomicBool::new(true), AtomicBool::new(false)))
+}
 
 #[async_trait]
 impl Provider for Suspending {
@@ -41,6 +46,10 @@ impl Provider for Suspending {
         }
         sink.emit(ProviderEvent::Reply(format!("ok: {}", task.prompt)))
     }
+
+    fn route_enabled(&self) {
+        self.1.store(true, Ordering::SeqCst);
+    }
 }
 
 fn route<'a>(routes: &'a [Route], agent: &str) -> &'a Route {
@@ -50,14 +59,8 @@ fn route<'a>(routes: &'a [Route], agent: &str) -> &'a Route {
 #[tokio::test]
 async fn blocked_send_disables_route_until_confirmed_enable() {
     let ledger = Ledger::open(Path::new(":memory:")).unwrap();
-    let hub = Hub::new(
-        ledger,
-        vec![
-            Arc::new(Suspending(AtomicBool::new(true))),
-            Arc::new(Steady),
-        ],
-    )
-    .unwrap();
+    let adapter = suspending();
+    let hub = Hub::new(ledger, vec![adapter.clone(), Arc::new(Steady)]).unwrap();
     let bound = Duration::from_secs(2);
     let task = hub.submit("suspending", "hello").await.unwrap();
     let failed = hub.wait(&task.id, bound).await.unwrap();
@@ -118,11 +121,19 @@ async fn blocked_send_disables_route_until_confirmed_enable() {
         hub.enable_route("suspending", block.changed_ms - 1).await,
         Err(Error::RouteNotConfirmed(agent)) if agent == "suspending"
     ));
+    assert!(
+        !adapter.1.load(Ordering::SeqCst),
+        "no hook without a confirmed enable"
+    );
     let enabled = hub
         .enable_route("suspending", block.changed_ms)
         .await
         .unwrap();
     assert_eq!(enabled.disabled, None);
+    assert!(
+        adapter.1.load(Ordering::SeqCst),
+        "the adapter hears of the enable"
+    );
     assert!(matches!(
         hub.enable_route("suspending", block.changed_ms).await,
         Err(Error::RouteNotConfirmed(_))
@@ -135,6 +146,47 @@ async fn blocked_send_disables_route_until_confirmed_enable() {
     let done = hub.wait(&task.id, bound).await.unwrap();
     assert_eq!(done.state, TaskState::Completed);
     assert_eq!(done.result.as_deref(), Some("ok: after"));
+}
+
+#[tokio::test]
+async fn block_the_ledger_refuses_still_rejects_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = nunchi_core::ledger_path(dir.path());
+    let hub = Hub::new(
+        Ledger::open(&path).unwrap(),
+        vec![suspending(), Arc::new(Steady)],
+    )
+    .unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_blocks BEFORE INSERT ON routes
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+        )
+        .unwrap();
+    let bound = Duration::from_secs(2);
+
+    let task = hub.submit("suspending", "hello").await.unwrap();
+    let failed = hub.wait(&task.id, bound).await.unwrap();
+    assert_eq!(
+        failed.error.as_deref(),
+        Some("route blocked by the agent: account suspended")
+    );
+    assert_eq!(
+        route(&hub.routes().await.unwrap(), "suspending").disabled,
+        None,
+        "the ledger refused the block"
+    );
+    assert!(matches!(
+        hub.submit("suspending", "again").await,
+        Err(Error::RouteDisabled { agent, reason, .. })
+            if agent == "suspending" && reason == "account suspended"
+    ));
+    let other = hub.submit("steady", "x").await.unwrap();
+    assert_eq!(
+        hub.wait(&other.id, bound).await.unwrap().state,
+        TaskState::Completed
+    );
 }
 
 struct Steady;

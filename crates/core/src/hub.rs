@@ -20,7 +20,12 @@ pub struct Hub {
     changed: Arc<watch::Sender<u64>>,
     shutdown: watch::Sender<()>,
     drivers: Mutex<JoinSet<()>>,
+    unrecorded_blocks: UnrecordedBlocks,
 }
+
+/// Block reasons by agent whose `disable_route` the ledger refused. Their submissions are
+/// rejected until the daemon restarts, since the ledger holds no block to re-enable.
+type UnrecordedBlocks = Arc<Mutex<BTreeMap<String, String>>>;
 
 impl Hub {
     pub fn new(ledger: Ledger, providers: Vec<Arc<dyn Provider>>) -> Result<Self> {
@@ -40,6 +45,7 @@ impl Hub {
             changed: Arc::new(changed),
             shutdown: watch::Sender::new(()),
             drivers: Mutex::new(JoinSet::new()),
+            unrecorded_blocks: UnrecordedBlocks::default(),
         })
     }
 
@@ -59,6 +65,14 @@ impl Hub {
         let admission = enter(&self.accepting)?;
         let provider = self.provider(agent)?;
         let transport = provider.capabilities().transport;
+        let unrecorded = lock(&self.unrecorded_blocks).get(agent).cloned();
+        if let Some(reason) = unrecorded {
+            return Err(Error::RouteDisabled {
+                agent: agent.to_owned(),
+                transport,
+                reason,
+            });
+        }
         let (id, text) = (agent.to_owned(), prompt.to_owned());
         let task = self
             .ledger
@@ -93,6 +107,7 @@ impl Hub {
             agent: task.agent.clone(),
             transport,
             shutdown: self.shutdown.subscribe(),
+            unrecorded_blocks: Arc::clone(&self.unrecorded_blocks),
         };
         let sink = EventSink::new(sender, StateStore::new(self.ledger.clone(), agent));
         let mut drivers = self.drivers.lock().unwrap_or_else(|err| err.into_inner());
@@ -186,7 +201,8 @@ impl Hub {
     /// Turns the agent's active route back on. `changed_ms` must match the block
     /// the person was shown, so a newer block is never cleared unseen.
     pub async fn enable_route(&self, agent: &str, changed_ms: i64) -> Result<Route> {
-        let transport = self.provider(agent)?.capabilities().transport;
+        let provider = self.provider(agent)?;
+        let transport = provider.capabilities().transport;
         let id = agent.to_owned();
         let enabled = self
             .ledger
@@ -195,6 +211,7 @@ impl Hub {
         if !enabled {
             return Err(Error::RouteNotConfirmed(agent.to_owned()));
         }
+        provider.route_enabled();
         tracing::warn!(agent, %transport, "route re-enabled after confirmation");
         Ok(Route {
             agent: agent.to_owned(),
@@ -217,6 +234,10 @@ fn report_driver(result: Result<(), JoinError>) {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 fn enter(accepting: &Arc<RwLock<bool>>) -> Result<OwnedRwLockReadGuard<bool>> {
     let guard = Arc::clone(accepting)
         .try_read_owned()
@@ -234,6 +255,7 @@ struct Recorder {
     agent: String,
     transport: Transport,
     shutdown: watch::Receiver<()>,
+    unrecorded_blocks: UnrecordedBlocks,
 }
 
 impl Recorder {
@@ -269,12 +291,17 @@ impl Recorder {
     async fn disable_route(&self, reason: String) {
         let (agent, transport) = (self.agent.clone(), self.transport);
         tracing::warn!(agent = %self.agent, %transport, %reason, "kill switch disabled the route");
+        let recorded = reason.clone();
         if let Err(err) = self
             .ledger
-            .blocking(move |ledger| ledger.disable_route(&agent, transport, &reason))
+            .blocking(move |ledger| ledger.disable_route(&agent, transport, &recorded))
             .await
         {
-            tracing::error!(agent = %self.agent, %err, "could not disable the route");
+            tracing::error!(
+                agent = %self.agent, %err,
+                "could not record the route block; rejecting this agent's tasks until restart"
+            );
+            lock(&self.unrecorded_blocks).insert(self.agent.clone(), reason);
         }
     }
 
@@ -300,11 +327,14 @@ async fn drive(
             biased;
             _ = recorder.shutdown.changed() => {
                 worker.abort();
-                match worker.await {
+                let outcome = worker.await;
+                recorder.drain(&mut events).await;
+                match outcome {
+                    // A block signal must turn the route off even while shutting down.
+                    Ok(Err(ProviderError::Blocked { .. })) => recorder.record_outcome(outcome).await,
                     Err(err) if err.is_panic() => tracing::error!(%err, "agent adapter panicked"),
                     _ => {}
                 }
-                recorder.drain(&mut events).await;
                 return;
             }
             outcome = &mut worker => break outcome,

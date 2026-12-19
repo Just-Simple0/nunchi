@@ -33,7 +33,8 @@
 
 ## 2. 로그인과 Keychain
 - CLI 명령
-  - `nunchi login pickle --phone <번호>`: SMS 요청 → 인증번호 입력 → 세션 발급
+  - `nunchi login pickle --phone [<번호>]`: SMS 요청 → 인증번호 입력 → 세션 발급.
+    번호를 빼면 터미널에서 물어 봐. 셸 히스토리에 번호가 남지 않아서 이쪽을 권장해.
   - `nunchi login pickle --kakao`: PKCE → 브라우저 → 리다이렉트 → `id_token` → 세션 발급
   - `nunchi logout pickle`: revoke → Keychain 항목 삭제
 - 카카오로 가입한 번호는 SMS 로그인이 `409 phone_taken(method=kakao)`로 막혀.
@@ -45,7 +46,12 @@
   - 방법: `/usr/bin/security -i`에 표준 입력으로 base64 값을 넘겨(oheasy 방식, 명령줄 인자에 싣지 않음).
   - `keyring` 크레이트는 쓰지 않아. 서명하지 않은 개발 빌드는 빌드할 때마다 서명이 바뀌어서 허용 창이 반복해서 떠.
     `security`는 Apple이 서명한 도구라 처음에 "항상 허용"을 누르면 다시 묻지 않아. P8에서 서명 빌드로 다시 확인해.
-  - 항목: service `nunchi`, account `pickle-session`. 값은 `{login_session_token, user_id}` JSON이야.
+  - 항목: service `nunchi`. 값은 `{login_session_token, user_id, origin}` JSON이야.
+  - 백엔드에 묶기: account는 운영 주소일 때만 `pickle-session`이고, 루프백 테스트 서버는
+    `pickle-session@127.0.0.1:18765`처럼 주소에서 만든 다른 account를 써. 로그인·refresh·로그아웃이 모두 같은 규칙을 써서
+    루프백 실행은 운영 세션을 읽거나 덮어쓰지 못해. 값 안의 `origin`이 현재 백엔드와 다르면
+    토큰을 보내지 않고 "different backend" 오류를 내. `origin`이 없는 예전 항목도 읽지 못하니 다시 로그인해.
+    로그아웃은 이런 항목을 revoke 없이 지워.
   - JWT(약 5분짜리)는 메모리에만 둬.
   - Keychain에 쓸 수 없으면 명시적인 오류를 내. 파일로 대체해서 저장하지 않아.
 - 토큰 회전: refresh 응답의 새 `login_session_token`을 바로 Keychain에 쓰고, 다시 읽어서 확인해.
@@ -86,9 +92,11 @@
 ## 5. 실패 신호와 kill switch
 | 신호 | 분류 | 동작 |
 |---|---|---|
-| `403 account_suspended`, 경고·기능 제한 응답 | 정지 신호 | 경로를 자동으로 끄고 진행 중 작업을 실패 처리. 재시도 없음 |
+| `403 account_suspended`, 경고·기능 제한 응답, 본문 어디든 정지 단어가 있는 응답 | 정지 신호 | 경로를 자동으로 끄고 진행 중 작업을 실패 처리. 재시도 없음 |
+| `401/403/423/429/451` 중 허용 목록에 없는 것(모르는 코드, 코드 없음, JSON 아닌 본문) | 정지 신호(fail-closed) | 위와 같아 |
 | CAPTCHA, 로그인 차단, `401 app_proof_required` | 로그인 차단 | 경로를 끄고 사람이 확인. 로그인 CLI는 차단 사유를 그대로 보여 줌 |
-| `401 session_not_found`, refresh 실패 | 인증 필요 | 작업을 실패 처리하고 `nunchi login pickle` 안내. 경로는 켜 둠 |
+| `401 session_not_found`(허용 목록) | 인증 필요 | 작업을 실패 처리하고 `nunchi login pickle` 안내. 경로는 켜 둠 |
+| `phone_taken`(허용 목록) | 로그인 안내 | 로그인 CLI가 `--kakao`를 안내 |
 | CloudFront HTML 403 | 프로토콜 깨짐 | 작업을 실패 처리하고 빌드 설정 안내. 1일 안에 복구하지 못하면 사람이 전환 결정 |
 
 - core 범용 구조: 어댑터는 `ProviderError::Blocked { reason }`을 돌려줘.
@@ -96,7 +104,16 @@
   - 끈 뒤에 오는 `submit`은 "route disabled" 오류로 즉시 거절해.
   - 다시 켜는 건 `nunchi route enable pickle`로만 해. TTY에서 사유를 보여 주고 `yes`를 직접 입력해야 해.
   - MCP에는 다시 켜는 도구를 두지 않아.
-- 같은 어댑터에서 진행 중인 다른 작업도 정지 신호를 공유해서 함께 멈춰(어댑터 내부 `AtomicBool` + 대기열 비우기).
+- 분류는 허용 목록 방식이야. 알려진 코드(`session_not_found`, `phone_taken`)만 자기 뜻을 유지하고, 나머지 거절은 정지 신호야.
+  본문 전체(키와 문자열 값, `error.code` 같은 중첩 포함)를 정지·로그인 차단 단어로 검사해.
+  사유에는 짧은 코드나 규칙이 찾은 단어만 남기고 본문 문장은 남기지 않아. refresh도 같은 분류를 그대로 쓰고, 인증 필요로 뭉개지 않아.
+- 같은 어댑터에서 진행 중인 다른 작업도 정지 신호를 공유해서 함께 멈춰. 어댑터 래치는 한 번 올라가면
+  사람이 경로를 다시 켜기 전까지 내려가지 않고, 모든 보내기를 `Blocked`로 거절해. Hub가 차단을 원장에 쓰기 전에
+  경로 검사를 통과한 작업도 여기서 막혀. `Hub::enable_route`가 원장에 커밋한 뒤 범용 훅
+  `Provider::route_enabled`를 부르고, Pickle은 그때 래치를 내려.
+- 데몬이 멈추는 중에 작업이 `Blocked`로 끝나도 경로를 끄고 그 사유로 실패를 기록해.
+- 원장이 차단 기록을 거부하면(예: 디스크 오류) 오류 로그를 남기고, 데몬이 재시작할 때까지 그 비서의 submit을
+  메모리 차단으로 거절해. 이 차단은 `nunchi route list`에 보이지 않고 `route enable`로 풀 수 없어.
 
 ## 6. transport 교체 구조
 - 설정 파일은 `$NUNCHI_HOME/config.toml`이야.
@@ -120,6 +137,8 @@
 - 단위·통합 테스트: 로컬 가짜 HTTP 서버로 검증하고, 테스트용 base URL은 설정으로 바꿔.
   다음을 확인해: 토큰 회전 저장, 에코 거르기, 15초 완료·예고 연장, 카드 상태 전이, 정지 신호를 받은 뒤 submit 거절, 401·HTML 403 분류.
   Keychain은 테스트에서 메모리 구현으로 바꿔 끼워.
+  음성 경로(`tests/pickle/guards.rs`): 모르는 거절의 차단 처리, 래치가 경로 검사를 앞지른 작업을 막는지,
+  열린 카드가 있을 때 보내지 않는지, 다른 백엔드의 세션을 보내지 않는지.
 - 실제 계정 검증(완료 조건): 사용자가 로그인 → `nunchi ask --wait pickle "..."` → 원장에 기록됐는지 확인.
   인증번호 입력이 필요해서 사용자와 같이 해.
 
@@ -135,11 +154,14 @@
   `LSCopyDefaultHandlerForURLScheme`·`LSSetDefaultHandlerForURLScheme`을 불러. 처리기 앱은 `$NUNCHI_HOME/NunchiKakaoLogin.app`이야.
   리다이렉트 주소는 `$NUNCHI_HOME/kakao-redirect.txt`(0600)에 잠깐 쓰고, 읽은 뒤 바로 지워.
   이전 처리기는 `kakao-handler.txt`에 기록해. 로그인이 중간에 끊기면 다음 로그인에서 되돌려. 주소를 붙여 넣는 방법도 같이 받아.
-- 정지 신호 공유: `AtomicBool` 대신 세대 카운터를 써. 정지 신호 전에 대기열에 있던 작업은 보내지 않고 실패해.
-  사람이 경로를 다시 켠 뒤 들어온 작업은 데몬을 재시작하지 않아도 통과해. `AtomicBool`은 한 번 켜지면 재시작 전까지 남아.
-- 정지 신호 분류: `account_suspended` 말고도 오류 코드에 `suspend|banned|block|restrict|captcha|warning|locked|disabled|terminated|limit`가
-  들어 있으면 HTTP 상태와 상관없이 정지 신호로 봐. 오탐이면 사람이 다시 켜면 되고, 놓치면 계정이 위험해서야.
-  실제 코드 목록은 실계정에서 확인해야 해.
+- 정지 신호 공유: 세대 카운터를 쓰다가 보안 리뷰(2026-12-19)에서 경쟁 조건이 나와서 고정 래치로 바꿨어(5절).
+  래치는 재시작이 아니라 `route enable`로 풀려.
+- 정지 신호 분류: 본문 어디든 `suspend|banned|block|restrict|captcha|warning|locked|disabled|terminated|limit`가
+  들어 있으면 HTTP 상태와 상관없이 정지 신호로 봐. 거절 상태 코드는 허용 목록 밖이면 모두 정지 신호야(5절).
+  오탐이면 사람이 다시 켜면 되고, 놓치면 계정이 위험해서야. 실제 코드 목록은 실계정에서 확인해야 해.
+- 열린 카드: 보내기 전 따라잡기 조회에서 답하지 않은 카드(`agent_request`)가 보이면 새 지시가 카드의 답으로
+  읽힐 수 있어서 보내지 않아. 카드를 이번 작업의 승인으로 기록하고, "앱에서 먼저 답하라"는 사유로 실패해.
+- 카드 키: `seq`가 없을 때만 `id`를 쓰고, 64자 이하의 영문·숫자·`-`·`_`가 아니면 카드를 버려.
 - 늦은 답: 시간 초과 뒤에는 polling을 멈춰. 계속하면 직렬화가 깨져서야. 대신 다음 작업이 보내기 전에 쌓인 메시지를
   `[이전 작업의 늦은 답] …` Progress로 그 작업의 history에 남겨. 그래서 늦은 답이 다음 작업의 답으로 섞이지 않아.
 - 승인 카드와 전체 상한: 카드가 열려 있는 동안은 `max_wait`을 세지 않아. 카드가 닫히면 그때부터 상한을 다시 잡아.

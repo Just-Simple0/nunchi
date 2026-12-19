@@ -169,4 +169,10 @@ pub trait Provider: Send + Sync + 'static {
     /// An error or panic adds a failed event after queued events. The first
     /// recorded reply or failure determines the task; later events are logged.
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError>;
+
+    /// Called after a person re-enabled this agent's route and the ledger committed it.
+    /// An adapter that latches block signals (so tasks racing the hub's kill switch are
+    /// not sent) clears its latch here; until then it should keep returning
+    /// [`ProviderError::Blocked`].
+    fn route_enabled(&self) {}
 }

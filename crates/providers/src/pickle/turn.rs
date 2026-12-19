@@ -26,12 +26,32 @@ pub(crate) async fn run(
     let room = Room::open(session, sink.state()).await?;
     // Pickle pairs replies with prompts only by order, so anything that arrived since
     // the last task belongs to it; keep it in history without counting it here.
-    for entry in room.fetch().await?.entries {
-        if let Entry::Progress(text) | Entry::Reply(text) = entry {
-            sink.emit(ProviderEvent::Progress(format!(
-                "[이전 작업의 늦은 답] {text}"
-            )))?;
+    let backlog = room.fetch().await?;
+    let mut open_card = None;
+    for entry in backlog.entries {
+        match entry {
+            Entry::Progress(text) | Entry::Reply(text) => sink.emit(ProviderEvent::Progress(
+                format!("[이전 작업의 늦은 답] {text}"),
+            ))?,
+            Entry::Card(card) if card.open && !closed(&backlog.card_states, &card.key) => {
+                open_card = Some(card);
+            }
+            Entry::Card(_) | Entry::Sent(_) => {}
         }
+    }
+    // A new prompt would be read as the answer to the open card, so it is not sent.
+    if let Some(card) = open_card {
+        sink.emit(ProviderEvent::Approval(ApprovalRequest {
+            key: card.key,
+            kind: card.kind,
+            question: card.question,
+            options: card.options,
+        }))?;
+        return Err(ProviderError::Failed(
+            "not sent: an approval card from an earlier exchange is still open in the Pickle \
+             app; answer it there first"
+                .into(),
+        ));
     }
     room.post(prompt).await?;
     sink.emit(ProviderEvent::Delivered)?;
@@ -158,6 +178,12 @@ impl<'s> Watch<'s> {
         }
         (now >= self.deadline).then(|| vec![ProviderEvent::Failed("timeout".into())])
     }
+}
+
+fn closed(card_states: &[(String, String)], key: &str) -> bool {
+    card_states
+        .iter()
+        .any(|(card, state)| card == key && outcome(state).is_some())
 }
 
 /// `None` while the card still waits for the person.

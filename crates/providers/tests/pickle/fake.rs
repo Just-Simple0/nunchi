@@ -43,6 +43,8 @@ pub struct Backend {
     pub script: VecDeque<Step>,
     pub refresh_tokens: Vec<String>,
     pub posts: Vec<String>,
+    /// Every `POST /messages`, refused ones included.
+    pub post_attempts: usize,
     pub unauthorised: usize,
     pub fail_refresh: Option<Failure>,
     pub fail_post: Option<Failure>,
@@ -179,6 +181,7 @@ async fn message(
 ) -> Response {
     let mut backend = shared.lock().unwrap();
     authorised(&mut backend, &headers);
+    backend.post_attempts += 1;
     if let Some(failure) = &backend.fail_post {
         return fail(failure);
     }

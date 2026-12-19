@@ -1,0 +1,151 @@
+//! Negative paths of the kill switch and the session binding: what must not be sent.
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use nunchi_core::model::{ApprovalState, TaskState};
+use nunchi_providers::pickle::keychain::SecretStore;
+use serde_json::json;
+
+use crate::fake::{Backend, Failure, HEAD_SEQ, assistant};
+use crate::rig::{failing_post, hub, items, rig, rig_with, run};
+
+#[tokio::test]
+async fn unrecognised_refusals_block_the_route_instead_of_asking_for_login() {
+    let refresh = |body: &'static str| Backend {
+        fail_refresh: Some(Failure::json(StatusCode::UNAUTHORIZED, body)),
+        ..Backend::default()
+    };
+    for backend in [
+        refresh(r#"{"detail":"unknown_reason"}"#),
+        refresh(r#"{"error":{"code":"session_revoked_by_policy"}}"#),
+        failing_post(Failure::json(StatusCode::TOO_MANY_REQUESTS, "{}")),
+        failing_post(Failure {
+            status: StatusCode::FORBIDDEN,
+            content_type: "text/plain",
+            body: "denied",
+        }),
+    ] {
+        let rig = rig(backend, "").await;
+        let done = run(&rig.hub, "hello").await;
+        assert_eq!(done.state, TaskState::Failed);
+        let error = done.error.unwrap();
+        assert!(!error.contains("run `nunchi login pickle`"), "{error}");
+        assert!(
+            rig.hub.routes().await.unwrap()[0].disabled.is_some(),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn latched_block_stops_tasks_that_raced_the_kill_switch_until_enabled() {
+    let suspended = Failure::json(StatusCode::FORBIDDEN, r#"{"detail":"account_suspended"}"#);
+    let rig = rig(failing_post(suspended), "").await;
+    assert_eq!(run(&rig.hub, "first").await.state, TaskState::Failed);
+    assert_eq!(rig.backend.lock().unwrap().post_attempts, 1);
+
+    // A hub with no recorded block stands in for a task that passed the route check
+    // before the hub committed the block.
+    let racing = hub(&rig.pickle);
+    let raced = run(&racing, "raced").await;
+    assert_eq!(raced.state, TaskState::Failed);
+    assert!(raced.error.unwrap().contains("not sent"));
+    assert_eq!(rig.backend.lock().unwrap().post_attempts, 1);
+    assert!(racing.routes().await.unwrap()[0].disabled.is_some());
+
+    let block = rig.hub.routes().await.unwrap()[0].disabled.clone().unwrap();
+    rig.hub
+        .enable_route("pickle", block.changed_ms)
+        .await
+        .unwrap();
+    {
+        let mut backend = rig.backend.lock().unwrap();
+        backend.fail_post = None;
+        backend.answer_next_prompt(items(vec![assistant("다시 왔어요")]));
+    }
+    let done = run(&rig.hub, "after").await;
+    assert_eq!(
+        done.result.as_deref(),
+        Some("다시 왔어요"),
+        "{:?}",
+        done.error
+    );
+    let backend = rig.backend.lock().unwrap();
+    assert_eq!(
+        (backend.post_attempts, backend.posts.as_slice()),
+        (2, &["after".to_owned()][..])
+    );
+}
+
+#[tokio::test]
+async fn open_card_from_an_earlier_exchange_fails_the_task_unsent() {
+    let card = json!({"seq": HEAD_SEQ + 1, "role": "agent_request", "state": "pending",
+        "request": {"kind": "card", "question": "결제할까요?"}});
+    let held = rig(
+        Backend {
+            messages: vec![card.clone()],
+            ..Backend::default()
+        },
+        "",
+    )
+    .await;
+    let done = run(&held.hub, "hello").await;
+    assert_eq!(done.state, TaskState::Failed);
+    assert!(
+        done.error
+            .as_deref()
+            .unwrap()
+            .contains("still open in the Pickle app"),
+        "{:?}",
+        done.error
+    );
+    let approvals = held.hub.approvals(false).await.unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(
+        (
+            approvals[0].task_id.as_str(),
+            approvals[0].key.as_str(),
+            approvals[0].state
+        ),
+        (done.id.as_str(), "11", ApprovalState::Pending)
+    );
+    assert_eq!(held.backend.lock().unwrap().post_attempts, 0);
+
+    // The same card already answered does not hold the prompt back.
+    let answered = rig(
+        Backend {
+            messages: vec![card],
+            card_states: vec![json!({"seq": HEAD_SEQ + 1, "state": "answered"})],
+            script: vec![items(vec![assistant("네")])].into(),
+            ..Backend::default()
+        },
+        "",
+    )
+    .await;
+    let done = run(&answered.hub, "hello").await;
+    assert_eq!(done.result.as_deref(), Some("네"), "{:?}", done.error);
+}
+
+#[tokio::test]
+async fn session_from_another_backend_is_never_sent() {
+    let a = rig(Backend::default(), "").await;
+    let b = rig_with(Backend::default(), "", Arc::clone(&a.store)).await;
+    assert_ne!(a.account, b.account);
+
+    let done = run(&b.hub, "hello").await;
+    assert!(done.error.unwrap().contains("login required"));
+
+    let a_session = a.store.get(&a.account).unwrap().unwrap();
+    a.store.set(&b.account, &a_session).unwrap();
+    let done = run(&b.hub, "hello").await;
+    assert!(
+        done.error.as_deref().unwrap().contains("different backend"),
+        "{:?}",
+        done.error
+    );
+    assert_eq!(b.hub.routes().await.unwrap()[0].disabled, None);
+    assert_eq!(a.store.get("pickle-session").unwrap(), None);
+    let backend = b.backend.lock().unwrap();
+    assert!(backend.refresh_tokens.is_empty() && backend.post_attempts == 0);
+}

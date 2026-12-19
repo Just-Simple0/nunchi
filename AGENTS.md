@@ -124,7 +124,10 @@ nunchi agents  # 데몬이 없어서 "daemon is not running"과 종료 코드 1�
 #   # base_url은 테스트 전용이야. http 루프백 주소만 받아. 모르는 키는 시작 오류야.
 # 로그인과 로그아웃은 CLI 프로세스에서 실행돼(데몬이 없어도 돼). 세션은 macOS Keychain
 # (service nunchi, account pickle-session)에만 저장해. 데몬이 다음 refresh 때 새 세션을 읽어.
-nunchi login pickle --phone 010-0000-0000  # SMS 인증번호를 입력받아. 409 phone_taken(kakao)이면 --kakao를 안내해.
+# 루프백 base_url이면 account가 pickle-session@127.0.0.1:<port>라서 운영 세션에 닿지 않아.
+# 저장된 세션의 origin이 현재 백엔드와 다르면 보내지 않고 "different backend" 오류야.
+nunchi login pickle --phone   # 번호를 터미널에서 물어 봐(셸 히스토리에 안 남음). --phone 010-0000-0000도 돼.
+                              # SMS 인증번호를 입력받아. 409 phone_taken(kakao)이면 --kakao를 안내해.
 nunchi login pickle --kakao   # 브라우저 PKCE. 리다이렉트를 못 받으면 kakao...://oauth?code= 주소를 붙여 넣어.
 nunchi logout pickle          # revoke 뒤 Keychain 항목을 지워. 세션이 없으면 "no stored Pickle session"이야.
 nunchi login echo             # 로그인이 없는 비서는 "unsupported"와 종료 코드 1이야.

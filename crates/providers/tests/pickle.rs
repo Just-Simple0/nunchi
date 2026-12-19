@@ -1,5 +1,7 @@
 #[path = "pickle/fake.rs"]
 mod fake;
+#[path = "pickle/guards.rs"]
+mod guards;
 #[path = "pickle/rig.rs"]
 mod rig;
 
@@ -57,10 +59,13 @@ async fn announced_reply_extends_the_wait_and_echo_is_dropped() {
     );
     assert_eq!(backend.unauthorised, 0);
     let stored: Value =
-        serde_json::from_str(&rig.store.get("pickle-session").unwrap().unwrap()).unwrap();
+        serde_json::from_str(&rig.store.get(&rig.account).unwrap().unwrap()).unwrap();
+    assert_eq!(stored["login_session_token"], "fake-token-1");
+    assert_eq!(stored["user_id"], "fake-user");
     assert_eq!(
-        stored,
-        json!({"login_session_token": "fake-token-1", "user_id": "fake-user"})
+        rig.store.get("pickle-session").unwrap(),
+        None,
+        "a loopback backend never uses the production account"
     );
 }
 

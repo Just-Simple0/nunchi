@@ -87,6 +87,10 @@ impl Api {
         &self.http
     }
 
+    pub(crate) fn base(&self) -> &Url {
+        &self.base
+    }
+
     /// A request to `path` (which may carry a query) with the iOS app header profile.
     pub(crate) fn request(&self, method: Method, path: &str, auth: Option<&str>) -> RequestBuilder {
         let url = format!("{}{}", self.base.as_str().trim_end_matches('/'), path);
@@ -139,24 +143,26 @@ impl Api {
             .is_some_and(|value| value.contains("text/html"));
         let body = response.text().await.unwrap_or_default();
         let json = serde_json::from_str::<Value>(&body).ok();
-        let code = json.as_ref().and_then(|json| short_field(json, ERROR_KEYS));
         if status < 400 {
             tracing::debug!(%method, path, status, "pickle http");
         } else {
+            let code = json.as_ref().and_then(error_code);
             tracing::warn!(%method, path, status, code = code.as_deref().unwrap_or("-"), "pickle http");
         }
-        classify(status, html || json.is_none(), code, json)
+        classify(status, html, json)
     }
 }
 
 const ERROR_KEYS: &[&str] = &["detail", "error", "code", "type", "reason"];
+/// Statuses that may mean the account or the client is being held back. Only the
+/// codes in [`BENIGN`] keep another meaning; everything else on them is a block signal.
+const GATED: &[u16] = &[401, 403, 423, 429, 451];
+const SESSION_GONE: &str = "session_not_found";
+const PHONE_TAKEN: &str = "phone_taken";
 
-fn classify(
-    status: u16,
-    not_json: bool,
-    code: Option<String>,
-    json: Option<Value>,
-) -> Result<Value, ApiError> {
+/// Fails closed: an unrecognised refusal turns the route off, because a false alarm costs
+/// a confirmation while a missed suspension risks the account.
+fn classify(status: u16, html: bool, json: Option<Value>) -> Result<Value, ApiError> {
     static SUSPENSION: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?i)suspend|banned|block|restrict|captcha|warning|locked|disabled|terminated|limit",
@@ -169,26 +175,80 @@ fn classify(
     if (200..300).contains(&status) {
         return json.ok_or(ApiError::Malformed("the body is not JSON"));
     }
-    if let Some(code) = code.as_ref().filter(|code| LOGIN_GATE.is_match(code)) {
-        return Err(ApiError::LoginBlocked { code: code.clone() });
-    }
-    if let Some(code) = code.as_ref().filter(|code| SUSPENSION.is_match(code)) {
-        return Err(ApiError::Suspended {
-            status,
-            code: code.clone(),
+    let Some(json) = json else {
+        return Err(match status {
+            403 if html => ApiError::Outdated,
+            _ if GATED.contains(&status) => ApiError::Suspended {
+                status,
+                code: "non-JSON body".into(),
+            },
+            _ => ApiError::Status {
+                status,
+                code: None,
+                method: None,
+            },
+        });
+    };
+    let code = error_code(&json);
+    // The surfaced code is a short identifier or the rule's own match, never free text.
+    let words = words(&json);
+    if let Some(word) = LOGIN_GATE.find(&words) {
+        return Err(ApiError::LoginBlocked {
+            code: code.unwrap_or_else(|| word.as_str().to_owned()),
         });
     }
-    match status {
-        403 if not_json => Err(ApiError::Outdated),
-        401 => Err(ApiError::LoginRequired),
+    if let Some(word) = SUSPENSION.find(&words) {
+        return Err(ApiError::Suspended {
+            status,
+            code: code.unwrap_or_else(|| word.as_str().to_owned()),
+        });
+    }
+    match (status, code.as_deref()) {
+        (401, Some(SESSION_GONE)) => Err(ApiError::LoginRequired),
+        (_, Some(PHONE_TAKEN)) => Err(ApiError::Status {
+            status,
+            method: short_field(&json, &["method"]),
+            code,
+        }),
+        _ if GATED.contains(&status) => Err(ApiError::Suspended {
+            status,
+            code: code.unwrap_or_else(|| "-".into()),
+        }),
         _ => Err(ApiError::Status {
             status,
-            method: json
-                .as_ref()
-                .and_then(|json| short_field(json, &["method"])),
+            method: short_field(&json, &["method"]),
             code,
         }),
     }
+}
+
+/// The error code at the top level or nested under `error`, e.g. `{"error": {"code": ..}}`.
+fn error_code(json: &Value) -> Option<String> {
+    short_field(json, ERROR_KEYS).or_else(|| short_field(json.get("error")?, ERROR_KEYS))
+}
+
+/// Every key and string value in the body, so a signal anywhere in it is seen.
+fn words(json: &Value) -> String {
+    fn collect(value: &Value, out: &mut String) {
+        match value {
+            Value::String(text) => {
+                out.push_str(text);
+                out.push('\n');
+            }
+            Value::Array(items) => items.iter().for_each(|item| collect(item, out)),
+            Value::Object(fields) => {
+                for (key, item) in fields {
+                    out.push_str(key);
+                    out.push('\n');
+                    collect(item, out);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+    }
+    let mut out = String::new();
+    collect(json, &mut out);
+    out
 }
 
 /// The first of `keys` holding a short identifier; anything longer may be free text
@@ -211,21 +271,18 @@ mod tests {
 
     #[test]
     fn failures_are_classified_by_status_and_code() {
-        let code = |text: &str| Some(text.to_owned());
+        let detail = |text: &str| Some(json!({ "detail": text }));
         assert!(matches!(
-            classify(403, false, code("account_suspended"), Some(json!({}))),
+            classify(403, false, detail("account_suspended")),
             Err(ApiError::Suspended { status: 403, .. })
         ));
         assert!(matches!(
-            classify(429, false, code("rate_limited"), Some(json!({}))),
+            classify(429, false, detail("rate_limited")),
             Err(ApiError::Suspended { .. })
         ));
+        assert!(matches!(classify(403, true, None), Err(ApiError::Outdated)));
         assert!(matches!(
-            classify(403, true, None, None),
-            Err(ApiError::Outdated)
-        ));
-        assert!(matches!(
-            classify(401, false, code("session_not_found"), Some(json!({}))),
+            classify(401, false, detail("session_not_found")),
             Err(ApiError::LoginRequired)
         ));
         for gate in [
@@ -234,15 +291,71 @@ mod tests {
             "integrity_limit",
         ] {
             assert!(matches!(
-                classify(401, false, code(gate), Some(json!({}))),
+                classify(401, false, detail(gate)),
                 Err(ApiError::LoginBlocked { code: c }) if c == gate
             ));
         }
         let taken = json!({"detail": "phone_taken", "method": "kakao"});
         assert!(matches!(
-            classify(409, false, short_field(&taken, ERROR_KEYS), Some(taken)),
+            classify(409, false, Some(taken)),
             Err(ApiError::Status { status: 409, code: Some(c), method: Some(m) })
                 if c == "phone_taken" && m == "kakao"
+        ));
+        assert!(matches!(
+            classify(500, false, detail("oops")),
+            Err(ApiError::Status { status: 500, .. })
+        ));
+    }
+
+    #[test]
+    fn unrecognised_refusals_fail_closed_as_blocks() {
+        for (status, body) in [
+            (403, json!({"detail": "forbidden"})),
+            (401, json!({"detail": "unknown_reason"})),
+            (401, json!({})),
+            (429, json!({})),
+            (423, json!({"message": "try later"})),
+            (451, json!(null)),
+        ] {
+            let result = classify(status, false, Some(body.clone()));
+            assert!(
+                matches!(result, Err(ApiError::Suspended { status: s, .. }) if s == status),
+                "{status} {body}"
+            );
+            assert!(matches!(
+                ProviderError::from(result.unwrap_err()),
+                ProviderError::Blocked { .. }
+            ));
+        }
+        // Non-JSON refusals other than the CDN's HTML 403.
+        assert!(matches!(
+            classify(403, false, None),
+            Err(ApiError::Suspended { status: 403, .. })
+        ));
+        assert!(matches!(
+            classify(429, true, None),
+            Err(ApiError::Suspended { status: 429, .. })
+        ));
+        // Nested codes and signals hidden in free text are seen, but free text is not surfaced.
+        assert!(matches!(
+            classify(400, false, Some(json!({"error": {"code": "account_locked"}}))),
+            Err(ApiError::Suspended { code: c, .. }) if c == "account_locked"
+        ));
+        assert!(matches!(
+            classify(401, false, Some(json!({"error": {"code": "app_proof_required"}}))),
+            Err(ApiError::LoginBlocked { code: c }) if c == "app_proof_required"
+        ));
+        assert!(matches!(
+            classify(400, false, Some(json!({"message": "Your account was Suspended for 010 0000 0000"}))),
+            Err(ApiError::Suspended { code: c, .. }) if c == "Suspend"
+        ));
+        assert!(matches!(
+            classify(
+                401,
+                false,
+                Some(json!({"detail": "session_not_found", "hint": "account restricted"}))
+            ),
+            Err(ApiError::Suspended { .. })
         ));
         assert_eq!(
             short_field(

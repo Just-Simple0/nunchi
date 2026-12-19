@@ -21,7 +21,6 @@ mod text;
 mod turn;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -39,7 +38,7 @@ pub struct Pickle {
     /// Pickle has one room and pairs replies with prompts only by order, so tasks run
     /// one at a time.
     queue: tokio::sync::Mutex<()>,
-    suspension: Suspension,
+    latch: Latch,
 }
 
 impl Pickle {
@@ -53,7 +52,7 @@ impl Pickle {
             session: Session::new(api, store, home),
             settings,
             queue: tokio::sync::Mutex::new(()),
-            suspension: Suspension::default(),
+            latch: Latch::default(),
         })
     }
 }
@@ -75,7 +74,6 @@ impl Provider for Pickle {
     }
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
-        let generation = self.suspension.generation();
         let _turn = match self.queue.try_lock() {
             Ok(turn) => turn,
             Err(_) => {
@@ -83,60 +81,42 @@ impl Provider for Pickle {
                 self.queue.lock().await
             }
         };
-        if let Some(reason) = self.suspension.raised_since(generation) {
-            return Err(ProviderError::Failed(format!(
-                "not sent: an earlier Pickle task hit a suspension signal ({reason})"
-            )));
+        if let Some(reason) = self.latch.reason() {
+            return Err(ProviderError::Blocked {
+                reason: format!("not sent: an earlier Pickle task hit a block signal ({reason})"),
+            });
         }
         let outcome = turn::run(&self.session, &self.settings, &task.prompt, &sink).await;
         if let Err(ProviderError::Blocked { reason }) = &outcome {
-            self.suspension.raise(reason);
+            self.latch.raise(reason);
         }
         outcome
     }
+
+    fn route_enabled(&self) {
+        self.latch.clear();
+    }
 }
 
-/// Counts suspension signals so tasks queued before one fail without sending, while
-/// tasks submitted after a person re-enables the route go through.
+/// The first block signal, held until a person re-enables the route. A task that passed
+/// the hub's route check before the hub recorded the block still finds it here.
 #[derive(Default)]
-struct Suspension {
-    generation: AtomicU64,
-    reason: Mutex<String>,
-}
+struct Latch(Mutex<Option<String>>);
 
-impl Suspension {
-    fn generation(&self) -> u64 {
-        self.generation.load(Ordering::SeqCst)
+impl Latch {
+    fn reason(&self) -> Option<String> {
+        self.lock().clone()
     }
 
     fn raise(&self, reason: &str) {
-        *self.reason.lock().unwrap_or_else(|err| err.into_inner()) = reason.to_owned();
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.lock().get_or_insert_with(|| reason.to_owned());
     }
 
-    fn raised_since(&self, generation: u64) -> Option<String> {
-        (self.generation() != generation).then(|| {
-            self.reason
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .clone()
-        })
+    fn clear(&self) {
+        *self.lock() = None;
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn queued_tasks_see_a_suspension_but_later_ones_do_not() {
-        let suspension = Suspension::default();
-        let queued = suspension.generation();
-        suspension.raise("account_suspended");
-        assert_eq!(
-            suspension.raised_since(queued).as_deref(),
-            Some("account_suspended")
-        );
-        assert_eq!(suspension.raised_since(suspension.generation()), None);
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.0.lock().unwrap_or_else(|err| err.into_inner())
     }
 }

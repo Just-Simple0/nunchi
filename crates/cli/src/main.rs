@@ -269,10 +269,12 @@ fn print_task(task: &Task) {
     }
 }
 
+/// Escapes control characters, line breaks and tabs included: agent text is untrusted and
+/// must not forge table rows or columns in the tab-separated output.
 fn terminal_text(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     for ch in text.chars() {
-        if ch.is_control() && !matches!(ch, '\n' | '\t') {
+        if ch.is_control() {
             output.extend(ch.escape_default());
         } else {
             output.push(ch);
@@ -335,10 +337,11 @@ mod tests {
     }
 
     #[test]
-    fn terminal_escapes_controls_but_preserves_unicode_and_layout() {
+    fn terminal_escapes_controls_and_row_breaks_but_preserves_unicode() {
         assert_eq!(
             terminal_text("테스트\x1b[34m파랑\x1b[0m\r\x07\x7f\u{9b}\n\t🌊"),
-            "테스트\\u{1b}[34m파랑\\u{1b}[0m\\r\\u{7}\\u{7f}\\u{9b}\n\t🌊"
+            "테스트\\u{1b}[34m파랑\\u{1b}[0m\\r\\u{7}\\u{7f}\\u{9b}\\n\\t🌊"
         );
+        assert!(!terminal_text("답\nt-1\tpickle\tcompleted").contains(['\n', '\t']));
     }
 }

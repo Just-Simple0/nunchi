@@ -15,25 +15,41 @@ use serde_json::Value;
 use crate::fake::{self, Backend, Failure, Shared, Step};
 
 pub const BOUND: Duration = Duration::from_secs(10);
-const SESSION: &str = r#"{"login_session_token":"fake-token-0","user_id":"fake-user"}"#;
 
 pub struct Rig {
     pub hub: Hub,
     pub backend: Shared,
     pub store: Arc<MemoryStore>,
+    /// The keychain account this fake backend's session lives under.
+    pub account: String,
     pub pickle: Arc<Pickle>,
     pub posted: tokio::sync::mpsc::UnboundedReceiver<()>,
     _home: tempfile::TempDir,
 }
 
+/// A rig whose store already holds a session issued by its fake backend.
 pub async fn rig(backend: Backend, extra: &str) -> Rig {
+    let rig = rig_with(backend, extra, Arc::default()).await;
+    let origin = format!(
+        "http://{}",
+        rig.account.trim_start_matches("pickle-session@")
+    );
+    let session = serde_json::json!({
+        "login_session_token": "fake-token-0",
+        "user_id": "fake-user",
+        "origin": origin,
+    });
+    rig.store.set(&rig.account, &session.to_string()).unwrap();
+    rig
+}
+
+/// A rig over `store` as it is.
+pub async fn rig_with(backend: Backend, extra: &str, store: Arc<MemoryStore>) -> Rig {
     let (url, backend, posted) = fake::start(backend).await;
     let settings = format!(
         "base_url = \"{url}\"\npoll_interval_secs = 0.01\nquiet_secs = 0.05\nmax_wait_secs = 10\n{extra}"
     );
     let settings = Settings::parse(&settings.parse().unwrap()).unwrap();
-    let store = Arc::new(MemoryStore::default());
-    store.set("pickle-session", SESSION).unwrap();
     let home = tempfile::tempdir().unwrap();
     let secrets = Arc::clone(&store) as Arc<dyn SecretStore>;
     let pickle = Arc::new(Pickle::new(settings, secrets, home.path()).unwrap());
@@ -42,6 +58,7 @@ pub async fn rig(backend: Backend, extra: &str) -> Rig {
         hub,
         backend,
         store,
+        account: format!("pickle-session@{}", url.trim_start_matches("http://")),
         pickle,
         posted,
         _home: home,
