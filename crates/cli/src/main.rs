@@ -1,0 +1,284 @@
+use std::path::Path;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use clap::{Parser, Subcommand};
+use nunchi_core::hub::Hub;
+use nunchi_core::ipc::{Client, MAX_WAIT, Server};
+use nunchi_core::ledger::Ledger;
+use nunchi_core::model::{HistoryQuery, Task};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::time::Instant;
+
+#[derive(Parser)]
+#[command(
+    name = "nunchi",
+    version,
+    about = "Delegate tasks to your AI assistants"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the hub daemon in the foreground
+    Daemon,
+    /// List the agents the daemon can reach
+    Agents,
+    /// Send a task to an agent
+    Ask {
+        agent: String,
+        prompt: String,
+        /// Wait for the task to finish before returning
+        #[arg(long)]
+        wait: bool,
+        /// Seconds to wait with --wait
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+    },
+    /// Show a task's current state
+    Status { task_id: String },
+    /// Wait for a task to finish
+    Wait {
+        task_id: String,
+        /// Seconds to wait before reporting the current state
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+    },
+    /// Show recorded events, newest last
+    History {
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    match run(Cli::parse()).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("nunchi: {}", terminal_text(&format!("{err:#}")));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
+    let home = nunchi_core::home_dir()?;
+    let client = Client::new(nunchi_core::socket_path(&home));
+    match cli.command {
+        Command::Daemon => daemon(&home).await,
+        Command::Agents => {
+            for agent in client.agents().await? {
+                let caps = agent.capabilities;
+                println!(
+                    "{}\tdelivery={} transport={} wakeable={}",
+                    terminal_text(&agent.id),
+                    caps.delivery.as_str(),
+                    caps.transport.as_str(),
+                    caps.wakeable
+                );
+            }
+            Ok(())
+        }
+        Command::Ask {
+            agent,
+            prompt,
+            wait,
+            timeout,
+        } => {
+            let task = client.ask(&agent, &prompt).await?;
+            let task = if wait {
+                wait_for_task(Duration::from_secs(timeout), |slice| {
+                    client.wait(&task.id, slice)
+                })
+                .await?
+            } else {
+                task
+            };
+            print_task(&task);
+            Ok(())
+        }
+        Command::Status { task_id } => {
+            print_task(&client.status(&task_id).await?);
+            Ok(())
+        }
+        Command::Wait { task_id, timeout } => {
+            let task = wait_for_task(Duration::from_secs(timeout), |slice| {
+                client.wait(&task_id, slice)
+            })
+            .await?;
+            print_task(&task);
+            Ok(())
+        }
+        Command::History {
+            agent,
+            search,
+            limit,
+        } => {
+            for event in client
+                .history(HistoryQuery {
+                    agent,
+                    search,
+                    limit,
+                })
+                .await?
+            {
+                println!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    event.seq,
+                    terminal_text(&event.agent),
+                    terminal_text(&event.task_id),
+                    event.kind.as_str(),
+                    terminal_text(&event.text)
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn wait_for_task<F>(
+    timeout: Duration,
+    mut wait: impl FnMut(Duration) -> F,
+) -> nunchi_core::Result<Task>
+where
+    F: Future<Output = nunchi_core::Result<Task>>,
+{
+    let start = Instant::now();
+    let mut remaining = timeout;
+    loop {
+        let task = wait(remaining.min(MAX_WAIT)).await?;
+        remaining = timeout.saturating_sub(start.elapsed());
+        if task.state.is_terminal() || remaining.is_zero() {
+            return Ok(task);
+        }
+        // IPC carries whole milliseconds; avoid polling with a zero-length final slice.
+        remaining = remaining.max(Duration::from_millis(1));
+    }
+}
+
+async fn daemon(home: &Path) -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+    nunchi_core::prepare_home(home).with_context(|| format!("preparing {}", home.display()))?;
+    let socket = nunchi_core::socket_path(home);
+    let server = Server::bind(&socket).await?;
+    let ledger = Ledger::open(&nunchi_core::ledger_path(home))?;
+    let hub = Arc::new(Hub::new(ledger, nunchi_providers::builtin())?);
+    let mut terminate =
+        signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
+    let mut interrupt = signal(SignalKind::interrupt()).context("installing the SIGINT handler")?;
+    tracing::info!(socket = %socket.display(), "nunchi daemon listening");
+    server
+        .run(hub, async move {
+            tokio::select! {
+                _ = terminate.recv() => {}
+                _ = interrupt.recv() => {}
+            }
+        })
+        .await?;
+    tracing::info!("nunchi daemon stopped");
+    Ok(())
+}
+
+fn print_task(task: &Task) {
+    println!(
+        "{}\t{}\t{}",
+        terminal_text(&task.id),
+        terminal_text(&task.agent),
+        task.state.as_str()
+    );
+    if let Some(result) = &task.result {
+        println!("{}", terminal_text(result));
+    }
+    if let Some(error) = &task.error {
+        println!("error: {}", terminal_text(error));
+    }
+}
+
+fn terminal_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() && !matches!(ch, '\n' | '\t') {
+            output.extend(ch.escape_default());
+        } else {
+            output.push(ch);
+        }
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nunchi_core::model::TaskState;
+
+    #[tokio::test(start_paused = true)]
+    async fn long_wait_uses_remaining_time_and_stops_on_completion() {
+        let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let pending = ledger.create_task("test", "hello").unwrap();
+        let total = Duration::from_secs(1250);
+        let start = Instant::now();
+        let mut requests = Vec::new();
+        let done = wait_for_task(total, |slice| {
+            requests.push(slice.as_secs());
+            let mut task = pending.clone();
+            let complete = requests.len() == 3;
+            async move {
+                if complete {
+                    task.state = TaskState::Completed;
+                } else {
+                    tokio::time::advance(slice).await;
+                }
+                Ok(task)
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(requests, [600, 600, 50]);
+        assert_eq!(done.state, TaskState::Completed);
+        assert_eq!(start.elapsed(), Duration::from_secs(1200));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_wait_uses_full_timeout_including_zero() {
+        let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let pending = ledger.create_task("test", "hello").unwrap();
+        for seconds in [0, 601] {
+            let start = Instant::now();
+            let total = Duration::from_secs(seconds);
+            let task = wait_for_task(total, |slice| {
+                let task = pending.clone();
+                async move {
+                    tokio::time::advance(slice.min(MAX_WAIT)).await;
+                    Ok(task)
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(start.elapsed(), total);
+            assert_eq!(task, pending);
+        }
+    }
+
+    #[test]
+    fn terminal_escapes_controls_but_preserves_unicode_and_layout() {
+        assert_eq!(
+            terminal_text("테스트\x1b[34m파랑\x1b[0m\r\x07\x7f\u{9b}\n\t🌊"),
+            "테스트\\u{1b}[34m파랑\\u{1b}[0m\\r\\u{7}\\u{7f}\\u{9b}\n\t🌊"
+        );
+    }
+}

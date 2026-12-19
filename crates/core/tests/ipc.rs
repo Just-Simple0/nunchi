@@ -1,0 +1,257 @@
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use nunchi_core::Error;
+use nunchi_core::hub::Hub;
+use nunchi_core::ipc::{Client, Server};
+use nunchi_core::ledger::Ledger;
+use nunchi_core::model::{Capabilities, Delivery, EventKind, HistoryQuery, TaskState, Transport};
+use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::oneshot;
+use tokio::time::timeout;
+
+struct Responder;
+
+async fn exercise(server: Server, ledger: Ledger, scenario: impl Future<Output = ()>) {
+    let hub = Arc::new(Hub::new(ledger, vec![Arc::new(Responder)]).unwrap());
+    let (stop, shutdown) = oneshot::channel();
+    timeout(Duration::from_secs(10), async {
+        let (result, ()) =
+            tokio::join!(server.run(hub, async { shutdown.await.unwrap() }), async {
+                scenario.await;
+                stop.send(()).unwrap();
+            });
+        result.unwrap();
+    })
+    .await
+    .expect("IPC scenario timed out");
+}
+
+async fn request_error(socket: &Path, request: &str) -> String {
+    let mut stream = UnixStream::connect(socket).await.unwrap();
+    stream
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).await.unwrap();
+    assert!(reply.ends_with('\n'));
+    let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    assert_eq!(json["body"]["type"], "error");
+    json["body"]["data"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn unknown_fields_are_rejected_before_submit() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = nunchi_core::socket_path(dir.path());
+    let server = Server::bind(&socket).await.unwrap();
+    let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+    exercise(server, ledger, async {
+        for request in [
+            r#"{"v":1,"body":{"op":"ask","agent":"responder","prompt":"x","files":["a"]}}"#,
+            r#"{"v":1,"body":{"op":"ask","agent":"responder","prompt":"x"},"files":[]}"#,
+            r#"{"v":1,"body":{"op":"agents","files":[]}}"#,
+            r#"{"v":1,"body":{"op":"history","limit":1,"files":[]}}"#,
+        ] {
+            let error = request_error(&socket, request).await;
+            assert!(
+                error.contains("unknown field") && error.contains("files"),
+                "{error}"
+            );
+        }
+        assert!(
+            Client::new(socket)
+                .history(HistoryQuery::default())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn oversized_request_never_dispatches_valid_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = nunchi_core::socket_path(dir.path());
+    let server = Server::bind(&socket).await.unwrap();
+    let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+    exercise(server, ledger, async {
+        let ask = r#"{"v":1,"body":{"op":"ask","agent":"responder","prompt":"x"}}"#;
+        let error = request_error(
+            &socket,
+            &format!("{ask}{}", " ".repeat((1 << 20) - ask.len())),
+        )
+        .await;
+        assert!(error.contains("request exceeds 1048576 bytes"), "{error}");
+        assert!(
+            Client::new(socket)
+                .history(HistoryQuery::default())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn oversized_history_returns_complete_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = nunchi_core::socket_path(dir.path());
+    let server = Server::bind(&socket).await.unwrap();
+    let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+    let task = ledger.create_task("responder", "short").unwrap();
+    ledger
+        .record(&task.id, &ProviderEvent::Reply("\0".repeat(3 << 20)))
+        .unwrap();
+    exercise(server, ledger, async {
+        let client = Client::new(socket);
+        assert!(matches!(client.history(HistoryQuery::default()).await,
+            Err(Error::Remote(message)) if message == "history reply exceeds 16777216 bytes; lower --limit or narrow --search"));
+    }).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_bind_keeps_winner_reachable() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = nunchi_core::socket_path(dir.path());
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let bind = || {
+        let socket = socket.clone();
+        let barrier = Arc::clone(&barrier);
+        tokio::spawn(async move {
+            barrier.wait().await;
+            Server::bind(&socket).await
+        })
+    };
+    let (a, b) = tokio::join!(bind(), bind());
+    let server = match (a.unwrap(), b.unwrap()) {
+        (Ok(server), Err(Error::Config(message))) | (Err(Error::Config(message)), Ok(server)) => {
+            assert_eq!(message, "a daemon is already running");
+            server
+        }
+        _ => panic!("expected a single lock owner"),
+    };
+    let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+    exercise(server, ledger, async {
+        assert_eq!(
+            Client::new(socket.clone()).agents().await.unwrap()[0].id,
+            "responder"
+        );
+    })
+    .await;
+    assert!(!socket.try_exists().unwrap());
+    Server::bind(&socket).await.unwrap();
+}
+
+#[async_trait]
+impl Provider for Responder {
+    fn id(&self) -> &str {
+        "responder"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            delivery: Delivery::Sync,
+            transport: Transport::Local,
+            wakeable: true,
+            files: false,
+            approvals: false,
+        }
+    }
+
+    async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        sink.emit(ProviderEvent::Reply(format!("received: {}", task.prompt)))
+    }
+}
+
+#[tokio::test]
+async fn client_round_trip_and_exclusive_socket_lifetime() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = nunchi_core::socket_path(dir.path());
+    let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+    let hub = Arc::new(Hub::new(ledger, vec![Arc::new(Responder)]).unwrap());
+    let server = Server::bind(&socket).await.unwrap();
+    let (stop, shutdown) = oneshot::channel();
+    let running = tokio::spawn(server.run(hub, async move { shutdown.await.unwrap() }));
+    let client = Client::new(socket.clone());
+
+    timeout(Duration::from_secs(5), async {
+        let agents = client.agents().await.unwrap();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].id, "responder");
+        assert!(Server::bind(&socket).await.is_err());
+
+        let task = client.ask("responder", "안녕\nhello").await.unwrap();
+        let done = client.wait(&task.id, Duration::from_secs(2)).await.unwrap();
+        assert_eq!(done.id, task.id);
+        assert_eq!(done.state, TaskState::Completed);
+        assert_eq!(done.result.as_deref(), Some("received: 안녕\nhello"));
+        let events = client
+            .history(HistoryQuery {
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| e.task_id == task.id && e.kind == EventKind::Reply)
+        );
+        assert!(matches!(
+            client.status("missing").await,
+            Err(Error::Remote(_))
+        ));
+
+        stop.send(()).unwrap();
+        running.await.unwrap().unwrap();
+        assert!(!socket.try_exists().unwrap());
+        let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+        assert_eq!(ledger.task(&task.id).unwrap().unwrap(), done);
+        assert_eq!(
+            ledger
+                .history(&HistoryQuery {
+                    limit: 10,
+                    ..Default::default()
+                })
+                .unwrap(),
+            events
+        );
+    })
+    .await
+    .expect("IPC round trip or shutdown timed out");
+}
+
+#[tokio::test]
+async fn bind_preserves_regular_file_at_socket_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = nunchi_core::socket_path(dir.path());
+    std::fs::write(&socket, b"keep").unwrap();
+    assert!(Server::bind(&socket).await.is_err());
+    assert_eq!(std::fs::read(socket).unwrap(), b"keep");
+}
+
+#[tokio::test]
+async fn stale_socket_is_reclaimed_but_shutdown_preserves_a_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = nunchi_core::socket_path(dir.path());
+    drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+    let server = Server::bind(&socket).await.unwrap();
+    std::fs::rename(&socket, dir.path().join("original.sock")).unwrap();
+    let replacement = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+    let hub = Arc::new(Hub::new(ledger, vec![]).unwrap());
+    timeout(Duration::from_secs(2), server.run(hub, async {}))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(socket.try_exists().unwrap());
+    drop(replacement);
+}

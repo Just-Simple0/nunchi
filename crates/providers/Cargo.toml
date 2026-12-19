@@ -1,0 +1,11 @@
+[package]
+name = "nunchi-providers"
+description = "Agent adapters for the nunchi hub"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+nunchi-core.workspace = true
