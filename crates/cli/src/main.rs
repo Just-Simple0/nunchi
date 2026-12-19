@@ -30,6 +30,8 @@ struct Cli {
 enum Command {
     /// Run the hub daemon in the foreground
     Daemon,
+    /// Serve the MCP tools over stdio
+    Mcp,
     /// List the agents the daemon can reach
     Agents,
     /// Send a task to an agent
@@ -107,6 +109,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let client = Client::new(nunchi_core::socket_path(&home));
     match cli.command {
         Command::Daemon => daemon(&home).await,
+        Command::Mcp => {
+            // stdout carries the MCP protocol; logs must go to stderr.
+            tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .with_env_filter(
+                    tracing_subscriber::EnvFilter::try_from_default_env()
+                        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+                )
+                .init();
+            nunchi_mcp::serve_stdio(client)
+                .await
+                .map_err(|err| anyhow::anyhow!(err))
+        }
         Command::Agents => {
             for agent in client.agents().await? {
                 let caps = agent.capabilities;
