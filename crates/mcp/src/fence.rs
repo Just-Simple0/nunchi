@@ -29,7 +29,7 @@ impl Fence {
 /// Drops control characters except line feed and tab, plus bidi controls, invisible and
 /// tag characters that can hide or reorder text in the reader's view. Unicode line
 /// separators become line feeds and hyphen look-alikes become '-', so the marker check
-/// sees every spelling of it.
+/// also catches spellings that use them.
 pub(crate) fn sanitize(text: &str) -> String {
     text.chars()
         .filter_map(|ch| match ch {
@@ -65,7 +65,10 @@ fn is_invisible(ch: char) -> bool {
     )
 }
 
-/// Rewrites any spelling of the marker so the payload cannot open or close a fence.
+/// Rewrites the marker, matched ASCII case-insensitively after `sanitize` folded hyphen
+/// look-alikes, so the payload cannot spell an opening or closing tag. Full-width and
+/// Cyrillic look-alike letters are not folded yet (issue #12); the per-response nonce
+/// still keeps such a spelling from closing the real fence.
 fn neutralize_marker(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     let mut output = String::with_capacity(text.len());

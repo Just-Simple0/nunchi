@@ -111,14 +111,7 @@ impl NunchiMcp {
         let task = match self.client.ask(&args.agent, &args.prompt).await {
             Ok(task) => task,
             Err(err) => {
-                let mut text = error_text(&fence, &err);
-                // The request may have reached the daemon before the connection broke.
-                if matches!(err, Error::Io(_) | Error::Protocol(_)) {
-                    text.push_str(
-                        "\nnote: the task may have been submitted; check get_history before \
-                         sending it again.",
-                    );
-                }
+                let text = ask_failed(&err, &fence);
                 return Ok(CallToolResult::error(vec![ContentBlock::text(text)]));
             }
         };
@@ -208,6 +201,20 @@ impl NunchiMcp {
 )]
 impl ServerHandler for NunchiMcp {}
 
+const MAYBE_SUBMITTED_NOTE: &str =
+    "note: the task may have been submitted; check get_history before sending it again.";
+
+/// An I/O or protocol failure can happen after the request reached the daemon, so the
+/// caller must check before resending.
+fn ask_failed(err: &Error, fence: &Fence) -> String {
+    let mut text = error_text(fence, err);
+    if matches!(err, Error::Io(_) | Error::Protocol(_)) {
+        text.push('\n');
+        text.push_str(MAYBE_SUBMITTED_NOTE);
+    }
+    text
+}
+
 /// The task exists once `ask` succeeds, so a failed wait must hand back its id, never invite a resend.
 fn wait_failed(task: &Task, err: &Error, fence: &Fence) -> String {
     format!(
@@ -251,10 +258,9 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         Error::DaemonUnavailable(_) => {
             "nunchi error: nunchi daemon is not running (start it with `nunchi daemon`)".into()
         }
-        Error::ShuttingDown | Error::HistoryTooLarge | Error::RouteNotConfirmed(_) => {
-            format!("nunchi error: {err}")
-        }
-        Error::Remote(_)
+        Error::ShuttingDown | Error::HistoryTooLarge => format!("nunchi error: {err}"),
+        Error::RouteNotConfirmed(_)
+        | Error::Remote(_)
         | Error::Protocol(_)
         | Error::RouteDisabled { .. }
         | Error::UnknownProvider(_)
@@ -306,6 +312,24 @@ mod tests {
             "\nnunchi error: nunchi daemon is not running (start it with `nunchi daemon`)"
         ));
         assert!(!local.contains("/x.sock"));
+    }
+
+    #[test]
+    fn ask_failure_warns_of_a_possible_submission_only_after_io_or_protocol_errors() {
+        let fence = Fence::new().unwrap();
+        let io = Error::Io(std::io::Error::other("broken pipe"));
+        for err in [io, Error::Protocol("truncated reply".into())] {
+            let text = ask_failed(&err, &fence);
+            let (fenced, note) = text.rsplit_once('\n').unwrap();
+            assert!(fenced.ends_with(&fence.wrap(&err.to_string())), "{text}");
+            assert_eq!(note, MAYBE_SUBMITTED_NOTE);
+        }
+        for err in [
+            Error::Remote("unknown agent `x`".into()),
+            Error::DaemonUnavailable("/x.sock".into()),
+        ] {
+            assert!(!ask_failed(&err, &fence).contains(MAYBE_SUBMITTED_NOTE));
+        }
     }
 
     #[test]
