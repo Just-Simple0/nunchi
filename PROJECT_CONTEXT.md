@@ -12,14 +12,16 @@ OMO, Claude Code, Codex 같은 에이전트 하네스나 사람이 하나의 인
 - 주 사용 환경: macOS, Herdr + OMO + Ovis. 장기적으로는 GUI도 중요해.
 
 ## Architecture overview
-- **Core 데몬 (Rust):** 상주 프로세스. 작업·대화 원장, 승인 대기열,
-  프로바이더 레지스트리, Keychain 시크릿 접근을 맡아.
+- **Core 데몬 (Rust):** 작업·대화 원장과 프로바이더 레지스트리를 관리해.
+  종료할 때 진행 중인 어댑터 전송을 취소하고 종료를 확인한 뒤 미완료 작업을 실패로 기록해.
+  승인 대기열과 Keychain 저장은 P1부터야.
   Dots 같은 비동기 푸시를 받으려면 상주 프로세스가 있어야 해.
 - **클라이언트 (모두 얇게):**
-  - CLI `nunchi`: `login`, `status`, `ask`, `wait`, `history`, `logout`
-  - MCP 서버: `list_agents`, `send_task`, `get_status`, `get_result`,
+  - CLI `nunchi`: `daemon`, `agents`, `ask`, `status`, `wait`, `history`. `login`과 `logout`은 예정이야.
+    `wait`와 `ask --wait`는 `--timeout`이 600초를 넘으면 남은 시간만큼 대기를 이어 가.
+  - MCP 서버(P2 예정): `list_agents`, `send_task`, `get_status`, `get_result`,
     `get_history`, `list_approvals` (승인 응답 도구는 두지 않음)
-  - 웹 대시보드: 비서별 채팅방, 통합 채팅방, 연결 상태, 작업 목록,
+  - 웹 대시보드(P7 예정): 비서별 채팅방, 통합 채팅방, 연결 상태, 작업 목록,
     승인함, 파일, 검색
 - **Provider Adapter:** 공통 trait과 capability 플래그. 지원하지 않는 기능은 명시적으로 오류를 돌려줘.
 - **사이드카:** Rust 밖에 있는 브리지(dots-bridge 등)는 별도 프로세스로 띄우고 HTTP로 연결해.
@@ -62,4 +64,4 @@ OMO, Claude Code, Codex 같은 에이전트 하네스나 사람이 하나의 인
 - 에이전트 가이드: `AGENTS.md`
 - 개발 계획: `docs/plan.md`
 - 작업 상태: `TASK_STATE.md`
-- 소스: 아직 없음 (계획: `crates/`, `sidecars/`, `web/`, `docs/`)
+- 소스: `crates/core/`(Hub·원장·IPC), `crates/providers/`(내장 echo), `crates/cli/`(데몬 진입점·CLI)

@@ -3,8 +3,8 @@
 Mode: solo
 
 **Generated:** 2026-12-19
-**Commit:** (초기 커밋 전)
-**Branch:** chore/project-init
+**Commit:** ed54ad9 (P0 기반)
+**Branch:** feat/p0-foundation
 
 ## OVERVIEW
 nunchi는 이미 있는 AI 비서(Pickle, Muse, OpenAI Dots, Claude Duet. Grok Bot은 추후)를
@@ -13,8 +13,8 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 포크 없이 처음부터 만들어. 단계와 전송 경로 우선순위는 `docs/plan.md`를 따라.
 
 ## 현재 상태
-- 아직 코드가 없어. 빌드, 테스트, 실행 명령도 없어.
-- 명령을 추가하면 실제로 돌려서 확인한 다음 아래 COMMANDS에 적어.
+- P0 기반을 구현했어. 데몬과 CLI를 띄워 내장 `echo`로 작업 완료와 한국어 기록 검색을 확인했어.
+- 실제 비서 연동과 Keychain 저장은 P1부터야. 새 명령은 직접 확인한 뒤 아래 COMMANDS에 적어.
 - 작업 상태: `TASK_STATE.md` 인덱스와 관련 항목, 그 항목의 증거 링크만 읽어.
   `.local-work/archive/`는 요청이 있을 때만 열어.
 
@@ -27,16 +27,16 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
   - https://github.com/uezo/dots-bridge — Dots MCP Events 브리지(Python)
   - https://github.com/calebgrimes/claude-duet-bridge — Duet 원격 MCP 커넥터(Cloudflare Worker)
 
-## 목표 구조 (계획, 아직 없음)
+## 목표 구조 (현재와 예정)
 ```
 nunchi/
-├── crates/core/       # 상주 데몬: 작업·대화 원장, 승인 큐, 프로바이더 레지스트리
-├── crates/providers/  # 프로바이더 어댑터 (비서 하나당 모듈 하나)
-├── crates/cli/        # `nunchi` CLI, 데몬의 얇은 클라이언트
-├── crates/mcp/        # MCP 서버 (OMO·Claude Code·Codex용), 얇은 클라이언트
-├── sidecars/          # 외부 브리지 프로세스 (예: dots-bridge)
-├── web/               # 대시보드 (P7)
-└── docs/              # plan.md, 프로바이더별 프로토콜 노트
+├── crates/core/       # SQLite 원장, Hub, Provider trait, Unix 소켓 IPC
+├── crates/providers/  # 내장 echo 어댑터
+├── crates/cli/        # `nunchi daemon` 진입점과 CLI 클라이언트
+├── crates/mcp/        # P2 예정: MCP 서버 (OMO·Claude Code·Codex용)
+├── sidecars/          # P4 예정: 외부 브리지 프로세스 (예: dots-bridge)
+├── web/               # P7 예정: 대시보드
+└── docs/              # plan.md
 ```
 레이아웃을 바꾸면 이 섹션도 같이 고쳐.
 
@@ -65,6 +65,11 @@ nunchi/
   프로바이더 문서에 이 위험을 표시해.
 - 연동 완료는 실제 계정으로 송수신을 검증했을 때만 표시해.
 
+## PR 리뷰
+- draft PR을 열면 Dots가 자동으로 리뷰해. 코멘트를 반영하거나 반영하지 않는 이유를 답한 뒤 ready로 바꿔.
+- ready 단계 리뷰는 CodeAnt야. **PR당 최대 2회**만 써. draft에서 돈 CodeAnt 자동 리뷰도 1회로 세고,
+  남은 횟수는 PR에 `@codeant-ai: review`를 달아 써. 횟수는 PR 코멘트에 기록해.
+
 ## WHERE TO LOOK
 | 작업 | 위치 | 비고 |
 |------|------|------|
@@ -74,5 +79,30 @@ nunchi/
 
 ## COMMANDS
 ```bash
-# 아직 검증된 명령이 없어. Cargo 워크스페이스를 만든 뒤 cargo build / cargo test를 확인해서 적어.
+# 저장소 루트에서 실행해. cargo가 PATH에 없으면 먼저 환경을 불러와.
+. "$HOME/.cargo/env"
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo fmt --all --check
+
+# 기본 원장과 소켓은 ~/.nunchi에 있어. 테스트할 땐 같은 셸에서 임시 홈을 공유해.
+# NUNCHI_HOME은 절대 경로로 지정해. 비워 두면 절대 경로인 HOME 아래의 .nunchi를 써.
+# 데몬은 실행 중 홈의 daemon.lock을 독점 잠가. 종료 뒤 파일이 남아 있어도 삭제할 필요 없어.
+export NUNCHI_HOME="$(mktemp -d)"
+export PATH="$PWD/target/debug:$PATH"
+target/debug/nunchi daemon &
+pid=$!
+# 데몬이 "nunchi daemon listening"을 출력하면 아래 명령을 실행해.
+nunchi agents
+nunchi ask --wait echo "안녕"
+nunchi history --search 안녕
+# 따로 기다릴 땐 nunchi wait <id>를 써. wait와 ask --wait의 --timeout은 전체 대기 시간(기본 60초)이야.
+# 600초를 넘겨도 돼. CLI가 최대 600초씩 나눠 기다리다가 작업이 끝나면 바로 반환해.
+id=$(nunchi ask echo 안녕 | cut -f1)
+nunchi wait "$id" --timeout 601
+kill -TERM "$pid"
+wait "$pid"
+test ! -e "$NUNCHI_HOME/nunchi.sock"
+nunchi agents  # 데몬이 없어서 "daemon is not running"과 종료 코드 1이 나와야 해.
 ```
