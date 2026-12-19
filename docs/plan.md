@@ -1,0 +1,61 @@
+# nunchi 개발 계획
+
+작성: 2026-12-19 · 근거: 레퍼런스 조사(아래 "근거" 절)
+
+## 방향
+- nunchi는 이미 있는 AI 비서들에게 일을 맡기고 결과를 회수하는 허브야. 비서를 직접 만들지 않아.
+- 1차 사용자는 OMO·Claude Code·Codex 같은 에이전트(MCP 경유)와 나(CLI)야. 대시보드는 그다음이야.
+- **전송 경로 우선순위 (결정, 2026-12-19):**
+  1. 비공개 API: Pickle, Muse, Grok Bot (oheasy가 증명한 방식)
+  2. 막히면 Slack: 각 비서의 공식 Slack 연동을 통해 메시지를 보내고 받아
+  3. 공식 MCP: Dots(MCP Events), Duet(원격 커넥터). 비공개 경로가 없으니 처음부터 이 경로야
+- 비서 하나는 전송 경로(transport) 여러 개를 가질 수 있어. 경로를 바꾸는 건 설정 변경으로 끝나야 하고, core·CLI·MCP 코드는 건드리지 않아.
+
+## Slack 전환 규칙
+비서별로 아래 중 하나가 생기면 그 비서의 비공개 경로를 **즉시 끄고** Slack 경로로 바꿔.
+1. 계정 정지나 경고 신호. 예: Pickle `403 account_suspended`, 경고 메일, 기능 제한
+2. 로그인 차단. 예: CAPTCHA, 기기 바인딩, 정책 변경으로 세션을 만들 수 없음
+3. 프로토콜이 깨졌는데 1일 안에 복구하지 못함
+
+정지 신호가 감지되면 데몬은 그 경로를 자동으로 끄고(kill switch), 다시 켜기 전에 사람이 확인해야 해.
+Pickle(약관 제8조)과 Grok Bot(AUP)은 약관상 비공개 접근을 금지해. 위험은 본인 계정으로 감수해.
+
+## 단계
+
+| 단계 | 내용 | 완료 기준 | 예상 |
+|---|---|---|---|
+| P0 기반 | Cargo 워크스페이스, 데몬 골격, SQLite 원장(rusqlite+FTS5), Keychain 저장, Unix 소켓 IPC, CLI 골격, provider/transport trait과 capability | `cargo build`·`cargo test` 통과, 명령을 AGENTS.md에 기록, 가짜(mock) 프로바이더로 `nunchi ask/wait/history` 왕복 | 2~3일 |
+| P1 Pickle (비공개) | 로그인(Kakao/전화번호), 전송, 응답 polling(15초 무응답이면 완료), 승인 카드, 정지 신호 kill switch | 실제 계정으로 송수신 1회 이상 성공, 원장에 기록 | 2~3일 |
+| P2 MCP 서버 | rmcp stdio: `list_agents`, `send_task`, `get_status`, `get_result`, `get_history`, `list_approvals`. OMO에 등록 | **1차 마일스톤:** OMO에서 자연어로 피클에게 일을 맡기고 결과를 받음 | 1~2일 |
+| P3 Muse·Grok Bot (비공개) | oheasy의 muse·grok 구현을 참고한 어댑터 | 각각 실제 계정으로 송수신 성공 | 3~4일 |
+| P4 Dots (공식) | dots-bridge 사이드카, 터널, OAuth, MCP Events 구독 | dot에게 맡긴 작업의 진행 상황과 최종 답이 원장에 도착 | 2~4일 |
+| P5 Duet (공식, inbound) | duet-bridge 방식의 원격 커넥터. 전송 완료와 응답 도착을 별도 상태로 둠 | 메시지를 남기고, Duet이 읽어간 뒤 답을 회수 | 2~3일 |
+| P6 Slack 경로 | Slack 봇 transport: 비서에게 멘션이나 DM을 보내고 답장을 회수 | 전환 규칙이 발동된 비서가 Slack 경로로 송수신 성공 | 2~3일 |
+| P7 대시보드 | Axum + htmx: 비서별·통합 채팅방, 작업 목록, 승인함, 검색 | 브라우저에서 주요 흐름 동작 | 3~5일 |
+| P8 보안·통합·배포 | 시크릿 점검, 장애 격리 테스트, LaunchAgent 설치, 서명 빌드의 Keychain 동작 확인 | 배포 체크리스트 통과 | 2~3일 |
+
+- P0~P2 (약 5~8일)가 1차 목표야. 전체는 약 19~30일.
+- **Slack 사전 검증 (P0와 병행, 0.5일):** 두 가지를 확인해. 비서별로 Slack에서 불렀을 때 답하는지(공식 확인된 건 Dots뿐), 그리고 봇이 보낸 메시지에도 반응하는지. 대체 경로가 실제로 쓸 수 있는지 미리 알아두려는 거야.
+
+## 작업 모델 (A2A 참고, 자체 정의)
+- 작업 상태: `submitted` → `working` → `input_required` / `auth_required` / `awaiting_approval` → `completed` / `failed` / `canceled` / `rejected`
+- 승인(`awaiting_approval`)은 사람이 확인해야 하는 민감 행위(결제·발송·통화·인증코드)야. A2A의 입력 대기와는 다른 상태로 둬. MCP에는 승인 응답 도구를 두지 않아.
+- 전송(`delivered`)과 응답(`responded`)은 따로 기록해. Duet처럼 응답 시점을 보장할 수 없는 비서가 있기 때문이야.
+- 프로바이더 capability: `delivery`(sync/poll/push/inbound), `wakeable`, `files`, `approvals`, `transport_kind`(private/slack/official)
+
+## 기술 스택
+`tokio` · `axum` · `reqwest` · `rmcp`(공식 MCP SDK) · `rusqlite`(bundled, FTS5) · `keyring` · `tracing`
+- IPC: Unix 도메인 소켓 + 버전 붙은 JSON
+- HTTP(대시보드, MCP Streamable HTTP): loopback에만 바인딩
+- 상주 실행: `~/Library/LaunchAgents`
+- 어댑터 격리: 기본은 같은 프로세스 안의 trait. Python 사이드카(dots-bridge)는 별도 프로세스
+
+## 코드 출처 정책
+- 포크하지 않아. 저장소 구조와 core는 처음부터 직접 짜.
+- oheasy(MIT, Rust)의 프로바이더 프로토콜 코드는 참고하거나 옮겨올 수 있어. 옮길 때는 파일 머리에 원본 경로와 MIT 저작권 고지를 남기고, `THIRD_PARTY_NOTICES.md`에 기록해.
+- dots-bridge, claude-duet-bridge(둘 다 MIT)도 같은 규칙을 따라. AGPL 코드(mautrix-telegram 등)는 옮기지 않아.
+
+## 근거
+- 비서·약관: oheasy protocol.md, OpenAI dots·MCP Events 문서, Claude Duet 발표, Pickle 약관 제4·5·8·12조, Muse Supplemental/Connector Terms, xAI AUP·Grok Bot Terms
+- 구조: A2A v1.0, MCP 2026-07-28, mautrix bridgev2, mcp-proxy
+- 스택: rmcp 3.13, rusqlite 0.44, keyring 4.2, deagle·Tower(구조 참고)
