@@ -175,6 +175,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     agent,
                     search,
                     limit,
+                    ..Default::default()
                 })
                 .await?
             {

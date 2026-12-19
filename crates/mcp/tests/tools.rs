@@ -23,7 +23,8 @@ type McpClient = RunningService<RoleClient, ()>;
 
 const SECRETS: [&str; 4] = ["card-key-77", "4111-1111", "OTP 987654", "approve-77"];
 
-/// Asks for a payment approval carrying card details, sees it answered, then replies.
+/// Reports a receipt number, asks for a payment approval carrying card details and the
+/// same number, sees it answered, then replies.
 struct Payer;
 
 #[async_trait]
@@ -43,6 +44,7 @@ impl Provider for Payer {
     }
 
     async fn send(&self, _task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        sink.emit(ProviderEvent::Progress("receipt 987654".into()))?;
         sink.emit(ProviderEvent::Approval(ApprovalRequest {
             key: SECRETS[0].into(),
             kind: ApprovalKind::Card,
@@ -174,8 +176,10 @@ async fn six_tools_delegate_to_echo_through_the_daemon() {
                 "{text}"
             );
         }
-        let (error, searched) = call(&mcp, "get_history", json!({"search": "987654"})).await;
-        assert!(!error && searched == "no events", "{searched}");
+        let args = json!({"search": "987654", "limit": 1});
+        let (error, searched) = call(&mcp, "get_history", args).await;
+        assert!(!error && fenced(&searched, "receipt 987654"), "{searched}");
+        assert!(!searched.contains("kind approval"), "{searched}");
 
         let (error, unknown) =
             call(&mcp, "send_task", json!({"agent": "nobody", "prompt": "x"})).await;

@@ -160,20 +160,23 @@ impl NunchiMcp {
         Parameters(args): Parameters<HistoryArgs>,
     ) -> Result<CallToolResult, McpError> {
         let fence = new_fence()?;
-        let searched = args.search.is_some();
+        // The ledger must drop hidden kinds before matching and LIMIT: a match on hidden
+        // approval text, or a short result, would leak that text one guess at a time.
+        let exclude_kinds = match args.search {
+            Some(_) => render::HIDDEN_KINDS.to_vec(),
+            None => Vec::new(),
+        };
         let query = HistoryQuery {
             agent: args.agent,
             search: args.search,
             limit: args.limit.unwrap_or(DEFAULT_HISTORY).clamp(1, MAX_HISTORY),
+            exclude_kinds,
         };
-        let outcome = self.client.history(query).await.map(|mut events| {
-            // A match on hidden approval text would leak it one guess at a time.
-            if searched {
-                events.retain(|event| !render::hides_text(event.kind));
-            }
-            render::events(&events, &fence)
-        });
-        respond_fenced(&fence, outcome)
+        let outcome = self.client.history(query).await;
+        respond_fenced(
+            &fence,
+            outcome.map(|events| render::events(&events, &fence)),
+        )
     }
 
     #[tool(

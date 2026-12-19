@@ -88,15 +88,10 @@ fn unfinished_note(state: TaskState) -> Option<&'static str> {
 const APPROVAL_DETAILS_HIDDEN: &str = "(approval details are shown only in the agent's app)";
 
 /// Event kinds whose ledger text is approval detail: the question, or the agent's key.
-pub(crate) fn hides_text(kind: EventKind) -> bool {
-    match kind {
-        EventKind::Approval | EventKind::ApprovalResolved => true,
-        EventKind::Submitted
-        | EventKind::Delivered
-        | EventKind::Progress
-        | EventKind::Reply
-        | EventKind::Failed => false,
-    }
+pub(crate) const HIDDEN_KINDS: [EventKind; 2] = [EventKind::Approval, EventKind::ApprovalResolved];
+
+fn hides_text(kind: EventKind) -> bool {
+    HIDDEN_KINDS.contains(&kind)
 }
 
 pub(crate) fn events(events: &[Event], fence: &Fence) -> String {
