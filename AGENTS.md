@@ -17,7 +17,7 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 - P2 MCP 서버(`nunchi mcp`, 도구 6개)를 구현했어. 2026-12-20에 OMO(omo -p)·Claude Code(claude -p)·Antigravity(agy -p)가 실제 데몬을 거쳐 send_task → echo 왕복을 끝냈어.
   Codex는 등록(`codex mcp add`)만 됐고, 모델 사용 한도에 걸려 왕복은 아직 확인하지 못했어.
 - 실제 비서 연동과 Keychain 저장은 P1부터야. 새 명령은 직접 확인한 뒤 아래 COMMANDS에 적어.
-- Pickle 비공개 경로는 2026-12-19부터 로그인이 막혔어(`app_proof_required`). 대체 경로는 P2 다음의 원격 MCP 커넥터야.
+- Pickle 비공개 경로는 2026-12-19부터 로그인이 막혔어(`app_proof_required`). 대체 경로는 P2b Pickle inbox야(Pickle은 MCP 서버 등록 불가, `docs/providers/pickle-inbox.md`).
 - 작업 상태: `TASK_STATE.md` 인덱스와 관련 항목, 그 항목의 증거 링크만 읽어.
   `.local-work/archive/`는 요청이 있을 때만 열어.
 

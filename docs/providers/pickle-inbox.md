@@ -1,0 +1,101 @@
+# Pickle inbox 설계 (P2b)
+
+상태: 설계 초안, 사용자 확인 대기 · 작성 2026-12-20
+
+## 0. 왜 바꿨나
+- 원래 P2b는 "Pickle 공식 원격 MCP 커넥터"였어. 공식 도움말(`pickle.com/help`의 연결과 금고 5개 글, "피클은 어떤 앱인가요?")에는
+  MCP나 사용자 지정 서버 주소 이야기가 없어. 목록에 없는 서비스는 피클에게 채팅으로 요청하는 것뿐이야.
+- 2026-12-20에 사용자가 피클 앱에서 직접 물어본 답(비서 응답이라 신뢰할 수 없는 정보, 스파이크로 확인 필요):
+  - MCP 서버를 등록해서 도구를 붙이는 건 안 돼.
+  - 피클 셸에서 공인 HTTPS(443) 주소로 `curl`이나 `python3`로 JSON을 보낼 수 있어. 사설 IP와 localhost는 막혀.
+  - 금고(볼트)에 Named Secret(예: `HUB_API_TOKEN`)으로 저장하면 셸 환경 변수로 들어와. 출력에 값이 나와도 `[secret]`으로 가려져.
+    사이트(`--site`)로 범위를 좁히면 셸에 전달되지 않아서 범위 제한 없이 저장해야 해.
+  - 예약 작업에 사전 조건 스크립트 `check.sh`를 붙이면 최소 5분 주기야. `exit 0`이면 피클을 깨우고 `exit 1`이면 넘겨.
+    없으면 최소 30분이야. `check.sh`는 `python3` 표준 라이브러리만 쓰고, 실행 60초, stdout 16,384바이트까지야.
+    `check.sh` 안에도 금고 환경 변수가 들어오는지는 피클도 확실하지 않대.
+  - 피클을 깨울 때마다 일일 사용량 한도를 써. 한도를 다 쓰면 새벽 4시 초기화 전까지 예약 작업을 건너뛰어.
+- 그래서 P2b는 **REST inbox**로 해. nunchi가 작은 HTTPS API를 열고, 피클이 주기적으로 와서 일을 가져가고 답을 제출해.
+  피클의 공식 기능(셸, 금고, 예약 작업)만 쓰니까 비공개 API(약관 제8조) 위험은 없어.
+
+## 1. 구조
+```
+OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
+                                   ▲
+피클 예약 작업 check.sh ─(HTTPS 443, Bearer)─▶ Tailscale Funnel ─▶ 127.0.0.1:<port> nunchi inbox HTTP
+피클 셸(깨어난 뒤) ── GET inbox / claim / reply ──┘
+```
+- **inbox HTTP 서버:** axum(이미 의존성에 있어). `127.0.0.1`에만 바인딩해. 데몬 IPC에 붙어 원장을 읽고 써.
+  데몬 안에 둘지 별도 하위 명령(`nunchi inbox serve`)으로 둘지는 구현 계획에서 정해. 기본안은 별도 하위 명령이야.
+  그래야 HTTP 장애가 데몬과 다른 프로바이더를 멈추지 않아(장애 격리).
+- **공개:** Tailscale Funnel. `tailscale funnel --bg 127.0.0.1:<port>`로 고정 주소 `https://<기기>.<tailnet>.ts.net`(443)을 써.
+  Funnel 공개 포트는 443·8443·10000만 돼. 리버스 프록시 대상은 `http://127.0.0.1`만 지원해. TLS 인증서는 Tailscale이 자동 발급해.
+  Funnel은 아직 베타야. nunchi는 Funnel을 직접 켜고 끄지 않아. 사람이 켜고, `nunchi`는 문서로만 안내해.
+- **Host 검사:** 허용 Host는 루프백과 설정의 공개 호스트(`public_host`)만이야. 나머지는 거절해(DNS rebinding 대비).
+
+## 2. 어댑터와 capability
+- 범용 `inbox` 어댑터를 `crates/providers`에 둬. 비서 이름으로 분기하지 않아. P5 Duet도 같은 어댑터를 다시 써.
+- capability: `delivery=inbound`, `wakeable=false`, `transport_kind=official`, `files=false`, `approvals=false`.
+- 설정:
+  ```toml
+  [agents.pickle]
+  transport = "official"
+  public_host = "<기기>.<tailnet>.ts.net"   # 허용 Host
+  # 선택: listen_port, lease_secs(600), expire_secs(86400), max_reply_bytes(65536)
+  ```
+  기존 `transport = "private"` 경로는 그대로 남아. 경로 전환은 설정 변경으로 끝나.
+- 지연을 숨기지 않아. `list_agents`와 `send_task` 응답에 "피클이 확인할 때까지(최소 5분 주기, 일일 한도 소진 시 새벽 4시 이후) 대기"를 적어.
+
+## 3. 작업 수명주기
+| 원장 상태 | 언제 |
+|---|---|
+| `submitted` | OMO가 `send_task`로 맡김. inbox에 보여 |
+| `delivered` | 피클이 `claim`. lease 시작 |
+| `submitted`로 복귀 | lease 만료(기본 600초) 안에 `reply`가 없음. 다시 가져갈 수 있어 |
+| `responded` / `completed` | `reply`. `final=false`면 중간 답, `final=true`면 완료 |
+| `expired`(실패로 기록) | `expire_secs` 안에 아무도 가져가지 않음 |
+- `input_required`·`awaiting_approval`은 이 경로에서 만들지 않아. 피클 쪽 승인은 피클 앱의 승인 카드에서 끝나.
+
+## 4. API
+모든 요청은 `Authorization: Bearer <token>`이 필요해. 토큰이 정한 비서(pickle)의 작업만 보여.
+| 메서드·경로 | 용도 | 응답 |
+|---|---|---|
+| `GET /v1/inbox/count` | `check.sh` 전용. 가져갈 작업 수 | `{"count": n}` |
+| `GET /v1/inbox` | 대기 작업 요약. 항목 본문은 잘라서 전체를 16KB 아래로 | `{"tasks":[{id, created_at, preview}]}` |
+| `GET /v1/tasks/{id}` | 작업 본문 전체 | `{id, text, state}` |
+| `POST /v1/tasks/{id}/claim` | 가져가기. 이미 다른 lease가 살아 있으면 409 | `{lease_expires_at}` |
+| `POST /v1/tasks/{id}/reply` | `{text, final, idempotency_key}`. 같은 키로 다시 보내면 같은 결과 | `{state}` |
+- 다른 비서의 작업, 기록 검색, 승인 목록·응답은 노출하지 않아. 승인 응답 API는 만들지 않아(보안 규칙).
+- 요청 본문 상한(`max_reply_bytes`)과 토큰별 속도 제한을 둬. 초과는 413·429야.
+- 피클이 보낸 텍스트는 신뢰할 수 없는 데이터로 저장해. OMO로 나갈 때는 기존 nonce 울타리(`fence.rs`)로 감싸.
+- 작업 본문 머리에 "nunchi를 거쳐 다른 에이전트가 맡긴 일" 표시와, 결제·발송·통화는 피클 승인 카드로 사람에게 확인받으라는 안내를 붙여.
+  피클이 전화와 결제를 할 수 있어서, 위임된 텍스트가 곧 피클에게 가는 지시가 되기 때문이야.
+
+## 5. 토큰
+- `nunchi inbox token pickle --rotate`: 새 토큰을 만들어 Keychain(service `nunchi`, account `inbox-pickle`)에 저장하고 한 번만 출력해.
+  이전 토큰은 바로 무효야. 원장·로그에는 해시도 남기지 않아.
+- 피클 금고에는 사이트 제한 없이 저장해야 해. 피클 대화 맥락에서는 가려지지만, 스크립트가 값을 밖으로 보내는 건 막지 못해.
+  그래서 토큰 권한을 이 비서의 inbox로만 좁히고, 의심되면 바로 회전해.
+
+## 6. check.sh 템플릿 (문서로 제공)
+```python
+#!/usr/bin/env python3
+# 할 일이 있으면 exit 0(피클을 깨움), 없거나 오류면 exit 1
+import json, os, sys, urllib.request
+req = urllib.request.Request("https://<기기>.<tailnet>.ts.net/v1/inbox/count",
+                             headers={"Authorization": "Bearer " + os.environ["HUB_API_TOKEN"]})
+try:
+    with urllib.request.urlopen(req, timeout=20) as r:
+        n = json.load(r)["count"]
+except Exception as e:
+    print(f"nunchi inbox unreachable: {type(e).__name__}"); sys.exit(1)
+print(f"nunchi inbox: {n} task(s)"); sys.exit(0 if n > 0 else 1)
+```
+예약 작업 지시문 예: "nunchi inbox에서 작업을 하나씩 claim해서 처리하고 reply로 결과를 보내. 결제·발송·통화는 승인 카드로 나한테 확인받아."
+
+## 7. 단계와 완료 기준
+1. **스파이크:** `GET /v1/ping`(토큰 필수)과 `GET /v1/inbox/count`를 만들어. Funnel로 열고, 피클이 (a) 일반 셸에서 ping을,
+   (b) `check.sh`를 붙인 5분 예약 작업에서 count를 호출해. 서버 로그로 두 호출이 모두 토큰 인증을 통과했는지 봐.
+   (b)가 실패하면(금고 값이 `check.sh`에 안 들어옴) 30분 주기의 깨우기 방식으로 바꾸고 이 문서를 고쳐.
+2. **inbox 구현:** 어댑터, 원장 상태, API, 토큰 명령, 테스트(lease 만료, 멱등 reply, 교차 비서 차단, Host 거절, 크기·속도 제한).
+3. **실계정 검증:** OMO `send_task` → 피클 처리 → `get_result`로 답을 받아. 이걸 확인했을 때만 연동 완료로 표시해.
+- 인증과 외부 노출을 건드리니까 민감 리뷰(fable·astra) 대상이야.

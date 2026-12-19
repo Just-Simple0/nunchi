@@ -11,7 +11,7 @@
 | --- | --- | --- | --- | --- |
 | P0 기반 | 소유자 | done | Keychain 저장은 P1으로 이동 | `ed54ad9`, `AGENTS.md` COMMANDS |
 | Slack 사전 검증 | 소유자 | todo | 각 경로 개발이 끝난 뒤 비서별 Slack 응답 여부와 봇 메시지에 반응하는지 확인 | - |
-| P1 Pickle (비공개) | 소유자 | blocked | 2026-12-19 새 로그인에 `401 app_proof_required`가 와서 세션을 만들 수 없어(전환 규칙 2). P2 다음에 P2b Pickle 원격 MCP 커넥터로 대체 | `docs/providers/pickle.md` 현재 상태 |
+| P1 Pickle (비공개) | 소유자 | blocked | 2026-12-19 새 로그인에 `401 app_proof_required`가 와서 세션을 만들 수 없어(전환 규칙 2). P2 다음에 P2b Pickle inbox로 대체(`docs/providers/pickle-inbox.md`) | `docs/providers/pickle.md` 현재 상태 |
 | P2 MCP 서버 → OMO 연결 | 소유자 | in_progress (PR 대기) | Codex 왕복 재확인(한도 해제 뒤), PR 리뷰 | `.omo/evidence/p2-mcp-clients-qa.txt`, `crates/mcp` |
 | P3~P8 | 소유자 | todo | Muse → Dots → Duet → Slack 경로 → 대시보드 → 보안·배포 | `docs/plan.md` |
 
