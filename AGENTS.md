@@ -3,8 +3,8 @@
 Mode: solo
 
 **Generated:** 2026-12-19
-**Commit:** (초기 커밋 전)
-**Branch:** chore/project-init
+**Commit:** ed54ad9 (P0 기반)
+**Branch:** feat/p0-foundation
 
 ## OVERVIEW
 nunchi는 이미 있는 AI 비서(Pickle, Muse, OpenAI Dots, Claude Duet. Grok Bot은 추후)를
@@ -13,8 +13,8 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 포크 없이 처음부터 만들어. 단계와 전송 경로 우선순위는 `docs/plan.md`를 따라.
 
 ## 현재 상태
-- 아직 코드가 없어. 빌드, 테스트, 실행 명령도 없어.
-- 명령을 추가하면 실제로 돌려서 확인한 다음 아래 COMMANDS에 적어.
+- P0 기반을 구현했어. 데몬과 CLI를 띄워 내장 `echo`로 작업 완료와 한국어 기록 검색을 확인했어.
+- 실제 비서 연동과 Keychain 저장은 P1부터야. 새 명령은 직접 확인한 뒤 아래 COMMANDS에 적어.
 - 작업 상태: `TASK_STATE.md` 인덱스와 관련 항목, 그 항목의 증거 링크만 읽어.
   `.local-work/archive/`는 요청이 있을 때만 열어.
 
@@ -27,16 +27,16 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
   - https://github.com/uezo/dots-bridge — Dots MCP Events 브리지(Python)
   - https://github.com/calebgrimes/claude-duet-bridge — Duet 원격 MCP 커넥터(Cloudflare Worker)
 
-## 목표 구조 (계획, 아직 없음)
+## 목표 구조 (현재와 예정)
 ```
 nunchi/
-├── crates/core/       # 상주 데몬: 작업·대화 원장, 승인 큐, 프로바이더 레지스트리
-├── crates/providers/  # 프로바이더 어댑터 (비서 하나당 모듈 하나)
-├── crates/cli/        # `nunchi` CLI, 데몬의 얇은 클라이언트
-├── crates/mcp/        # MCP 서버 (OMO·Claude Code·Codex용), 얇은 클라이언트
-├── sidecars/          # 외부 브리지 프로세스 (예: dots-bridge)
-├── web/               # 대시보드 (P7)
-└── docs/              # plan.md, 프로바이더별 프로토콜 노트
+├── crates/core/       # SQLite 원장, Hub, Provider trait, Unix 소켓 IPC
+├── crates/providers/  # 내장 echo 어댑터
+├── crates/cli/        # `nunchi daemon` 진입점과 CLI 클라이언트
+├── crates/mcp/        # P2 예정: MCP 서버 (OMO·Claude Code·Codex용)
+├── sidecars/          # P4 예정: 외부 브리지 프로세스 (예: dots-bridge)
+├── web/               # P7 예정: 대시보드
+└── docs/              # plan.md
 ```
 레이아웃을 바꾸면 이 섹션도 같이 고쳐.
 
@@ -74,5 +74,24 @@ nunchi/
 
 ## COMMANDS
 ```bash
-# 아직 검증된 명령이 없어. Cargo 워크스페이스를 만든 뒤 cargo build / cargo test를 확인해서 적어.
+# 저장소 루트에서 실행해. cargo가 PATH에 없으면 먼저 환경을 불러와.
+. "$HOME/.cargo/env"
+cargo build --workspace
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all --check
+
+# 기본 원장과 소켓은 ~/.nunchi에 있어. 테스트할 땐 같은 셸에서 임시 홈을 공유해.
+export NUNCHI_HOME="$(mktemp -d)"
+export PATH="$PWD/target/debug:$PATH"
+target/debug/nunchi daemon &
+pid=$!
+# 데몬이 "nunchi daemon listening"을 출력하면 아래 명령을 실행해.
+nunchi agents
+nunchi ask --wait echo "안녕"
+nunchi history --search 안녕
+kill -TERM "$pid"
+wait "$pid"
+test ! -e "$NUNCHI_HOME/nunchi.sock"
+nunchi agents  # 데몬이 없어서 "daemon is not running"과 종료 코드 1이 나와야 해.
 ```
