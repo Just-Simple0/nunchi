@@ -15,6 +15,7 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 ## 현재 상태
 - P0 기반을 구현했어. 데몬과 CLI를 띄워 내장 `echo`로 작업 완료와 한국어 기록 검색을 확인했어.
 - 실제 비서 연동과 Keychain 저장은 P1부터야. 새 명령은 직접 확인한 뒤 아래 COMMANDS에 적어.
+- Pickle 비공개 경로는 2026-12-19부터 로그인이 막혔어(`app_proof_required`). 대체 경로는 P2 다음의 원격 MCP 커넥터야.
 - 작업 상태: `TASK_STATE.md` 인덱스와 관련 항목, 그 항목의 증거 링크만 읽어.
   `.local-work/archive/`는 요청이 있을 때만 열어.
 

@@ -2,6 +2,19 @@
 
 상태: 사용자 확인 완료(2026-12-19) · 작성 2026-12-19 · 근거: oheasy `90356628` (`skills/oheasy/references/protocol.md`, `rust/src/api.rs`·`core.rs`·`store.rs`·`secret.rs`·`confirm.rs`)
 
+## 현재 상태: 비공개 경로 로그인 차단 (2026-12-19)
+- 2026-12-19부터 Pickle 백엔드가 새 로그인을 막아. `POST /api/login-sessions/phone-code`(SMS)와
+  `POST /api/login-sessions`(Kakao `id_token`)가 최신 배포 빌드(202612041038)로 보내도 `401 {"detail":"app_proof_required"}`를 돌려줘.
+  `POST /api/login-sessions/refresh`는 app proof를 요구하지 않아(가짜 토큰에는 `401 session_not_found`).
+  더미 번호와 더미 토큰으로만 확인했어.
+- 그래서 새 세션을 만들 수 없어. `docs/plan.md` 전환 규칙 2(로그인 차단)를 적용해서 비공개 경로를 막힌 경로로 봐. P1은 완료되지 않은 상태로 남아.
+- app proof나 기기 증명(attestation)을 만들거나 위조하거나 얻어 오는 시도, 폰 앱에서 토큰을 빼내는 시도는 하지 않아.
+- 어댑터 코드는 남겨 둬. 이미 발급된 세션이 있다면 이론상 쓸 수 있지만, 지금은 세션을 만들 방법이 없어.
+  `app_proof_required`(그리고 `app_proof|attest|device_check|integrity`가 들어간 코드)는 `ApiError::LoginBlocked`로 분류해.
+  로그인 CLI는 이 사유를 그대로 보여 주고, refresh나 polling 중에 이 코드가 오면 kill switch가 경로를 꺼.
+- 대체 경로: Pickle 공식 원격 MCP 커넥터. Pickle이 nunchi MCP 서버에 연결해서 도구를 호출하는 방식이야.
+  Duet처럼 inbound라서 nunchi가 Pickle을 깨울 수 없어. P2 MCP 서버 다음에 만들어(`docs/plan.md` P2b).
+
 > **약관 위험:** Pickle 약관 제8조는 앱 밖에서 서비스에 접근하는 것을 금지해. 이 어댑터는 비공개 앱 API를 쓰고,
 > 위험은 본인 계정으로 감수해. 정지 신호를 받으면 바로 끄고, 다시 켤 때는 사람이 확인해.
 
@@ -74,7 +87,7 @@
 | 신호 | 분류 | 동작 |
 |---|---|---|
 | `403 account_suspended`, 경고·기능 제한 응답 | 정지 신호 | 경로를 자동으로 끄고 진행 중 작업을 실패 처리. 재시도 없음 |
-| CAPTCHA, 로그인 차단 | 로그인 차단 | 경로를 끄고 사람이 확인 |
+| CAPTCHA, 로그인 차단, `401 app_proof_required` | 로그인 차단 | 경로를 끄고 사람이 확인. 로그인 CLI는 차단 사유를 그대로 보여 줌 |
 | `401 session_not_found`, refresh 실패 | 인증 필요 | 작업을 실패 처리하고 `nunchi login pickle` 안내. 경로는 켜 둠 |
 | CloudFront HTML 403 | 프로토콜 깨짐 | 작업을 실패 처리하고 빌드 설정 안내. 1일 안에 복구하지 못하면 사람이 전환 결정 |
 

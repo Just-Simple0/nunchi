@@ -162,6 +162,39 @@ async fn suspension_disables_the_route_and_rejects_later_tasks() {
 }
 
 #[tokio::test]
+async fn app_proof_demand_on_refresh_disables_the_route() {
+    let rig = rig(
+        Backend {
+            fail_refresh: Some(Failure::json(
+                StatusCode::UNAUTHORIZED,
+                r#"{"detail":"app_proof_required"}"#,
+            )),
+            ..Backend::default()
+        },
+        "",
+    )
+    .await;
+    let done = run(&rig.hub, "hello").await;
+    assert_eq!(done.state, TaskState::Failed);
+    let error = done.error.unwrap();
+    assert!(error.contains("login-blocked"), "{error}");
+    assert!(!error.contains("run `nunchi login pickle`"), "{error}");
+    let routes = rig.hub.routes().await.unwrap();
+    assert!(
+        routes[0]
+            .disabled
+            .as_ref()
+            .unwrap()
+            .reason
+            .contains("app_proof_required")
+    );
+    assert!(matches!(
+        rig.hub.submit("pickle", "again").await,
+        Err(Error::RouteDisabled { .. })
+    ));
+}
+
+#[tokio::test]
 async fn login_and_profile_failures_fail_the_task_with_a_hint() {
     let cases = [
         (

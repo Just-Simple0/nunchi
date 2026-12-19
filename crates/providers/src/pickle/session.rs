@@ -81,7 +81,10 @@ impl Session {
             .header("X-Pickle-Login-Session-Rotation", "1")
             .json(&json!({ "login_session_token": stored.login_session_token }));
         let response = self.api.send(request).await.map_err(|err| match err {
-            ApiError::Suspended { .. } | ApiError::Outdated | ApiError::Transport(_) => err,
+            ApiError::Suspended { .. }
+            | ApiError::LoginBlocked { .. }
+            | ApiError::Outdated
+            | ApiError::Transport(_) => err,
             _ => ApiError::LoginRequired,
         })?;
         let jwt = response

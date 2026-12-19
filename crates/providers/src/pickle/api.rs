@@ -24,6 +24,11 @@ pub enum ApiError {
     #[error("login required: run `nunchi login pickle`")]
     LoginRequired,
     #[error(
+        "Pickle now requires an app proof for new logins (`{code}`), so the private route is \
+         login-blocked (docs/plan.md switch rule 2); see docs/providers/pickle.md"
+    )]
+    LoginBlocked { code: String },
+    #[error(
         "Pickle's CDN rejected the app profile (HTML 403): update app_version/app_build \
          under [agents.pickle] in config.toml"
     )]
@@ -45,7 +50,7 @@ pub enum ApiError {
 impl From<ApiError> for ProviderError {
     fn from(err: ApiError) -> Self {
         match err {
-            ApiError::Suspended { .. } => ProviderError::Blocked {
+            ApiError::Suspended { .. } | ApiError::LoginBlocked { .. } => ProviderError::Blocked {
                 reason: err.to_string(),
             },
             _ => ProviderError::Failed(err.to_string()),
@@ -158,8 +163,14 @@ fn classify(
         )
         .expect("suspension rule")
     });
+    static LOGIN_GATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)app_proof|attest|device_check|integrity").expect("login gate rule")
+    });
     if (200..300).contains(&status) {
         return json.ok_or(ApiError::Malformed("the body is not JSON"));
+    }
+    if let Some(code) = code.as_ref().filter(|code| LOGIN_GATE.is_match(code)) {
+        return Err(ApiError::LoginBlocked { code: code.clone() });
     }
     if let Some(code) = code.as_ref().filter(|code| SUSPENSION.is_match(code)) {
         return Err(ApiError::Suspended {
@@ -217,6 +228,16 @@ mod tests {
             classify(401, false, code("session_not_found"), Some(json!({}))),
             Err(ApiError::LoginRequired)
         ));
+        for gate in [
+            "app_proof_required",
+            "Attestation_Invalid",
+            "integrity_limit",
+        ] {
+            assert!(matches!(
+                classify(401, false, code(gate), Some(json!({}))),
+                Err(ApiError::LoginBlocked { code: c }) if c == gate
+            ));
+        }
         let taken = json!({"detail": "phone_taken", "method": "kakao"});
         assert!(matches!(
             classify(409, false, short_field(&taken, ERROR_KEYS), Some(taken)),
