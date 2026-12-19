@@ -18,7 +18,7 @@
 단계와 완료 기준: `docs/plan.md`
 
 ## Recently done
-- 2026-12-19 P0 기반 완료: 테스트 14개 통과, CLI로 echo 왕복·한국어 검색·데몬 종료 확인
+- 2026-12-19 P0 기반 완료: 테스트 32개 통과, CLI로 echo 왕복·한국어 검색·데몬 종료 확인
 - 2026-12-19 Grok Bot은 검증 계정이 없어 MVP에서 빼고 추후로 이동
 - 2026-12-19 레퍼런스 조사와 계획 재수립: 비공개 API 우선, 막히면 Slack 전환으로 결정 (`docs/plan.md`)
 - 2026-12-19 project-init: 저장소 초기화(solo), `AGENTS.md`, `PROJECT_CONTEXT.md`, `TASK_STATE.md` 작성

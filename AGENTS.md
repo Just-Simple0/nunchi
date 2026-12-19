@@ -87,6 +87,7 @@ cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo fmt --all --check
 
 # 기본 원장과 소켓은 ~/.nunchi에 있어. 테스트할 땐 같은 셸에서 임시 홈을 공유해.
+# NUNCHI_HOME은 절대 경로로 지정해. 비워 두면 절대 경로인 HOME 아래의 .nunchi를 써.
 # 데몬은 실행 중 홈의 daemon.lock을 독점 잠가. 종료 뒤 파일이 남아 있어도 삭제할 필요 없어.
 export NUNCHI_HOME="$(mktemp -d)"
 export PATH="$PWD/target/debug:$PATH"
@@ -96,9 +97,10 @@ pid=$!
 nunchi agents
 nunchi ask --wait echo "안녕"
 nunchi history --search 안녕
-# 따로 기다릴 땐 nunchi wait <id>를 써. wait와 ask --wait는 한 번에 최대 600초까지 기다려.
+# 따로 기다릴 땐 nunchi wait <id>를 써. wait와 ask --wait의 --timeout은 전체 대기 시간(기본 60초)이야.
+# 600초를 넘겨도 돼. CLI가 최대 600초씩 나눠 기다리다가 작업이 끝나면 바로 반환해.
 id=$(nunchi ask echo 안녕 | cut -f1)
-nunchi wait "$id"
+nunchi wait "$id" --timeout 601
 kill -TERM "$pid"
 wait "$pid"
 test ! -e "$NUNCHI_HOME/nunchi.sock"
