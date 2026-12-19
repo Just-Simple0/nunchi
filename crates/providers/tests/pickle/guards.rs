@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use nunchi_core::Error;
 use nunchi_core::model::{ApprovalState, TaskState};
 use nunchi_providers::pickle::keychain::SecretStore;
 use serde_json::json;
@@ -170,6 +171,84 @@ async fn card_expired_locally_still_holds_the_next_task_until_the_app_closes_it(
         (approvals[0].task_id.as_str(), approvals[0].state),
         (held.id.as_str(), ApprovalState::Pending)
     );
+}
+
+#[tokio::test]
+async fn card_known_only_from_card_states_holds_the_first_task() {
+    // A fresh room starts its cursor at the head, so an earlier card shows up only here.
+    let rig = rig(
+        Backend {
+            card_states: vec![json!({"seq": 5, "state": "pending"})],
+            ..Backend::default()
+        },
+        "",
+    )
+    .await;
+    let held = assert_held(&rig, 0).await;
+    let approvals = rig.hub.approvals(false).await.unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(
+        (
+            approvals[0].task_id.as_str(),
+            approvals[0].key.as_str(),
+            approvals[0].question.as_str()
+        ),
+        (held.id.as_str(), "5", "Pickle 앱에 열린 승인 카드가 있어요")
+    );
+
+    {
+        let mut backend = rig.backend.lock().unwrap();
+        backend.card_states = vec![json!({"seq": 5, "state": "answered"})];
+        backend.answer_next_prompt(items(vec![assistant("네")]));
+    }
+    let done = run(&rig.hub, "after").await;
+    assert_eq!(done.result.as_deref(), Some("네"), "{:?}", done.error);
+    assert_eq!(rig.backend.lock().unwrap().posts, ["after".to_owned()]);
+}
+
+#[tokio::test]
+async fn suspension_notice_in_the_room_disables_the_route_once() {
+    let notice = json!({"seq": HEAD_SEQ + 1, "role": "system", "notice": "계정이 정지되었습니다"});
+    let rig = rig(
+        Backend {
+            messages: vec![notice],
+            ..Backend::default()
+        },
+        "",
+    )
+    .await;
+    let done = run(&rig.hub, "hello").await;
+    assert_eq!(done.state, TaskState::Failed);
+    assert!(!done.error.unwrap().contains("계정이"));
+    let block = rig.hub.routes().await.unwrap()[0].disabled.clone().unwrap();
+    assert!(
+        block.reason.contains("`정지`") && !block.reason.contains("계정이"),
+        "{}",
+        block.reason
+    );
+    assert!(matches!(
+        rig.hub.submit("pickle", "again").await,
+        Err(Error::RouteDisabled { .. })
+    ));
+    assert_eq!(rig.backend.lock().unwrap().post_attempts, 0);
+
+    // The notice is behind the stored cursor, so it does not block the route again.
+    rig.hub
+        .enable_route("pickle", block.changed_ms)
+        .await
+        .unwrap();
+    rig.backend
+        .lock()
+        .unwrap()
+        .answer_next_prompt(items(vec![assistant("다시 왔어요")]));
+    let done = run(&rig.hub, "after").await;
+    assert_eq!(
+        done.result.as_deref(),
+        Some("다시 왔어요"),
+        "{:?}",
+        done.error
+    );
+    assert_eq!(rig.backend.lock().unwrap().posts, ["after".to_owned()]);
 }
 
 async fn assert_held(rig: &Rig, posts_before: usize) -> nunchi_core::model::Task {

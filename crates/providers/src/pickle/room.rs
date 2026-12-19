@@ -77,8 +77,9 @@ impl<'a> Room<'a> {
         Ok(())
     }
 
-    /// Messages after the cursor; advances and stores the cursor and the cards. A room
-    /// notice that signals a suspension or restriction is a block, not a reply.
+    /// Messages after the cursor; stores the cards, then advances the cursor, so a card
+    /// is never left behind a stored cursor. A room notice that signals a suspension or
+    /// restriction is a block, not a reply.
     pub(crate) async fn fetch(&self) -> Result<Delta, ProviderError> {
         let after = self.state.get(CURSOR).await?.unwrap_or_else(|| "0".into());
         let path = format!("/api/rooms/{}/history/delta?after_seq={after}", self.id);
@@ -92,9 +93,6 @@ impl<'a> Room<'a> {
         let next = integer(delta.get("next_after"))
             .filter(|&next| next != 0)
             .or_else(|| items.last().and_then(|item| integer(item.get("seq"))));
-        if let (Some(next), false) = (next, items.is_empty()) {
-            self.state.set(CURSOR, &next.to_string()).await?;
-        }
         let entries: Vec<Entry> = items.iter().filter_map(normalize).collect();
         let card_states = cards::states(&delta);
         let opened = entries
@@ -105,6 +103,9 @@ impl<'a> Room<'a> {
             })
             .collect();
         let closed = cards::remember(self.state, opened, &card_states).await?;
+        if let (Some(next), false) = (next, items.is_empty()) {
+            self.state.set(CURSOR, &next.to_string()).await?;
+        }
         if let Some(word) = items.iter().find_map(suspension_notice) {
             return Err(ProviderError::Blocked {
                 reason: format!(

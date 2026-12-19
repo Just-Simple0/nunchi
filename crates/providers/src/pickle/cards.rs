@@ -5,6 +5,7 @@
 //! (`normalize`, `expire_cards`) at commit 90356628 (MIT License, Copyright (c) 2026
 //! fivetaku); see THIRD_PARTY_NOTICES.md.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::LazyLock;
@@ -163,10 +164,18 @@ pub(crate) async fn remember(
     }
     let mut closed = Vec::new();
     for (key, state) in states {
-        let card = known.entry(key.clone()).or_insert_with(|| Known {
-            state: PENDING.into(),
-            asks: None,
-        });
+        // A key first seen here is new to the map, so the map is stored even when the
+        // state is still pending; `pending` reads the stored map, not this one.
+        let card = match known.entry(key.clone()) {
+            Entry::Occupied(card) => card.into_mut(),
+            Entry::Vacant(slot) => {
+                changed = true;
+                slot.insert(Known {
+                    state: PENDING.into(),
+                    asks: None,
+                })
+            }
+        };
         if card.state == *state {
             continue;
         }
