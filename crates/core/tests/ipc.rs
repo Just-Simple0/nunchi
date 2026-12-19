@@ -213,6 +213,17 @@ async fn client_round_trip_and_exclusive_socket_lifetime() {
         stop.send(()).unwrap();
         running.await.unwrap().unwrap();
         assert!(!socket.try_exists().unwrap());
+        let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+        assert_eq!(ledger.task(&task.id).unwrap().unwrap(), done);
+        assert_eq!(
+            ledger
+                .history(&HistoryQuery {
+                    limit: 10,
+                    ..Default::default()
+                })
+                .unwrap(),
+            events
+        );
     })
     .await
     .expect("IPC round trip or shutdown timed out");

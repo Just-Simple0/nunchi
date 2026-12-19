@@ -10,6 +10,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::task::JoinSet;
 
 use crate::hub::Hub;
 use crate::model::{AgentInfo, Event, HistoryQuery, Task};
@@ -105,13 +106,20 @@ impl Server {
 
     pub async fn run(self, hub: Arc<Hub>, shutdown: impl Future<Output = ()>) -> Result<()> {
         tokio::pin!(shutdown);
+        let mut handlers = JoinSet::new();
         loop {
             tokio::select! {
+                biased;
                 () = &mut shutdown => break,
+                finished = handlers.join_next(), if !handlers.is_empty() => {
+                    if let Some(Err(err)) = finished {
+                        tracing::warn!(%err, "ipc handler failed");
+                    }
+                }
                 accepted = self.listener.accept() => match accepted {
                     Ok((stream, _)) => {
                         let hub = hub.clone();
-                        tokio::spawn(async move {
+                        handlers.spawn(async move {
                             if let Err(err) = handle(&hub, stream).await {
                                 tracing::warn!(%err, "ipc connection failed");
                             }
@@ -121,10 +129,16 @@ impl Server {
                 },
             }
         }
+        drop(self.listener);
+        hub.close().await;
+        handlers.shutdown().await;
+        let reconciled = hub.fail_interrupted_tasks();
         match remove_same_socket(&self.path, &self.socket) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
-            _ => Ok(()),
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
         }
+        drop(self._lock);
+        reconciled
     }
 }
 

@@ -313,6 +313,127 @@ sql_text_enum!(EventKind);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use crate::hub::Hub;
+    use crate::ipc::{Client, Server};
+    use crate::model::{Capabilities, Delivery, Transport};
+    use crate::provider::{EventSink, OutboundTask, Provider, ProviderError};
+    use tokio::io::AsyncReadExt;
+    use tokio::net::UnixStream;
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
+
+    struct PendingAgent;
+
+    #[async_trait::async_trait]
+    impl Provider for PendingAgent {
+        fn id(&self) -> &str {
+            "pending"
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                delivery: Delivery::Inbound,
+                transport: Transport::Local,
+                wakeable: false,
+                files: false,
+                approvals: false,
+            }
+        }
+
+        async fn send(&self, _: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+            sink.emit(ProviderEvent::Delivered)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn shutdown_fences_blocked_ask_before_first_restart() {
+        let (ledger, dir) = ledger();
+        let socket = crate::socket_path(dir.path());
+        let path = crate::ledger_path(dir.path());
+        let server = Server::bind(&socket).await.unwrap();
+        let (blocked, busy) = oneshot::channel();
+        let mut blocked = Some(blocked);
+        let (release, gate) = std::sync::mpsc::channel();
+        let bound = Duration::from_secs(5);
+        ledger
+            .lock()
+            .busy_handler(Some(move |_| {
+                blocked.take().is_some_and(|signal| signal.send(()).is_ok())
+                    && gate.recv_timeout(bound).is_ok()
+            }))
+            .unwrap();
+        let hub = Arc::new(Hub::new(ledger, vec![Arc::new(PendingAgent)]).unwrap());
+        let mut blocker = Connection::open(&path).unwrap();
+        let tx = blocker
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        let (stop, shutdown) = oneshot::channel();
+        let running = server.run(Arc::clone(&hub), async { shutdown.await.unwrap() });
+        tokio::pin!(running);
+        let mut idle = UnixStream::connect(&socket).await.unwrap();
+        let client = Client::new(socket.clone());
+        let request = tokio::spawn(async move { client.ask("pending", "during-stop").await });
+
+        tokio::select! {
+            result = &mut running => panic!("server exited before shutdown: {result:?}"),
+            signal = timeout(bound, busy) => signal.unwrap().unwrap(),
+        }
+        stop.send(()).unwrap();
+        // Poll shutdown through the admission barrier while SQLite still owns the write lock.
+        tokio::select! {
+            biased;
+            result = &mut running => panic!("released ownership during insert: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(matches!(Server::bind(&socket).await, Err(Error::Config(_))));
+        tx.rollback().unwrap();
+        release.send(()).unwrap();
+        timeout(bound, running).await.unwrap().unwrap();
+        assert_eq!(
+            timeout(bound, idle.read(&mut [0])).await.unwrap().unwrap(),
+            0
+        );
+        assert!(matches!(
+            hub.submit("pending", "late"),
+            Err(Error::ShuttingDown)
+        ));
+        let events = hub
+            .history(&HistoryQuery {
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].text, "during-stop");
+        assert_eq!(events[1].kind, EventKind::Failed);
+        let id = &events[0].task_id;
+        match timeout(bound, request).await.unwrap().unwrap() {
+            Ok(accepted) => assert_eq!(&accepted.id, id),
+            Err(Error::Io(_) | Error::Protocol(_)) => {}
+            Err(err) => panic!("unexpected submission error: {err}"),
+        }
+
+        let restarted = Server::bind(&socket).await.unwrap();
+        let next = Arc::new(Hub::new(Ledger::open(&path).unwrap(), vec![]).unwrap());
+        let task = next.task(id).unwrap();
+        assert_eq!(task.state, TaskState::Failed);
+        assert_eq!(
+            task.error.as_deref(),
+            Some("the daemon stopped before the agent finished; not re-sent")
+        );
+        assert_eq!(
+            next.history(&HistoryQuery {
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap(),
+            events
+        );
+        restarted.run(next, async {}).await.unwrap();
+    }
 
     fn ledger() -> (Ledger, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();

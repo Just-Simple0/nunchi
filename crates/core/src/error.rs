@@ -1,5 +1,7 @@
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("the daemon is shutting down")]
+    ShuttingDown,
     #[error("unknown agent `{0}`")]
     UnknownProvider(String),
     #[error("task `{0}` not found")]

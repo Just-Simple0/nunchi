@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{RwLock, RwLockReadGuard, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
@@ -13,6 +13,7 @@ use crate::{Error, Result};
 
 pub struct Hub {
     ledger: Arc<Ledger>,
+    accepting: Arc<RwLock<bool>>,
     providers: BTreeMap<String, Arc<dyn Provider>>,
     changed: Arc<watch::Sender<u64>>,
 }
@@ -30,6 +31,7 @@ impl Hub {
         let (changed, _) = watch::channel(0);
         Ok(Self {
             ledger: Arc::new(ledger),
+            accepting: Arc::new(RwLock::new(true)),
             providers: by_id,
             changed: Arc::new(changed),
         })
@@ -48,14 +50,20 @@ impl Hub {
     /// Records the task and hands it to the agent's adapter in the background.
     /// Must be called inside a Tokio runtime.
     pub fn submit(&self, agent: &str, prompt: &str) -> Result<Task> {
+        let admission = enter(&self.accepting)?;
         let provider = self
             .providers
             .get(agent)
             .cloned()
             .ok_or_else(|| Error::UnknownProvider(agent.to_owned()))?;
         let task = self.ledger.create_task(agent, prompt)?;
+        drop(admission);
         notify(&self.changed);
 
+        // A blocked insert can finish while shutdown is waiting for admission.
+        let Ok(_dispatch) = enter(&self.accepting) else {
+            return Ok(task);
+        };
         let (sender, events) = mpsc::unbounded_channel();
         let outbound = OutboundTask {
             id: task.id.clone(),
@@ -65,11 +73,22 @@ impl Hub {
             tokio::spawn(async move { provider.send(outbound, EventSink::new(sender)).await });
         let recorder = Recorder {
             ledger: self.ledger.clone(),
+            accepting: Arc::clone(&self.accepting),
             changed: self.changed.clone(),
             task_id: task.id.clone(),
         };
         tokio::spawn(drive(recorder, worker, events));
         Ok(task)
+    }
+
+    pub(crate) async fn close(&self) {
+        *self.accepting.write().await = false;
+    }
+
+    pub(crate) fn fail_interrupted_tasks(&self) -> Result<()> {
+        self.ledger.fail_interrupted_tasks()?;
+        notify(&self.changed);
+        Ok(())
     }
 
     pub fn task(&self, id: &str) -> Result<Task> {
@@ -99,14 +118,26 @@ impl Hub {
     }
 }
 
+fn enter(accepting: &RwLock<bool>) -> Result<RwLockReadGuard<'_, bool>> {
+    let guard = accepting.try_read().map_err(|_| Error::ShuttingDown)?;
+    if !*guard {
+        return Err(Error::ShuttingDown);
+    }
+    Ok(guard)
+}
+
 struct Recorder {
     ledger: Arc<Ledger>,
+    accepting: Arc<RwLock<bool>>,
     changed: Arc<watch::Sender<u64>>,
     task_id: String,
 }
 
 impl Recorder {
     fn record(&self, event: &ProviderEvent) {
+        let Ok(_write) = enter(&self.accepting) else {
+            return;
+        };
         match self.ledger.record(&self.task_id, event) {
             Ok(_) => notify(&self.changed),
             Err(err) => {
