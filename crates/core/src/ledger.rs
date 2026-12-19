@@ -213,6 +213,10 @@ impl Ledger {
             sql.push_str(" AND t.agent = ?");
             args.push(agent.clone().into());
         }
+        for kind in &query.exclude_kinds {
+            sql.push_str(" AND e.kind <> ?");
+            args.push(kind.as_str().to_owned().into());
+        }
         if let Some(search) = query
             .search
             .as_deref()
@@ -635,8 +639,48 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "history reply exceeds 16777216 bytes; lower --limit or narrow --search"
+            "history reply exceeds 16777216 bytes; narrow the history query: lower the limit or add a search term"
         );
+    }
+
+    #[test]
+    fn excluded_kinds_never_match_a_search_or_fill_the_limit() {
+        let (ledger, _dir) = ledger();
+        let task = ledger.create_task("echo", "start").unwrap();
+        for step in 0..2 {
+            let progress = ProviderEvent::Progress(format!("code 987654 step {step}"));
+            ledger.record(&task.id, &progress).unwrap();
+        }
+        for n in 0..3 {
+            let approval = ProviderEvent::Approval(crate::provider::ApprovalRequest {
+                key: format!("otp-{n}"),
+                kind: ApprovalKind::Otp,
+                question: "enter 987654".into(),
+                options: Vec::new(),
+            });
+            ledger.record(&task.id, &approval).unwrap();
+        }
+        for term in ["987654", "98"] {
+            let query = |exclude_kinds| HistoryQuery {
+                search: Some(term.into()),
+                limit: 2,
+                exclude_kinds,
+                ..Default::default()
+            };
+            let unfiltered = ledger.history(&query(Vec::new())).unwrap();
+            assert!(
+                unfiltered.iter().all(|e| e.kind == EventKind::Approval),
+                "{term}"
+            );
+            let hidden = vec![EventKind::Approval, EventKind::ApprovalResolved];
+            let kept = ledger.history(&query(hidden)).unwrap();
+            let texts: Vec<&str> = kept.iter().map(|e| e.text.as_str()).collect();
+            assert_eq!(
+                texts,
+                ["code 987654 step 0", "code 987654 step 1"],
+                "{term}"
+            );
+        }
     }
 
     #[test]

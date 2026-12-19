@@ -14,6 +14,8 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 
 ## 현재 상태
 - P0 기반을 구현했어. 데몬과 CLI를 띄워 내장 `echo`로 작업 완료와 한국어 기록 검색을 확인했어.
+- P2 MCP 서버(`nunchi mcp`, 도구 6개)를 구현했어. 2026-12-20에 OMO(omo -p)·Claude Code(claude -p)·Antigravity(agy -p)가 실제 데몬을 거쳐 send_task → echo 왕복을 끝냈어.
+  Codex는 등록(`codex mcp add`)만 됐고, 모델 사용 한도에 걸려 왕복은 아직 확인하지 못했어.
 - 실제 비서 연동과 Keychain 저장은 P1부터야. 새 명령은 직접 확인한 뒤 아래 COMMANDS에 적어.
 - Pickle 비공개 경로는 2026-12-19부터 로그인이 막혔어(`app_proof_required`). 대체 경로는 P2 다음의 원격 MCP 커넥터야.
 - 작업 상태: `TASK_STATE.md` 인덱스와 관련 항목, 그 항목의 증거 링크만 읽어.
@@ -33,8 +35,8 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 nunchi/
 ├── crates/core/       # SQLite 원장, Hub, Provider trait, Unix 소켓 IPC
 ├── crates/providers/  # 내장 echo 어댑터, pickle/(비공개 API 어댑터·로그인·Keychain)
-├── crates/cli/        # `nunchi daemon` 진입점과 CLI 클라이언트
-├── crates/mcp/        # P2 예정: MCP 서버 (OMO·Claude Code·Codex용)
+├── crates/cli/        # `nunchi daemon`·`nunchi mcp` 진입점과 CLI 클라이언트
+├── crates/mcp/        # MCP 서버 (OMO·Claude Code·Codex·Antigravity용), 신뢰 불가 데이터 울타리(fence.rs)
 ├── sidecars/          # P4 예정: 외부 브리지 프로세스 (예: dots-bridge)
 ├── web/               # P7 예정: 대시보드
 └── docs/              # plan.md
@@ -113,6 +115,30 @@ kill -TERM "$pid"
 wait "$pid"
 test ! -e "$NUNCHI_HOME/nunchi.sock"
 nunchi agents  # 데몬이 없어서 "daemon is not running"과 종료 코드 1이 나와야 해.
+
+# MCP 서버: nunchi mcp는 stdio로 MCP를 말해. stdout은 프로토콜 전용이고 로그는 stderr로 가.
+# 도구는 데몬이 떠 있어야 동작해. 서버 자체는 데몬 없이도 뜨고, 그때 도구 호출은
+# "daemon is not running" 도구 오류(isError)야. 호출마다 소켓에 새로 붙어.
+# 도구 6개: list_agents, send_task, get_status, get_result, get_history, list_approvals.
+# 승인 응답과 경로 켜기는 MCP에 없어. 승인은 사람이 비서 앱에서 직접 해.
+# wait_secs는 최대 50초야(클라이언트 도구 타임아웃이 약 60초라서). 더 기다리려면 get_result를 다시 불러.
+# 끝나지 않은 작업(input_required·awaiting_approval 포함)은 응답에 note로 다시 부르라고 적혀.
+# 비서 응답과 기록 텍스트는 <untrusted-agent-data nonce="…"> 울타리 안에 담겨. 신뢰할 수 없는 데이터야.
+# 승인 내용(질문·선택지·key)은 결제 정보나 인증코드일 수 있어서 MCP로 내보내지 않아. list_approvals는
+# id·작업·비서·종류·상태·선택지 수·시각만 주고, get_history는 승인 이벤트 텍스트를 가려.
+# search가 있으면 원장 쿼리에서 승인 이벤트를 먼저 빼(HistoryQuery.exclude_kinds). 그래서 매칭에도 limit에도 안 잡혀.
+# 내용은 비서 앱에서만 봐.
+# 등록(경로는 nunchi 바이너리의 절대 경로). 2026-12-20에 OMO(omo -p)·Claude Code(claude -p)·Antigravity(agy -p)는
+# 실제 데몬으로 send_task → echo 왕복까지 확인했어. Codex는 등록만 됐고 왕복은 아직이야(모델 사용 한도).
+# 형식:
+#   OMO: ~/.omo/agent/mcp.json
+#     {"mcpServers":{"nunchi":{"command":"/abs/path/nunchi","args":["mcp"]}}}
+#     기본 홈이 아니면 "env":{"NUNCHI_HOME":"/abs/home"}을 더해. OMO 자식 프로세스는 다른 환경 변수를 물려받지 않아.
+#   Claude Code: claude mcp add --scope user nunchi -e NUNCHI_HOME=/abs/home -- /abs/path/nunchi mcp
+#     -e는 이름(nunchi) 뒤에 둬. 가변 인자라서 앞에 두면 이름까지 값으로 먹어. 기본 홈이면 -e를 빼.
+#   Codex:       codex mcp add nunchi -- /abs/path/nunchi mcp
+#   Antigravity: agy mcp add nunchi /abs/path/nunchi mcp
+#     설정은 ~/.gemini/config/mcp_config.json에 들어가. --env 같은 플래그는 이름(nunchi) 앞에 둬.
 # 선택 설정: $NUNCHI_HOME/config.toml. 파일이 없으면 기본값을 써. 데몬 시작 때 읽어.
 #   [agents.<id>]
 #   transport = "private"   # local | private | slack | official. 나머지 키는 어댑터가 읽어.
