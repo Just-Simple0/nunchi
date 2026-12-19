@@ -50,6 +50,8 @@ pub struct Backend {
     pub fail_post: Option<Failure>,
     pub messages: Vec<Value>,
     pub card_states: Vec<Value>,
+    /// Replaces the rooms `/api/sync` lists (a DM and the character room).
+    pub rooms: Option<Value>,
     pub posted: bool,
     pub posted_signal: Option<mpsc::UnboundedSender<()>>,
 }
@@ -128,9 +130,12 @@ async fn refresh(State(shared): State<Shared>, Json(body): Json<Value>) -> Respo
 }
 
 async fn sync(State(shared): State<Shared>, headers: HeaderMap) -> Response {
-    authorised(&mut shared.lock().unwrap(), &headers);
-    Json(json!({"rooms": [{"kind": "dm", "room_id": "other"}, {"kind": "character", "room_id": "room-1"}]}))
-        .into_response()
+    let mut backend = shared.lock().unwrap();
+    authorised(&mut backend, &headers);
+    let rooms = backend.rooms.clone().unwrap_or_else(
+        || json!([{"kind": "dm", "room_id": "other"}, {"kind": "character", "room_id": "room-1"}]),
+    );
+    Json(json!({ "rooms": rooms })).into_response()
 }
 
 #[derive(Deserialize)]

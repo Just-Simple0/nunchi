@@ -1,7 +1,7 @@
 //! Approval requests an agent raised for a task; the user answers them in the agent's app.
 
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, Row, params};
 
 use super::Ledger;
 use crate::Result;
@@ -57,8 +57,9 @@ pub(super) fn upsert(
     Ok(())
 }
 
-/// Closes the agent's request `key` and reports whether `task` waited on it
-/// and has no pending approval left.
+/// Closes the agent's request `key` only while it is `task`'s pending request, and reports
+/// whether `task` has no pending approval left. A row another task owns, or one that is
+/// already closed, is left untouched.
 pub(super) fn resolve(
     conn: &Connection,
     task: &Task,
@@ -66,15 +67,19 @@ pub(super) fn resolve(
     outcome: ApprovalOutcome,
     now: i64,
 ) -> Result<bool> {
-    let owner: Option<String> = conn
-        .query_row(
-            "UPDATE approvals SET state = ?3, updated_ms = ?4
-             WHERE agent = ?1 AND key = ?2 RETURNING task_id",
-            params![task.agent, key, ApprovalState::from(outcome), now],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if owner.as_deref() != Some(task.id.as_str()) {
+    let closed = conn.execute(
+        "UPDATE approvals SET state = ?4, updated_ms = ?5
+         WHERE agent = ?1 AND key = ?2 AND task_id = ?3 AND state = ?6",
+        params![
+            task.agent,
+            key,
+            task.id,
+            ApprovalState::from(outcome),
+            now,
+            ApprovalState::Pending
+        ],
+    )?;
+    if closed == 0 {
         return Ok(false);
     }
     let pending: i64 = conn.query_row(
@@ -83,6 +88,15 @@ pub(super) fn resolve(
         |row| row.get(0),
     )?;
     Ok(pending == 0)
+}
+
+/// Moves `task_id`'s pending approvals to `closed` once the task ended, so none stays answerable.
+pub(super) fn close_pending(conn: &Connection, task_id: &str, now: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE approvals SET state = ?2, updated_ms = ?3 WHERE task_id = ?1 AND state = ?4",
+        params![task_id, ApprovalState::Closed, now, ApprovalState::Pending],
+    )?;
+    Ok(())
 }
 
 fn approval_from_row(row: &Row<'_>) -> rusqlite::Result<Approval> {

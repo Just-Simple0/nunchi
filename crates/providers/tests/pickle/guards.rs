@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use nunchi_core::Error;
-use nunchi_core::model::{ApprovalState, TaskState};
+use nunchi_core::model::{ApprovalKind, ApprovalState, TaskState};
 use nunchi_providers::pickle::keychain::SecretStore;
 use serde_json::json;
 
@@ -109,7 +109,8 @@ async fn open_card_from_an_earlier_exchange_fails_the_task_unsent() {
             approvals[0].key.as_str(),
             approvals[0].state
         ),
-        (done.id.as_str(), "11", ApprovalState::Pending)
+        (done.id.as_str(), "11", ApprovalState::Closed),
+        "the failed task no longer waits on the card"
     );
     assert_eq!(held.backend.lock().unwrap().post_attempts, 0);
 
@@ -121,7 +122,8 @@ async fn open_card_from_an_earlier_exchange_fails_the_task_unsent() {
         "the approval row follows the latest held task"
     );
 
-    // Once the app reports an answer, the next prompt goes out and the held approval closes.
+    // Once the app reports an answer, the next prompt goes out. The answer is history for
+    // this task; the held task's row stays closed since another task does not change it.
     {
         let mut backend = held.backend.lock().unwrap();
         backend.card_states = vec![json!({"seq": HEAD_SEQ + 1, "state": "answered"})];
@@ -131,7 +133,10 @@ async fn open_card_from_an_earlier_exchange_fails_the_task_unsent() {
     assert_eq!(done.result.as_deref(), Some("네"), "{:?}", done.error);
     assert_eq!(held.backend.lock().unwrap().posts, ["after".to_owned()]);
     let approvals = held.hub.approvals(false).await.unwrap();
-    assert_eq!(approvals[0].state, ApprovalState::Answered);
+    assert_eq!(
+        (approvals[0].task_id.as_str(), approvals[0].state),
+        (again.id.as_str(), ApprovalState::Closed)
+    );
 
     // The same card already answered does not hold the prompt back.
     let answered = rig(
@@ -169,7 +174,7 @@ async fn card_expired_locally_still_holds_the_next_task_until_the_app_closes_it(
     let approvals = rig.hub.approvals(false).await.unwrap();
     assert_eq!(
         (approvals[0].task_id.as_str(), approvals[0].state),
-        (held.id.as_str(), ApprovalState::Pending)
+        (held.id.as_str(), ApprovalState::Closed)
     );
 }
 
@@ -204,6 +209,54 @@ async fn card_known_only_from_card_states_holds_the_first_task() {
     let done = run(&rig.hub, "after").await;
     assert_eq!(done.result.as_deref(), Some("네"), "{:?}", done.error);
     assert_eq!(rig.backend.lock().unwrap().posts, ["after".to_owned()]);
+}
+
+#[tokio::test]
+async fn placeholder_card_takes_the_question_from_its_later_message() {
+    let rig = rig(
+        Backend {
+            card_states: vec![json!({"seq": HEAD_SEQ + 1, "state": "pending"})],
+            ..Backend::default()
+        },
+        "",
+    )
+    .await;
+    assert_held(&rig, 0).await;
+    rig.backend
+        .lock()
+        .unwrap()
+        .messages
+        .push(json!({"seq": HEAD_SEQ + 1,
+        "role": "agent_request", "request": {"kind": "otp", "question": "인증번호?"}}));
+
+    let held = assert_held(&rig, 0).await;
+    let approvals = rig.hub.approvals(false).await.unwrap();
+    assert_eq!(
+        (
+            approvals[0].task_id.as_str(),
+            approvals[0].question.as_str(),
+            approvals[0].kind
+        ),
+        (held.id.as_str(), "인증번호?", ApprovalKind::Otp)
+    );
+}
+
+#[tokio::test]
+async fn sync_without_a_character_room_never_falls_back_to_another_room() {
+    let rig = rig(
+        Backend {
+            rooms: Some(json!([{"kind": "dm", "room_id": "other"}])),
+            ..Backend::default()
+        },
+        "",
+    )
+    .await;
+    let done = run(&rig.hub, "hello").await;
+    assert_eq!(
+        done.error.as_deref(),
+        Some("Pickle sync returned no character room")
+    );
+    assert_eq!(rig.backend.lock().unwrap().post_attempts, 0);
 }
 
 #[tokio::test]

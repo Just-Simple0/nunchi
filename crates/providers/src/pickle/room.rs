@@ -130,12 +130,13 @@ fn suspension_notice(item: &Value) -> Option<String> {
     suspension_word(text_of(item, "notice")).map(str::to_owned)
 }
 
+/// Only a `character` room; another room, such as a DM, is never a fallback.
 fn character_room(sync: &Value) -> Option<String> {
-    let rooms = sync.get("rooms")?.as_array()?;
-    let room = rooms
+    let room = sync
+        .get("rooms")?
+        .as_array()?
         .iter()
-        .find(|room| room.get("kind").and_then(Value::as_str) == Some("character"))
-        .or(rooms.first())?;
+        .find(|room| room.get("kind").and_then(Value::as_str) == Some("character"))?;
     let id = room.get("room_id").or_else(|| room.get("id"))?;
     let id = id
         .as_str()

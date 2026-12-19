@@ -158,6 +158,101 @@ fn repeated_key_reopens_the_same_approval_per_agent() {
     assert_eq!(ledger.approvals(true).unwrap().len(), 2);
 }
 
+#[test]
+fn resolution_from_another_task_leaves_every_row_untouched() {
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    let owner = ledger.create_task("agent", "pay").unwrap();
+    let late = ledger.create_task("agent", "later").unwrap();
+    ledger
+        .record(&owner.id, &request("card", ApprovalKind::Card))
+        .unwrap();
+    ledger
+        .record(&late.id, &request("choice", ApprovalKind::Choice))
+        .unwrap();
+    let before = ledger.approvals(false).unwrap();
+
+    let task = ledger
+        .record(&late.id, &resolved("card", ApprovalOutcome::Answered))
+        .unwrap();
+    assert_eq!(
+        task.state,
+        TaskState::InputRequired,
+        "its own choice is open"
+    );
+    assert_eq!(ledger.approvals(false).unwrap(), before);
+}
+
+#[test]
+fn ending_a_task_closes_its_approvals_and_later_events_are_history_only() {
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    let task = ledger.create_task("agent", "pay").unwrap();
+    let other = ledger.create_task("agent", "other").unwrap();
+    ledger
+        .record(&task.id, &request("card", ApprovalKind::Card))
+        .unwrap();
+    ledger
+        .record(&other.id, &request("otp", ApprovalKind::Otp))
+        .unwrap();
+    ledger
+        .record(&task.id, &ProviderEvent::Failed("gone".into()))
+        .unwrap();
+    let states = |ledger: &Ledger| -> Vec<_> {
+        ledger
+            .approvals(false)
+            .unwrap()
+            .into_iter()
+            .map(|a| (a.key, a.state))
+            .collect()
+    };
+    let closed = vec![
+        ("card".to_owned(), ApprovalState::Closed),
+        ("otp".to_owned(), ApprovalState::Pending),
+    ];
+    assert_eq!(states(&ledger), closed);
+
+    for late in [
+        resolved("card", ApprovalOutcome::Answered),
+        request("card", ApprovalKind::Card),
+        request("otp", ApprovalKind::Otp),
+        request("new", ApprovalKind::Choice),
+    ] {
+        let kept = ledger.record(&task.id, &late).unwrap();
+        assert_eq!(kept.state, TaskState::Failed);
+    }
+    assert_eq!(states(&ledger), closed);
+    assert_eq!(ledger.approvals(true).unwrap()[0].task_id, other.id);
+    let kinds: Vec<_> = ledger
+        .history(&HistoryQuery {
+            limit: 20,
+            ..Default::default()
+        })
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.task_id == task.id)
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(kinds.len(), 7, "late events are still logged: {kinds:?}");
+}
+
+#[tokio::test]
+async fn restart_interruption_closes_pending_approvals() {
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    let task = ledger.create_task("agent", "pay").unwrap();
+    ledger
+        .record(&task.id, &request("card", ApprovalKind::Card))
+        .unwrap();
+    let restarted = Hub::new(ledger, vec![]).unwrap();
+    assert_eq!(
+        restarted.task(&task.id).await.unwrap().state,
+        TaskState::Failed
+    );
+    let approvals = restarted.approvals(false).await.unwrap();
+    assert_eq!(
+        approvals.into_iter().map(|a| a.state).collect::<Vec<_>>(),
+        [ApprovalState::Closed]
+    );
+}
+
 struct Deferred(mpsc::Sender<EventSink>);
 
 #[async_trait]

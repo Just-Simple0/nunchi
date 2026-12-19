@@ -63,7 +63,7 @@ enum Command {
     },
     /// List approvals agents are waiting on; answer them in the agent's own app
     Approvals {
-        /// Include answered, expired and superseded approvals
+        /// Include answered, expired, superseded and closed approvals
         #[arg(long)]
         all: bool,
     },

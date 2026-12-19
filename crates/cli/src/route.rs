@@ -4,6 +4,7 @@ use std::io::{BufRead, IsTerminal, Write};
 
 use anyhow::{Context, bail};
 use nunchi_core::ipc::Client;
+use nunchi_core::model::{BlockSource, RouteBlock};
 
 use crate::terminal_text;
 
@@ -12,15 +13,32 @@ pub async fn list(client: &Client) -> anyhow::Result<()> {
         let agent = terminal_text(&route.agent);
         match route.disabled {
             None => println!("{agent}\t{}\tenabled", route.transport),
-            Some(block) => println!(
-                "{agent}\t{}\tdisabled\t{}\t{}",
-                route.transport,
-                block.changed_ms,
-                terminal_text(&block.reason)
-            ),
+            Some(block) => {
+                let state = match block.source {
+                    BlockSource::Ledger | BlockSource::Memory => "disabled",
+                    BlockSource::Unreadable => "unknown",
+                };
+                println!(
+                    "{agent}\t{}\t{state}\t{}\t{}",
+                    route.transport,
+                    block.changed_ms,
+                    describe(&block)
+                );
+            }
         }
     }
     Ok(())
+}
+
+fn describe(block: &RouteBlock) -> String {
+    let reason = terminal_text(&block.reason);
+    match block.source {
+        BlockSource::Ledger => reason,
+        BlockSource::Memory => {
+            format!("{reason} (not persisted: the ledger refused it; cleared by a daemon restart)")
+        }
+        BlockSource::Unreadable => format!("{reason} (treated as disabled)"),
+    }
 }
 
 /// Shows the stored reason and re-enables only after `yes` is typed at a terminal.
@@ -39,11 +57,19 @@ pub async fn enable(client: &Client, agent: &str) -> anyhow::Result<()> {
             route.transport
         );
     };
+    if block.source == BlockSource::Unreadable {
+        bail!(
+            "agent `{}` route `{}` state is unknown and stays blocked: {}",
+            terminal_text(agent),
+            route.transport,
+            terminal_text(&block.reason)
+        );
+    }
     println!(
         "agent `{}` route `{}` was turned off by the kill switch:\n  {}",
         terminal_text(agent),
         route.transport,
-        terminal_text(&block.reason)
+        describe(&block)
     );
     print!("Re-enable it? Type `yes` to confirm: ");
     std::io::stdout().flush()?;
@@ -57,10 +83,19 @@ pub async fn enable(client: &Client, agent: &str) -> anyhow::Result<()> {
         bail!("not confirmed; the route stays disabled");
     }
     let route = client.enable_route(agent, block.changed_ms).await?;
-    println!(
-        "agent `{}` route `{}` enabled",
-        terminal_text(&route.agent),
-        route.transport
-    );
+    match route.disabled {
+        None => println!(
+            "agent `{}` route `{}` enabled",
+            terminal_text(&route.agent),
+            route.transport
+        ),
+        Some(next) => println!(
+            "agent `{}` route `{}`: that block is cleared, but it is still disabled:\n  {}\n\
+             Run `nunchi route enable` again to review it.",
+            terminal_text(&route.agent),
+            route.transport,
+            describe(&next)
+        ),
+    }
     Ok(())
 }

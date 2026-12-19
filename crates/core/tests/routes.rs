@@ -8,7 +8,7 @@ use nunchi_core::Error;
 use nunchi_core::hub::Hub;
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{
-    Capabilities, Delivery, EventKind, HistoryQuery, Route, TaskState, Transport,
+    BlockSource, Capabilities, Delivery, EventKind, HistoryQuery, Route, TaskState, Transport,
 };
 use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
 
@@ -93,7 +93,10 @@ async fn blocked_send_disables_route_until_confirmed_enable() {
     let routes = hub.routes().await.unwrap();
     let block = route(&routes, "suspending").disabled.clone().unwrap();
     assert_eq!(route(&routes, "suspending").transport, Transport::Private);
-    assert_eq!(block.reason, "account suspended");
+    assert_eq!(
+        (block.reason.as_str(), block.source),
+        ("account suspended", BlockSource::Ledger)
+    );
     assert_eq!(route(&routes, "steady").disabled, None);
     assert!(matches!(
         hub.submit("suspending", "again").await,
@@ -152,9 +155,10 @@ async fn blocked_send_disables_route_until_confirmed_enable() {
 async fn block_the_ledger_refuses_still_rejects_the_agent() {
     let dir = tempfile::tempdir().unwrap();
     let path = nunchi_core::ledger_path(dir.path());
+    let adapter = suspending();
     let hub = Hub::new(
         Ledger::open(&path).unwrap(),
-        vec![suspending(), Arc::new(Steady)],
+        vec![adapter.clone(), Arc::new(Steady)],
     )
     .unwrap();
     rusqlite::Connection::open(&path)
@@ -172,10 +176,14 @@ async fn block_the_ledger_refuses_still_rejects_the_agent() {
         failed.error.as_deref(),
         Some("route blocked by the agent: account suspended")
     );
+    let block = route(&hub.routes().await.unwrap(), "suspending")
+        .disabled
+        .clone()
+        .unwrap();
     assert_eq!(
-        route(&hub.routes().await.unwrap(), "suspending").disabled,
-        None,
-        "the ledger refused the block"
+        (block.reason.as_str(), block.source),
+        ("account suspended", BlockSource::Memory),
+        "the list shows the block the ledger refused"
     );
     assert!(matches!(
         hub.submit("suspending", "again").await,
@@ -187,6 +195,59 @@ async fn block_the_ledger_refuses_still_rejects_the_agent() {
         hub.wait(&other.id, bound).await.unwrap().state,
         TaskState::Completed
     );
+
+    assert!(matches!(
+        hub.enable_route("suspending", block.changed_ms + 1).await,
+        Err(Error::RouteNotConfirmed(_))
+    ));
+    let enabled = hub
+        .enable_route("suspending", block.changed_ms)
+        .await
+        .unwrap();
+    assert_eq!(enabled.disabled, None);
+    assert!(adapter.1.load(Ordering::SeqCst));
+    let task = hub.submit("suspending", "after").await.unwrap();
+    assert_eq!(
+        hub.wait(&task.id, bound).await.unwrap().state,
+        TaskState::Completed
+    );
+}
+
+#[tokio::test]
+async fn block_from_another_writer_and_unreadable_state_reject_submissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = nunchi_core::ledger_path(dir.path());
+    let hub = Hub::new(Ledger::open(&path).unwrap(), vec![Arc::new(Steady)]).unwrap();
+    let unrecorded = || async {
+        hub.history(&HistoryQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+    };
+
+    let writer = Ledger::open(&path).unwrap();
+    writer
+        .disable_route("steady", Transport::Private, "warned")
+        .unwrap();
+    assert!(matches!(
+        hub.submit("steady", "x").await,
+        Err(Error::RouteDisabled { reason, .. }) if reason == "warned"
+    ));
+    assert_eq!(unrecorded().await, []);
+
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE routes")
+        .unwrap();
+    let block = route(&hub.routes().await.unwrap(), "steady")
+        .disabled
+        .clone()
+        .unwrap();
+    assert_eq!(block.source, BlockSource::Unreadable);
+    assert!(hub.submit("steady", "y").await.is_err());
+    assert_eq!(unrecorded().await, [], "no task without a readable route");
 }
 
 struct Steady;

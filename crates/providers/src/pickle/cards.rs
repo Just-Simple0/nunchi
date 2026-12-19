@@ -148,18 +148,25 @@ pub(crate) async fn remember(
         .collect();
     let mut changed = false;
     for card in opened.into_iter().filter(|card| card.open) {
-        if !known.contains_key(&card.key) {
-            let asks = Asks {
-                kind: card.kind,
-                question: card.question.clone(),
-                options: card.options.clone(),
-            };
-            let pending = Known {
-                state: PENDING.into(),
-                asks: Some(asks),
-            };
-            known.insert(card.key.clone(), pending);
-            changed = true;
+        let asks = || Asks {
+            kind: card.kind,
+            question: card.question.clone(),
+            options: card.options.clone(),
+        };
+        match known.entry(card.key.clone()) {
+            Entry::Vacant(slot) => {
+                slot.insert(Known {
+                    state: PENDING.into(),
+                    asks: Some(asks()),
+                });
+                changed = true;
+            }
+            // A key first seen in `card_states` holds a placeholder until its message shows up.
+            Entry::Occupied(mut slot) if slot.get().asks.is_none() => {
+                slot.get_mut().asks = Some(asks());
+                changed = true;
+            }
+            Entry::Occupied(_) => {}
         }
     }
     let mut closed = Vec::new();

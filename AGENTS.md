@@ -103,8 +103,10 @@ nunchi history --search 안녕
 id=$(nunchi ask echo 안녕 | cut -f1)
 nunchi wait "$id" --timeout 601
 # input_required·awaiting_approval 상태도 끝난 상태가 아니라서 wait가 계속 기다려.
-nunchi approvals        # 대기 중인 승인 요청. --all이면 답한·만료된 것도 보여 줘. 답은 비서 앱에서 해.
+nunchi approvals        # 대기 중인 승인 요청. --all이면 answered·expired·superseded·closed도 보여 줘. 답은 비서 앱에서 해.
+                        # closed는 작업이 끝날 때(실패·완료·재시작 중단) 아직 pending이던 승인이야. 끝난 작업의 늦은 이벤트는 history에만 남아.
 nunchi route list       # 비서별 현재 경로와 kill switch 상태(disabled면 시각과 사유가 나와)
+                        # 원장에 못 쓴 메모리 차단도 disabled로 나오고 "not persisted"가 붙어. 원장을 못 읽으면 unknown이고 submit을 거절해.
 nunchi route enable echo  # 꺼진 경로만 켤 수 있어. 대화형 TTY에서 사유를 보여 주고 `yes`를 입력해야 해.
                           # 표준 입력이 TTY가 아니면 거절해. 켜져 있으면 "already enabled"로 종료 코드 1이야.
 kill -TERM "$pid"

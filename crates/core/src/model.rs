@@ -151,6 +151,8 @@ pub enum ApprovalState {
     Answered,
     Expired,
     Superseded,
+    /// The task ended while the request was still pending; it no longer waits on an answer.
+    Closed,
 }
 
 impl ApprovalState {
@@ -160,6 +162,7 @@ impl ApprovalState {
             Self::Answered => "answered",
             Self::Expired => "expired",
             Self::Superseded => "superseded",
+            Self::Closed => "closed",
         }
     }
 
@@ -169,6 +172,7 @@ impl ApprovalState {
             "answered" => Some(Self::Answered),
             "expired" => Some(Self::Expired),
             "superseded" => Some(Self::Superseded),
+            "closed" => Some(Self::Closed),
             _ => None,
         }
     }
@@ -211,6 +215,19 @@ pub struct Route {
 pub struct RouteBlock {
     pub reason: String,
     pub changed_ms: i64,
+    pub source: BlockSource,
+}
+
+/// Where a route block comes from. Every source rejects submissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockSource {
+    /// Stored in the ledger; it survives daemon restarts.
+    Ledger,
+    /// The ledger refused to store it; it is held in memory until the daemon restarts.
+    Memory,
+    /// The ledger's route state could not be read, so the route is treated as blocked.
+    Unreadable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

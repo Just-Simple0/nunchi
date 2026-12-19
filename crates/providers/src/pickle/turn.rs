@@ -36,7 +36,8 @@ pub(crate) async fn run(
             Entry::Card(_) | Entry::Sent(_) => {}
         }
     }
-    // The ledger closes approvals by key, so this also closes those of earlier tasks.
+    // Earlier tasks' approvals were closed when those tasks ended, so these stay history
+    // unless this task re-recorded the card itself.
     for (key, outcome) in backlog.closed {
         sink.emit(ProviderEvent::ApprovalResolved { key, outcome })?;
     }

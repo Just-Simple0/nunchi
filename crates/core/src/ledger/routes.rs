@@ -1,27 +1,14 @@
 //! Kill-switch state: which agent transports a block signal turned off.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Ledger, now_ms};
 use crate::Result;
-use crate::model::{RouteBlock, Transport};
+use crate::model::{BlockSource, RouteBlock, Transport};
 
 impl Ledger {
     pub fn route_block(&self, agent: &str, transport: Transport) -> Result<Option<RouteBlock>> {
-        Ok(self
-            .lock()
-            .query_row(
-                "SELECT reason, changed_ms FROM routes
-                 WHERE agent = ?1 AND transport = ?2 AND enabled = 0",
-                params![agent, transport],
-                |row| {
-                    Ok(RouteBlock {
-                        reason: row.get(0)?,
-                        changed_ms: row.get(1)?,
-                    })
-                },
-            )
-            .optional()?)
+        stored_block(&self.lock(), agent, transport)
     }
 
     pub fn disable_route(&self, agent: &str, transport: Transport, reason: &str) -> Result<()> {
@@ -45,4 +32,25 @@ impl Ledger {
         )?;
         Ok(updated == 1)
     }
+}
+
+pub(super) fn stored_block(
+    conn: &Connection,
+    agent: &str,
+    transport: Transport,
+) -> Result<Option<RouteBlock>> {
+    Ok(conn
+        .query_row(
+            "SELECT reason, changed_ms FROM routes
+             WHERE agent = ?1 AND transport = ?2 AND enabled = 0",
+            params![agent, transport],
+            |row| {
+                Ok(RouteBlock {
+                    reason: row.get(0)?,
+                    changed_ms: row.get(1)?,
+                    source: BlockSource::Ledger,
+                })
+            },
+        )
+        .optional()?)
 }

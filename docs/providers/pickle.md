@@ -60,7 +60,8 @@
   - 데몬은 refresh할 때마다 Keychain에서 최신 토큰을 다시 읽어. 그래서 새로 로그인한 세션이 바로 반영돼.
 
 ## 3. 보내기와 응답 polling
-- 방: `GET /api/sync`에서 `kind:"character"`인 방을 찾아 데몬 메모리에 캐시해.
+- 방: `GET /api/sync`에서 `kind:"character"`인 방을 찾아 provider_state(`room`)에 저장해.
+  character 방이 없으면 다른 방(DM 등)으로 대체하지 않고 `Pickle sync returned no character room`으로 실패해.
 - 커서: 처음에는 `after_seq=0&limit=1`로 `head_seq`를 받아 와. 과거 대화는 가져오지 않아.
   커서와 카드 상태는 원장의 프로바이더별 key-value 테이블에 저장해(core 범용 `provider_state`).
 - **직렬화:** Pickle은 방이 하나이고 `seq`가 비어 와서, 보낸 순서로만 답을 짝지을 수 있어.
@@ -93,8 +94,11 @@
     그 카드의 승인 요청을 현재 작업으로 다시 기록하고, 보내지 않은 채 작업을 실패로 끝내.
     이전 작업에서 본 카드, 로컬 만료된 카드, 데몬 재시작 뒤의 카드도 마찬가지야.
     `card_states`로만 아는 pending 카드는 대체 질문으로 기록해.
+  - 보내지 않고 실패한 작업의 승인 행은 core가 실패 시점에 `closed`로 바꿔. 같은 카드를 다시 기록한
+    다음 작업이 그 행을 가져가.
   - 나중에 `card_states`가 그 카드를 닫으면 다음 작업이 `ApprovalResolved`를 남겨.
-    원장은 카드 키로 닫으니까 이전 작업이 남긴 승인 행도 함께 닫혀.
+    core는 그 작업이 가진 pending 행만 닫아. 이전 작업의 `closed` 행은 그대로 두고 이 이벤트는 history로만 남아.
+  - `card_states`로만 알던 카드의 메시지가 나중에 오면 대체 질문을 실제 질문으로 바꿔.
   - 카드 키는 seq를 써. seq가 없으면 짧은 식별자 형태의 id를 쓰고,
     그 규칙에 맞지 않는 id는 `h-` + sha256 앞 16자리 hex로 바꿔.
     카드를 버리지 않아. `card_states`도 같은 규칙으로 키를 만들어.
@@ -136,7 +140,9 @@
   `Provider::route_enabled`를 부르고, Pickle은 그때 래치를 내려.
 - 데몬이 멈추는 중에 작업이 `Blocked`로 끝나도 경로를 끄고 그 사유로 실패를 기록해.
 - 원장이 차단 기록을 거부하면(예: 디스크 오류) 오류 로그를 남기고, 데몬이 재시작할 때까지 그 비서의 submit을
-  메모리 차단으로 거절해. 이 차단은 `nunchi route list`에 보이지 않고 `route enable`로 풀 수 없어.
+  메모리 차단으로 거절해. `nunchi route list`는 이 차단을 `disabled`로 보여 주고 저장되지 않았다고 적어.
+  `route enable`로 같은 확인 절차를 거쳐 풀 수 있고, 데몬 재시작으로도 사라져.
+- 원장에서 경로 상태를 읽을 수 없으면 `route list`는 `unknown`으로 보여 주고 submit을 거절해. 이 상태는 `route enable`로 풀 수 없어.
 
 ## 6. transport 교체 구조
 - 설정 파일은 `$NUNCHI_HOME/config.toml`이야.
