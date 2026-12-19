@@ -2,7 +2,7 @@
 pub enum Error {
     #[error("the daemon is shutting down")]
     ShuttingDown,
-    #[error("history reply exceeds {limit} bytes; lower --limit or narrow --search", limit = crate::MAX_REPLY_BYTES)]
+    #[error("history reply exceeds {limit} bytes; narrow the history query: lower the limit or add a search term", limit = crate::MAX_REPLY_BYTES)]
     HistoryTooLarge,
     #[error("unknown agent `{0}`")]
     UnknownProvider(String),

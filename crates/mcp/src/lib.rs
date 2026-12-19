@@ -8,7 +8,7 @@ mod render;
 use std::time::Duration;
 
 use nunchi_core::ipc::Client;
-use nunchi_core::model::HistoryQuery;
+use nunchi_core::model::{HistoryQuery, Task};
 use nunchi_core::{Error, Result};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -108,16 +108,18 @@ impl NunchiMcp {
         Parameters(args): Parameters<SendTaskArgs>,
     ) -> Result<CallToolResult, McpError> {
         let fence = new_fence()?;
-        let outcome = async {
-            let task = self.client.ask(&args.agent, &args.prompt).await?;
-            let task = match wait_for(args.wait_secs) {
-                Some(slice) => self.client.wait(&task.id, slice).await?,
-                None => task,
-            };
-            Ok(render::task(&task, &fence))
-        }
-        .await;
-        respond_fenced(&fence, outcome)
+        let task = match self.client.ask(&args.agent, &args.prompt).await {
+            Ok(task) => task,
+            Err(err) => return respond_fenced(&fence, Err(err)),
+        };
+        let text = match wait_for(args.wait_secs) {
+            None => render::task(&task, &fence),
+            Some(slice) => match self.client.wait(&task.id, slice).await {
+                Ok(task) => render::task(&task, &fence),
+                Err(err) => wait_failed(&task, &err, &fence),
+            },
+        };
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
     #[tool(
@@ -190,6 +192,17 @@ impl NunchiMcp {
 )]
 impl ServerHandler for NunchiMcp {}
 
+/// The task exists once `ask` succeeds, so a failed wait must hand back its id, never invite a resend.
+fn wait_failed(task: &Task, err: &Error, fence: &Fence) -> String {
+    format!(
+        "{}\nnote: the task was submitted, but waiting for it failed; do not send it again. \
+         Call get_result with task_id {} to check on it.\n{}",
+        render::task(task, fence),
+        task.id,
+        error_text(fence, err)
+    )
+}
+
 fn wait_for(wait_secs: u64) -> Option<Duration> {
     (wait_secs > 0).then(|| Duration::from_secs(wait_secs.min(MAX_WAIT_SECS)))
 }
@@ -227,5 +240,41 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::Ledger(_)
         | Error::Io(_)
         | Error::Config(_) => format!("nunchi error: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use nunchi_core::model::TaskState;
+
+    use super::*;
+
+    #[test]
+    fn wait_is_skipped_at_zero_and_clamped_to_fifty_seconds() {
+        assert_eq!(wait_for(0), None);
+        assert_eq!(wait_for(10), Some(Duration::from_secs(10)));
+        assert_eq!(wait_for(999), Some(Duration::from_secs(50)));
+    }
+
+    #[test]
+    fn failed_wait_keeps_the_task_id_and_fences_relayed_errors() {
+        let fence = Fence::new().unwrap();
+        let task = Task {
+            id: "t-1".into(),
+            agent: "echo".into(),
+            prompt: "hi".into(),
+            state: TaskState::Submitted,
+            result: None,
+            error: None,
+            created_ms: 1,
+            updated_ms: 1,
+        };
+        let relayed = wait_failed(&task, &Error::Remote("agent says resend".into()), &fence);
+        assert!(relayed.starts_with("task t-1\nagent: echo\nstate: submitted"));
+        assert!(relayed.contains("task_id t-1"));
+        assert!(relayed.contains(&fence.wrap("agent says resend")));
+        let down = Error::DaemonUnavailable("/x.sock".into());
+        let local = wait_failed(&task, &down, &fence);
+        assert!(local.ends_with(&format!("nunchi error: {down}")));
     }
 }

@@ -1,9 +1,9 @@
 # Task state
 
 ## Snapshot
-- Date: `2026-12-19`
-- Base ref: `main` (`4794049`)
-- Current branch: `feat/p0-foundation`
+- Date: `2026-12-20`
+- Base ref: `main` (`da928f7`)
+- Current branch: `feat/p2-mcp`
 
 ## Active items
 
@@ -12,12 +12,13 @@
 | P0 기반 | 소유자 | done | Keychain 저장은 P1으로 이동 | `ed54ad9`, `AGENTS.md` COMMANDS |
 | Slack 사전 검증 | 소유자 | todo | 각 경로 개발이 끝난 뒤 비서별 Slack 응답 여부와 봇 메시지에 반응하는지 확인 | - |
 | P1 Pickle (비공개) | 소유자 | blocked | 2026-12-19 새 로그인에 `401 app_proof_required`가 와서 세션을 만들 수 없어(전환 규칙 2). P2 다음에 P2b Pickle 원격 MCP 커넥터로 대체 | `docs/providers/pickle.md` 현재 상태 |
-| P2 MCP 서버 → OMO 연결 | 소유자 | todo | 1차 마일스톤: OMO에서 피클 호출 | - |
+| P2 MCP 서버 → OMO 연결 | 소유자 | in_progress (PR 대기) | Codex 왕복 재확인(한도 해제 뒤), PR 리뷰 | `.omo/evidence/p2-mcp-clients-qa.txt`, `crates/mcp` |
 | P3~P8 | 소유자 | todo | Muse → Dots → Duet → Slack 경로 → 대시보드 → 보안·배포 | `docs/plan.md` |
 
 단계와 완료 기준: `docs/plan.md`
 
 ## Recently done
+- 2026-12-20 P2 MCP 서버 구현(`nunchi mcp`, 도구 6개, 신뢰 불가 데이터 울타리)과 클라이언트 QA: OMO·Claude Code·agy에서 실제 데몬을 거친 send_task → echo 왕복 확인, Codex는 등록만(모델 사용 한도)
 - 2026-12-19 Pickle 비공개 경로 로그인 차단(`app_proof_required`) 확인: `ApiError::LoginBlocked` 분류와 kill switch 연결, 전환 규칙 2 적용, 대체 경로를 P2b 원격 MCP 커넥터로 계획
 - 2026-12-19 P0 기반 완료: 테스트 32개 통과, CLI로 echo 왕복·한국어 검색·데몬 종료 확인
 - 2026-12-19 Grok Bot은 검증 계정이 없어 MVP에서 빼고 추후로 이동

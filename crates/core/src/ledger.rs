@@ -635,7 +635,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "history reply exceeds 16777216 bytes; lower --limit or narrow --search"
+            "history reply exceeds 16777216 bytes; narrow the history query: lower the limit or add a search term"
         );
     }
 
