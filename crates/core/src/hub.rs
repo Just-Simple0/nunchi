@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::{RwLock, RwLockReadGuard, mpsc, watch};
-use tokio::task::{JoinError, JoinHandle};
+use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::ledger::Ledger;
@@ -16,6 +16,8 @@ pub struct Hub {
     accepting: Arc<RwLock<bool>>,
     providers: BTreeMap<String, Arc<dyn Provider>>,
     changed: Arc<watch::Sender<u64>>,
+    shutdown: watch::Sender<()>,
+    drivers: Mutex<JoinSet<()>>,
 }
 
 impl Hub {
@@ -34,6 +36,8 @@ impl Hub {
             accepting: Arc::new(RwLock::new(true)),
             providers: by_id,
             changed: Arc::new(changed),
+            shutdown: watch::Sender::new(()),
+            drivers: Mutex::new(JoinSet::new()),
         })
     }
 
@@ -69,20 +73,32 @@ impl Hub {
             id: task.id.clone(),
             prompt: task.prompt.clone(),
         };
-        let worker =
-            tokio::spawn(async move { provider.send(outbound, EventSink::new(sender)).await });
         let recorder = Recorder {
             ledger: self.ledger.clone(),
             accepting: Arc::clone(&self.accepting),
             changed: self.changed.clone(),
             task_id: task.id.clone(),
+            shutdown: self.shutdown.subscribe(),
         };
-        tokio::spawn(drive(recorder, worker, events));
+        let mut drivers = self.drivers.lock().unwrap_or_else(|err| err.into_inner());
+        while let Some(result) = drivers.try_join_next() {
+            report_driver(result);
+        }
+        let worker =
+            tokio::spawn(async move { provider.send(outbound, EventSink::new(sender)).await });
+        drivers.spawn(drive(recorder, worker, events));
         Ok(task)
     }
 
     pub(crate) async fn close(&self) {
         *self.accepting.write().await = false;
+        // Each driver must join its send task; aborting the driver would detach it.
+        self.shutdown.send_replace(());
+        let mut drivers =
+            std::mem::take(&mut *self.drivers.lock().unwrap_or_else(|err| err.into_inner()));
+        while let Some(result) = drivers.join_next().await {
+            report_driver(result);
+        }
     }
 
     pub(crate) fn fail_interrupted_tasks(&self) -> Result<()> {
@@ -118,6 +134,12 @@ impl Hub {
     }
 }
 
+fn report_driver(result: Result<(), JoinError>) {
+    if let Err(err) = result {
+        tracing::error!(%err, "agent event recorder failed");
+    }
+}
+
 fn enter(accepting: &RwLock<bool>) -> Result<RwLockReadGuard<'_, bool>> {
     let guard = accepting.try_read().map_err(|_| Error::ShuttingDown)?;
     if !*guard {
@@ -131,6 +153,7 @@ struct Recorder {
     accepting: Arc<RwLock<bool>>,
     changed: Arc<watch::Sender<u64>>,
     task_id: String,
+    shutdown: watch::Receiver<()>,
 }
 
 impl Recorder {
@@ -160,17 +183,26 @@ impl Recorder {
 /// Drain events queued at worker completion before recording its outcome.
 /// Later emissions remain history even when a terminal event already won.
 async fn drive(
-    recorder: Recorder,
+    mut recorder: Recorder,
     mut worker: JoinHandle<Result<(), ProviderError>>,
     mut events: mpsc::UnboundedReceiver<ProviderEvent>,
 ) {
+    let mut open = true;
     let outcome = loop {
         tokio::select! {
             biased;
+            _ = recorder.shutdown.changed() => {
+                worker.abort();
+                match worker.await {
+                    Err(err) if err.is_panic() => tracing::error!(%err, "agent adapter panicked"),
+                    _ => {}
+                }
+                return;
+            }
             outcome = &mut worker => break outcome,
-            event = events.recv() => match event {
+            event = events.recv(), if open => match event {
                 Some(event) => recorder.record(&event),
-                None => break worker.await,
+                None => open = false,
             }
         }
     };
@@ -180,8 +212,15 @@ async fn drive(
         }
     }
     recorder.record_outcome(outcome);
-    while let Some(event) = events.recv().await {
-        recorder.record(&event);
+    loop {
+        tokio::select! {
+            biased;
+            _ = recorder.shutdown.changed() => return,
+            event = events.recv() => match event {
+                Some(event) => recorder.record(&event),
+                None => return,
+            }
+        }
     }
 }
 
