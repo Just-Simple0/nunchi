@@ -29,7 +29,7 @@ OMO, Claude Code, Codex 같은 에이전트 하네스나 사람이 하나의 인
 |---|---|---|---|---|
 | Pickle | 예약, 구매, 전화, 메일 대행 | 비공개 앱 API (oheasy 참고), polling | Slack | 약관 제8조가 앱 외 접근 금지 |
 | Meta Muse | 개인 에이전트 | 브라우저 로그인 세션 (oheasy 참고) | Slack 또는 공식 Connector(MCP) | 전면 금지 조항은 확인되지 않음 |
-| Grok Bot (xAI) | 상시 실행 에이전트 앱 | 데스크톱 앱 연동 (oheasy 참고) | Slack 또는 커스텀 MCP 커넥터 | AUP가 무단 자동 접근 금지 |
+| Grok Bot (xAI) | 상시 실행 에이전트 앱 | 데스크톱 앱 연동 (oheasy 참고) | Slack 또는 커스텀 MCP 커넥터 | **MVP 제외**(검증 계정 없음). AUP가 무단 자동 접근 금지 |
 | OpenAI Dots | 상시 실행 클라우드 에이전트 | MCP Events(webhook) + OAuth, 공개 HTTPS 필요 | Slack(공식 지원) | dots-bridge(Python) 사이드카로 시작 |
 | Claude Duet | Anthropic 클라우드 비서 | 원격 MCP 커넥터 (Cloudflare Worker) | - | 외부에서 깨울 수 없음. 점검 주기 몇 시간 |
 | Slack | 대체 전송로, 사람 공유 | nunchi Slack 봇 | - | 비서별 Slack 응답과 봇 메시지 반응은 검증 필요 |
@@ -46,7 +46,7 @@ OMO, Claude Code, Codex 같은 에이전트 하네스나 사람이 하나의 인
 - MVP: Pickle·Muse·Dots·Duet 연동, 통합 CLI, MCP 서버, 웹 대시보드,
   사용자 승인 처리, 작업 이력
 - 1차 목표: MCP 서버까지 완성해서 기존 OMO 환경에서 비서를 부를 수 있는 상태
-- 추후: 최적 에이전트 자동 선택, 에이전트 간 자율 협업,
+- 추후: Grok Bot 연동(계정이 생기면), 최적 에이전트 자동 선택, 에이전트 간 자율 협업,
   Telegram·Slack 연동, macOS 네이티브 앱, Windows·Linux 공식 지원
 
 ## Glossary

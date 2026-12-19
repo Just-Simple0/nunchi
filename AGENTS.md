@@ -7,7 +7,7 @@ Mode: solo
 **Branch:** chore/project-init
 
 ## OVERVIEW
-nunchi는 이미 있는 AI 비서(Pickle, Muse, Grok Bot, OpenAI Dots, Claude Duet)를
+nunchi는 이미 있는 AI 비서(Pickle, Muse, OpenAI Dots, Claude Duet. Grok Bot은 추후)를
 하나의 CLI / MCP 서버 / 웹 대시보드로 관리하고 작업을 맡기는 허브야.
 AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 포크 없이 처음부터 만들어. 단계와 전송 경로 우선순위는 `docs/plan.md`를 따라.
