@@ -152,7 +152,7 @@ impl NunchiMcp {
     }
 
     #[tool(
-        description = "Show recorded task events, newest last, optionally filtered by agent or a search term. limit defaults to 20 and is capped at 100.",
+        description = "Show recorded task events, newest last, optionally filtered by agent or a search term. limit defaults to 20 and is capped at 100. Approval events show no details, and a search never returns them.",
         annotations(read_only_hint = true)
     )]
     async fn get_history(
@@ -160,29 +160,32 @@ impl NunchiMcp {
         Parameters(args): Parameters<HistoryArgs>,
     ) -> Result<CallToolResult, McpError> {
         let fence = new_fence()?;
+        let searched = args.search.is_some();
         let query = HistoryQuery {
             agent: args.agent,
             search: args.search,
             limit: args.limit.unwrap_or(DEFAULT_HISTORY).clamp(1, MAX_HISTORY),
         };
-        let outcome = self.client.history(query).await;
-        respond_fenced(
-            &fence,
-            outcome.map(|events| render::events(&events, &fence)),
-        )
+        let outcome = self.client.history(query).await.map(|mut events| {
+            // A match on hidden approval text would leak it one guess at a time.
+            if searched {
+                events.retain(|event| !render::hides_text(event.kind));
+            }
+            render::events(&events, &fence)
+        });
+        respond_fenced(&fence, outcome)
     }
 
     #[tool(
-        description = "List approvals and choices agents are waiting on; all=true also lists answered, expired, superseded and closed ones. Read-only: a human must answer them in the agent's own app.",
+        description = "List the status of approvals and choices agents are waiting on (id, task, agent, kind, state, option count); all=true also lists answered, expired, superseded and closed ones. Read-only and without details: a human must read and answer them in the agent's own app.",
         annotations(read_only_hint = true)
     )]
     async fn list_approvals(
         &self,
         Parameters(args): Parameters<ApprovalsArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let fence = new_fence()?;
         let outcome = self.client.approvals(args.all).await;
-        respond_fenced(&fence, outcome.map(|list| render::approvals(&list, &fence)))
+        respond(outcome.map(|list| render::approvals(&list)))
     }
 }
 

@@ -1,9 +1,11 @@
 //! Text for tool responses. Ids, states and timestamps stay outside the fence; every
-//! string an agent produced or the ledger stored goes inside it.
+//! string an agent produced or the ledger stored goes inside it. Approval details
+//! (question, options, key) can hold payment data or one-time codes and MCP cannot
+//! answer them, so they are omitted rather than fenced.
 
 use std::fmt::Write;
 
-use nunchi_core::model::{AgentInfo, Approval, Delivery, Event, Task, TaskState};
+use nunchi_core::model::{AgentInfo, Approval, Delivery, Event, EventKind, Task, TaskState};
 
 use crate::fence::Fence;
 
@@ -83,6 +85,20 @@ fn unfinished_note(state: TaskState) -> Option<&'static str> {
     }
 }
 
+const APPROVAL_DETAILS_HIDDEN: &str = "(approval details are shown only in the agent's app)";
+
+/// Event kinds whose ledger text is approval detail: the question, or the agent's key.
+pub(crate) fn hides_text(kind: EventKind) -> bool {
+    match kind {
+        EventKind::Approval | EventKind::ApprovalResolved => true,
+        EventKind::Submitted
+        | EventKind::Delivered
+        | EventKind::Progress
+        | EventKind::Reply
+        | EventKind::Failed => false,
+    }
+}
+
 pub(crate) fn events(events: &[Event], fence: &Fence) -> String {
     if events.is_empty() {
         return "no events".into();
@@ -97,36 +113,39 @@ pub(crate) fn events(events: &[Event], fence: &Fence) -> String {
             event.agent,
             event.kind.as_str(),
             event.ts_ms,
-            fence.wrap(&event.text)
+            if hides_text(event.kind) {
+                APPROVAL_DETAILS_HIDDEN.to_owned()
+            } else {
+                fence.wrap(&event.text)
+            }
         );
     }
     out
 }
 
-pub(crate) fn approvals(approvals: &[Approval], fence: &Fence) -> String {
+pub(crate) fn approvals(approvals: &[Approval]) -> String {
     if approvals.is_empty() {
         return "no approvals".into();
     }
     let mut out = String::new();
     for approval in approvals {
-        let _ = write!(
+        let _ = writeln!(
             out,
-            "approval {}\ntask: {}\nagent: {}\nkind: {}\nstate: {}\ncreated_ms: {}\n\
-             updated_ms: {}\nkey:\n{}\nquestion:\n{}\n",
+            "approval {}\ntask: {}\nagent: {}\nkind: {}\nstate: {}\noptions: {}\n\
+             created_ms: {}\nupdated_ms: {}",
             approval.id,
             approval.task_id,
             approval.agent,
             approval.kind.as_str(),
             approval.state.as_str(),
+            approval.options.len(),
             approval.created_ms,
-            approval.updated_ms,
-            fence.wrap(&approval.key),
-            fence.wrap(&approval.question)
+            approval.updated_ms
         );
-        for option in &approval.options {
-            let _ = writeln!(out, "option:\n{}", fence.wrap(option));
-        }
     }
-    out.push_str("A human must answer these in the agent's own app; nunchi's MCP tools cannot.");
+    out.push_str(
+        "A human must answer these in the agent's own app, the only place their details are \
+         shown; nunchi's MCP tools cannot answer them.",
+    );
     out
 }

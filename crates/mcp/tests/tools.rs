@@ -2,9 +2,14 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, Server};
 use nunchi_core::ledger::Ledger;
+use nunchi_core::model::{ApprovalKind, ApprovalOutcome, Capabilities, Delivery, Transport};
+use nunchi_core::provider::{
+    ApprovalRequest, EventSink, OutboundTask, Provider, ProviderError, ProviderEvent,
+};
 use nunchi_mcp::NunchiMcp;
 use nunchi_providers::Echo;
 use rmcp::model::CallToolRequestParams;
@@ -15,6 +20,42 @@ use tokio::sync::oneshot;
 use tokio::time::timeout;
 
 type McpClient = RunningService<RoleClient, ()>;
+
+const SECRETS: [&str; 4] = ["card-key-77", "4111-1111", "OTP 987654", "approve-77"];
+
+/// Asks for a payment approval carrying card details, sees it answered, then replies.
+struct Payer;
+
+#[async_trait]
+impl Provider for Payer {
+    fn id(&self) -> &str {
+        "payer"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            delivery: Delivery::Sync,
+            transport: Transport::Local,
+            wakeable: true,
+            files: false,
+            approvals: true,
+        }
+    }
+
+    async fn send(&self, _task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        sink.emit(ProviderEvent::Approval(ApprovalRequest {
+            key: SECRETS[0].into(),
+            kind: ApprovalKind::Card,
+            question: format!("Pay with {} ({})?", SECRETS[1], SECRETS[2]),
+            options: vec![SECRETS[3].into(), "decline".into()],
+        }))?;
+        sink.emit(ProviderEvent::ApprovalResolved {
+            key: SECRETS[0].into(),
+            outcome: ApprovalOutcome::Answered,
+        })?;
+        sink.emit(ProviderEvent::Reply("paid".into()))
+    }
+}
 
 async fn connect(client: Client) -> McpClient {
     let (server_io, client_io) = tokio::io::duplex(1 << 16);
@@ -60,7 +101,7 @@ async fn six_tools_delegate_to_echo_through_the_daemon() {
     let socket = nunchi_core::socket_path(dir.path());
     let server = Server::bind(&socket).await.unwrap();
     let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
-    let hub = Arc::new(Hub::new(ledger, vec![Arc::new(Echo)]).unwrap());
+    let hub = Arc::new(Hub::new(ledger, vec![Arc::new(Echo), Arc::new(Payer)]).unwrap());
     let (stop, shutdown) = oneshot::channel();
     let running = tokio::spawn(server.run(hub, async move { shutdown.await.unwrap() }));
 
@@ -115,6 +156,26 @@ async fn six_tools_delegate_to_echo_through_the_daemon() {
         assert!(fenced(&history, "echo: 안녕"), "{history}");
         let (error, approvals) = call(&mcp, "list_approvals", json!({"all": true})).await;
         assert!(!error && approvals == "no approvals", "{approvals}");
+
+        let args = json!({"agent": "payer", "prompt": "pay", "wait_secs": 5});
+        let (error, paid) = call(&mcp, "send_task", args).await;
+        assert!(!error && paid.contains("state: completed"), "{paid}");
+        let (error, approvals) = call(&mcp, "list_approvals", json!({"all": true})).await;
+        assert!(!error && approvals.contains("kind: card\nstate: answered\noptions: 2\n"));
+        let (error, history) = call(&mcp, "get_history", json!({"agent": "payer"})).await;
+        assert!(
+            !error
+                && history.contains("kind approval ")
+                && history.contains("kind approval_resolved ")
+        );
+        for text in [&approvals, &history] {
+            assert!(
+                SECRETS.iter().all(|secret| !text.contains(secret)),
+                "{text}"
+            );
+        }
+        let (error, searched) = call(&mcp, "get_history", json!({"search": "987654"})).await;
+        assert!(!error && searched == "no events", "{searched}");
 
         let (error, unknown) =
             call(&mcp, "send_task", json!({"agent": "nobody", "prompt": "x"})).await;

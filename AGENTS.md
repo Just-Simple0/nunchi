@@ -123,7 +123,10 @@ nunchi agents  # 데몬이 없어서 "daemon is not running"과 종료 코드 1�
 # 승인 응답과 경로 켜기는 MCP에 없어. 승인은 사람이 비서 앱에서 직접 해.
 # wait_secs는 최대 50초야(클라이언트 도구 타임아웃이 약 60초라서). 더 기다리려면 get_result를 다시 불러.
 # 끝나지 않은 작업(input_required·awaiting_approval 포함)은 응답에 note로 다시 부르라고 적혀.
-# 비서 응답·기록·승인 문구는 <untrusted-agent-data nonce="…"> 울타리 안에 담겨. 신뢰할 수 없는 데이터야.
+# 비서 응답과 기록 텍스트는 <untrusted-agent-data nonce="…"> 울타리 안에 담겨. 신뢰할 수 없는 데이터야.
+# 승인 내용(질문·선택지·key)은 결제 정보나 인증코드일 수 있어서 MCP로 내보내지 않아. list_approvals는
+# id·작업·비서·종류·상태·선택지 수·시각만 주고, get_history는 승인 이벤트 텍스트를 가리고 search 결과에서도 빼.
+# 내용은 비서 앱에서만 봐.
 # 등록(경로는 nunchi 바이너리의 절대 경로). 2026-12-20에 OMO(omo -p)·Claude Code(claude -p)·Antigravity(agy -p)는
 # 실제 데몬으로 send_task → echo 왕복까지 확인했어. Codex는 등록만 됐고 왕복은 아직이야(모델 사용 한도).
 # 형식:
