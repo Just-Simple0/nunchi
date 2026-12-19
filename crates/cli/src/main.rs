@@ -6,10 +6,11 @@ use std::time::Duration;
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use nunchi_core::hub::Hub;
-use nunchi_core::ipc::{Client, Server};
+use nunchi_core::ipc::{Client, MAX_WAIT, Server};
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{HistoryQuery, Task};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::time::Instant;
 
 #[derive(Parser)]
 #[command(
@@ -96,7 +97,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         } => {
             let task = client.ask(&agent, &prompt).await?;
             let task = if wait {
-                client.wait(&task.id, Duration::from_secs(timeout)).await?
+                wait_for_task(Duration::from_secs(timeout), |slice| {
+                    client.wait(&task.id, slice)
+                })
+                .await?
             } else {
                 task
             };
@@ -108,7 +112,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Wait { task_id, timeout } => {
-            print_task(&client.wait(&task_id, Duration::from_secs(timeout)).await?);
+            let task = wait_for_task(Duration::from_secs(timeout), |slice| {
+                client.wait(&task_id, slice)
+            })
+            .await?;
+            print_task(&task);
             Ok(())
         }
         Command::History {
@@ -135,6 +143,26 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+async fn wait_for_task<F>(
+    timeout: Duration,
+    mut wait: impl FnMut(Duration) -> F,
+) -> nunchi_core::Result<Task>
+where
+    F: Future<Output = nunchi_core::Result<Task>>,
+{
+    let start = Instant::now();
+    let mut remaining = timeout;
+    loop {
+        let task = wait(remaining.min(MAX_WAIT)).await?;
+        remaining = timeout.saturating_sub(start.elapsed());
+        if task.state.is_terminal() || remaining.is_zero() {
+            return Ok(task);
+        }
+        // IPC carries whole milliseconds; avoid polling with a zero-length final slice.
+        remaining = remaining.max(Duration::from_millis(1));
     }
 }
 
@@ -195,7 +223,56 @@ fn terminal_text(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::terminal_text;
+    use super::*;
+    use nunchi_core::model::TaskState;
+
+    #[tokio::test(start_paused = true)]
+    async fn long_wait_uses_remaining_time_and_stops_on_completion() {
+        let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let pending = ledger.create_task("test", "hello").unwrap();
+        let total = Duration::from_secs(1250);
+        let start = Instant::now();
+        let mut requests = Vec::new();
+        let done = wait_for_task(total, |slice| {
+            requests.push(slice.as_secs());
+            let mut task = pending.clone();
+            let complete = requests.len() == 3;
+            async move {
+                if complete {
+                    task.state = TaskState::Completed;
+                } else {
+                    tokio::time::advance(slice).await;
+                }
+                Ok(task)
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(requests, [600, 600, 50]);
+        assert_eq!(done.state, TaskState::Completed);
+        assert_eq!(start.elapsed(), Duration::from_secs(1200));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pending_wait_uses_full_timeout_including_zero() {
+        let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let pending = ledger.create_task("test", "hello").unwrap();
+        for seconds in [0, 601] {
+            let start = Instant::now();
+            let total = Duration::from_secs(seconds);
+            let task = wait_for_task(total, |slice| {
+                let task = pending.clone();
+                async move {
+                    tokio::time::advance(slice.min(MAX_WAIT)).await;
+                    Ok(task)
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(start.elapsed(), total);
+            assert_eq!(task, pending);
+        }
+    }
 
     #[test]
     fn terminal_escapes_controls_but_preserves_unicode_and_layout() {
