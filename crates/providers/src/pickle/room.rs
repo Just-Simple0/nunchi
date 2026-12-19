@@ -5,15 +5,13 @@
 //! `int_or_null`) at commit 90356628 (MIT License, Copyright (c) 2026 fivetaku);
 //! see THIRD_PARTY_NOTICES.md.
 
-use std::collections::BTreeMap;
-use std::sync::LazyLock;
-
-use nunchi_core::model::ApprovalKind;
-use nunchi_core::provider::{ProviderError, StateStore};
-use regex::Regex;
+use nunchi_core::model::ApprovalOutcome;
+use nunchi_core::provider::{ApprovalRequest, ProviderError, StateStore};
 use reqwest::Method;
 use serde_json::{Value, json};
 
+use super::api::suspension_word;
+use super::cards::{self, Card};
 use super::session::Session;
 use super::text::{clean, untrusted};
 
@@ -26,25 +24,17 @@ pub(crate) enum Entry {
     Card(Card),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Card {
-    pub(crate) key: String,
-    pub(crate) kind: ApprovalKind,
-    pub(crate) question: String,
-    pub(crate) options: Vec<String>,
-    pub(crate) open: bool,
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct Delta {
     pub(crate) entries: Vec<Entry>,
     /// Card key and its latest state, e.g. `answered`.
     pub(crate) card_states: Vec<(String, String)>,
+    /// Stored pending cards that this delta closed, including ones from earlier tasks.
+    pub(crate) closed: Vec<(String, ApprovalOutcome)>,
 }
 
 const ROOM: &str = "room";
 const CURSOR: &str = "cursor";
-const CARDS: &str = "cards";
 
 pub(crate) struct Room<'a> {
     session: &'a Session,
@@ -87,7 +77,8 @@ impl<'a> Room<'a> {
         Ok(())
     }
 
-    /// Messages after the cursor; advances and stores the cursor and card states.
+    /// Messages after the cursor; advances and stores the cursor and the cards. A room
+    /// notice that signals a suspension or restriction is a block, not a reply.
     pub(crate) async fn fetch(&self) -> Result<Delta, ProviderError> {
         let after = self.state.get(CURSOR).await?.unwrap_or_else(|| "0".into());
         let path = format!("/api/rooms/{}/history/delta?after_seq={after}", self.id);
@@ -104,35 +95,38 @@ impl<'a> Room<'a> {
         if let (Some(next), false) = (next, items.is_empty()) {
             self.state.set(CURSOR, &next.to_string()).await?;
         }
-        let card_states: Vec<(String, String)> = delta
-            .get("card_states")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
+        let entries: Vec<Entry> = items.iter().filter_map(normalize).collect();
+        let card_states = cards::states(&delta);
+        let opened = entries
             .iter()
-            .filter_map(|card| {
-                Some((
-                    integer(card.get("seq"))?.to_string(),
-                    card.get("state")?.as_str()?.to_owned(),
-                ))
+            .filter_map(|entry| match entry {
+                Entry::Card(card) => Some(card),
+                Entry::Sent(_) | Entry::Progress(_) | Entry::Reply(_) => None,
             })
             .collect();
-        if !card_states.is_empty() {
-            let mut known: BTreeMap<String, String> = self
-                .state
-                .get(CARDS)
-                .await?
-                .and_then(|raw| serde_json::from_str(&raw).ok())
-                .unwrap_or_default();
-            known.extend(card_states.iter().cloned());
-            let raw = serde_json::to_string(&known).expect("card states serialise");
-            self.state.set(CARDS, &raw).await?;
+        let closed = cards::remember(self.state, opened, &card_states).await?;
+        if let Some(word) = items.iter().find_map(suspension_notice) {
+            return Err(ProviderError::Blocked {
+                reason: format!(
+                    "a Pickle room notice signalled a suspension or restriction (`{word}`)"
+                ),
+            });
         }
         Ok(Delta {
-            entries: items.iter().filter_map(normalize).collect(),
+            entries,
             card_states,
+            closed,
         })
     }
+
+    /// A card still open in the app, seen in this or any earlier fetch.
+    pub(crate) async fn open_card(&self) -> Result<Option<ApprovalRequest>, ProviderError> {
+        cards::pending(self.state).await
+    }
+}
+
+fn suspension_notice(item: &Value) -> Option<String> {
+    suspension_word(text_of(item, "notice")).map(str::to_owned)
 }
 
 fn character_room(sync: &Value) -> Option<String> {
@@ -151,7 +145,7 @@ fn character_room(sync: &Value) -> Option<String> {
         .then_some(id)
 }
 
-fn integer(value: Option<&Value>) -> Option<i64> {
+pub(crate) fn integer(value: Option<&Value>) -> Option<i64> {
     match value? {
         Value::Number(n) => n.as_i64(),
         Value::String(s) => s.trim().parse().ok(),
@@ -159,49 +153,13 @@ fn integer(value: Option<&Value>) -> Option<i64> {
     }
 }
 
-fn text_of<'v>(value: &'v Value, key: &str) -> &'v str {
+pub(crate) fn text_of<'v>(value: &'v Value, key: &str) -> &'v str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
 pub(crate) fn normalize(item: &Value) -> Option<Entry> {
-    static NUMBERING: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"^\s*\d+[.)]\s*").expect("numbering rule"));
     let entry = match text_of(item, "role") {
-        "agent_request" => {
-            let request = item.get("request")?;
-            // The key reaches the ledger and the terminal, so only a short identifier.
-            let key = integer(item.get("seq"))
-                .map(|seq| seq.to_string())
-                .or_else(|| {
-                    let id = item.get("id")?.as_str()?;
-                    (id.len() <= 64
-                        && id
-                            .chars()
-                            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'))
-                    .then(|| id.to_owned())
-                })?;
-            let kind = match text_of(request, "kind") {
-                "choice" => ApprovalKind::Choice,
-                "otp" => ApprovalKind::Otp,
-                _ => ApprovalKind::Card,
-            };
-            let options = request
-                .get("options")
-                .and_then(Value::as_array)
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-                .iter()
-                .map(|option| untrusted(&NUMBERING.replace(text_of(option, "label"), "")))
-                .filter(|label| !label.is_empty())
-                .collect();
-            Entry::Card(Card {
-                key,
-                kind,
-                question: untrusted(text_of(request, "question")),
-                options,
-                open: matches!(text_of(item, "state"), "" | "pending"),
-            })
-        }
+        "agent_request" => Entry::Card(cards::parse(item)?),
         "subagent" => {
             let title = text_of(item, "title");
             let name = match title {
@@ -226,6 +184,7 @@ pub(crate) fn normalize(item: &Value) -> Option<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nunchi_core::model::ApprovalKind;
 
     #[test]
     fn normalize_maps_roles_to_entries() {
@@ -243,16 +202,12 @@ mod tests {
                 open: true,
             }))
         );
-        let keyed = |id: &str| match normalize(
-            &json!({"id": id, "role": "agent_request", "request": {}}),
-        ) {
-            Some(Entry::Card(card)) => Some(card.key),
-            _ => None,
-        };
-        assert_eq!(keyed("card-1_a").as_deref(), Some("card-1_a"));
-        for forged in ["a\tb", "x\n1\tpickle", "승인", &"a".repeat(65)] {
-            assert_eq!(keyed(forged), None, "{forged:?}");
-        }
+        let unkeyed =
+            normalize(&json!({"id": "x\n1\tpickle", "role": "agent_request", "request": {}}));
+        assert!(
+            matches!(&unkeyed, Some(Entry::Card(card)) if card.open && card.key.starts_with("h-")),
+            "{unkeyed:?}"
+        );
         assert_eq!(
             normalize(&json!({"role": "subagent", "path": "a/b/검색"})),
             Some(Entry::Progress("작업 위임: 검색".into()))
@@ -262,6 +217,20 @@ mod tests {
             Some(Entry::Reply("답".into()))
         );
         assert_eq!(normalize(&json!({"role": "assistant", "text": ""})), None);
+        assert_eq!(
+            suspension_notice(&json!({"role": "system", "notice": "계정 이용이 제한되었습니다"}))
+                .as_deref(),
+            Some("제한")
+        );
+        assert_eq!(
+            suspension_notice(&json!({"notice": "Your account is suspended"})).as_deref(),
+            Some("suspend")
+        );
+        assert_eq!(
+            suspension_notice(&json!({"notice": "새 기능이 나왔어요"})),
+            None
+        );
+        assert_eq!(suspension_notice(&json!({"text": "차단"})), None);
         assert_eq!(integer(Some(&json!("<img>"))), None);
         assert_eq!(integer(Some(&json!(1.5))), None);
         assert_eq!(

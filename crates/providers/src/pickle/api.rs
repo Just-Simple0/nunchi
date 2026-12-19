@@ -160,15 +160,20 @@ const GATED: &[u16] = &[401, 403, 423, 429, 451];
 const SESSION_GONE: &str = "session_not_found";
 const PHONE_TAKEN: &str = "phone_taken";
 
-/// Fails closed: an unrecognised refusal turns the route off, because a false alarm costs
-/// a confirmation while a missed suspension risks the account.
-fn classify(status: u16, html: bool, json: Option<Value>) -> Result<Value, ApiError> {
+/// The first word in `text` that signals a suspension, restriction or warning.
+pub(crate) fn suspension_word(text: &str) -> Option<&str> {
     static SUSPENSION: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?i)suspend|banned|block|restrict|captcha|warning|locked|disabled|terminated|limit",
+            r"(?i)suspend|banned|block|restrict|captcha|warning|locked|disabled|terminated|limit|정지|제한|차단|경고",
         )
         .expect("suspension rule")
     });
+    SUSPENSION.find(text).map(|word| word.as_str())
+}
+
+/// Fails closed: an unrecognised refusal turns the route off, because a false alarm costs
+/// a confirmation while a missed suspension risks the account.
+fn classify(status: u16, html: bool, json: Option<Value>) -> Result<Value, ApiError> {
     static LOGIN_GATE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)app_proof|attest|device_check|integrity").expect("login gate rule")
     });
@@ -197,10 +202,10 @@ fn classify(status: u16, html: bool, json: Option<Value>) -> Result<Value, ApiEr
             code: code.unwrap_or_else(|| word.as_str().to_owned()),
         });
     }
-    if let Some(word) = SUSPENSION.find(&words) {
+    if let Some(word) = suspension_word(&words) {
         return Err(ApiError::Suspended {
             status,
-            code: code.unwrap_or_else(|| word.as_str().to_owned()),
+            code: code.unwrap_or_else(|| word.to_owned()),
         });
     }
     match (status, code.as_deref()) {
@@ -357,6 +362,17 @@ mod tests {
             ),
             Err(ApiError::Suspended { .. })
         ));
+        for (body, word) in [
+            (json!({"message": "계정이 정지되었습니다"}), "정지"),
+            (json!({"detail": {"msg": "이용 제한"}}), "제한"),
+            (json!({"message": "접근 차단"}), "차단"),
+            (json!({"notice": "약관 위반 경고"}), "경고"),
+        ] {
+            assert!(
+                matches!(classify(400, false, Some(body.clone())), Err(ApiError::Suspended { code: c, .. }) if c == word),
+                "{body}"
+            );
+        }
         assert_eq!(
             short_field(
                 &json!({"detail": "your number 010 0000 0000 is wrong"}),

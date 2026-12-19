@@ -8,7 +8,7 @@ use nunchi_providers::pickle::keychain::SecretStore;
 use serde_json::json;
 
 use crate::fake::{Backend, Failure, HEAD_SEQ, assistant};
-use crate::rig::{failing_post, hub, items, rig, rig_with, run};
+use crate::rig::{Rig, failing_post, hub, items, rig, rig_with, run, scripted};
 
 #[tokio::test]
 async fn unrecognised_refusals_block_the_route_instead_of_asking_for_login() {
@@ -112,6 +112,26 @@ async fn open_card_from_an_earlier_exchange_fails_the_task_unsent() {
     );
     assert_eq!(held.backend.lock().unwrap().post_attempts, 0);
 
+    // The card is behind the cursor now, but it is still open, so the next task is held too.
+    let again = assert_held(&held, 0).await;
+    assert_eq!(
+        held.hub.approvals(false).await.unwrap()[0].task_id,
+        again.id,
+        "the approval row follows the latest held task"
+    );
+
+    // Once the app reports an answer, the next prompt goes out and the held approval closes.
+    {
+        let mut backend = held.backend.lock().unwrap();
+        backend.card_states = vec![json!({"seq": HEAD_SEQ + 1, "state": "answered"})];
+        backend.answer_next_prompt(items(vec![assistant("네")]));
+    }
+    let done = run(&held.hub, "after").await;
+    assert_eq!(done.result.as_deref(), Some("네"), "{:?}", done.error);
+    assert_eq!(held.backend.lock().unwrap().posts, ["after".to_owned()]);
+    let approvals = held.hub.approvals(false).await.unwrap();
+    assert_eq!(approvals[0].state, ApprovalState::Answered);
+
     // The same card already answered does not hold the prompt back.
     let answered = rig(
         Backend {
@@ -125,6 +145,46 @@ async fn open_card_from_an_earlier_exchange_fails_the_task_unsent() {
     .await;
     let done = run(&answered.hub, "hello").await;
     assert_eq!(done.result.as_deref(), Some("네"), "{:?}", done.error);
+}
+
+#[tokio::test]
+async fn card_expired_locally_still_holds_the_next_task_until_the_app_closes_it() {
+    let card =
+        json!({"role": "agent_request", "request": {"kind": "otp", "question": "인증번호?"}});
+    let rig = rig(scripted(vec![items(vec![card])]), "card_ttl_secs = 0.05").await;
+    let first = run(&rig.hub, "로그인해 줘").await;
+    assert_eq!(first.state, TaskState::Failed);
+    assert_eq!(
+        rig.hub.approvals(false).await.unwrap()[0].state,
+        ApprovalState::Expired
+    );
+
+    // A posted prompt would complete with this reply; the backend never closed the card.
+    rig.backend
+        .lock()
+        .unwrap()
+        .answer_next_prompt(items(vec![assistant("인증번호로 답해 버렸어요")]));
+    let held = assert_held(&rig, 1).await;
+    let approvals = rig.hub.approvals(false).await.unwrap();
+    assert_eq!(
+        (approvals[0].task_id.as_str(), approvals[0].state),
+        (held.id.as_str(), ApprovalState::Pending)
+    );
+}
+
+async fn assert_held(rig: &Rig, posts_before: usize) -> nunchi_core::model::Task {
+    let done = run(&rig.hub, "hello again").await;
+    assert_eq!(done.state, TaskState::Failed);
+    assert!(
+        done.error
+            .as_deref()
+            .unwrap()
+            .contains("still open in the Pickle app"),
+        "{:?}",
+        done.error
+    );
+    assert_eq!(rig.backend.lock().unwrap().post_attempts, posts_before);
+    done
 }
 
 #[tokio::test]

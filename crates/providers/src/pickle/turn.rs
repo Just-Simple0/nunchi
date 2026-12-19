@@ -8,10 +8,11 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use nunchi_core::model::ApprovalOutcome;
-use nunchi_core::provider::{ApprovalRequest, EventSink, ProviderError, ProviderEvent};
+use nunchi_core::provider::{EventSink, ProviderError, ProviderEvent};
 use regex::Regex;
 use tokio::time::Instant;
 
+use super::cards::outcome;
 use super::room::{Delta, Entry, Room};
 use super::session::Session;
 use super::settings::Settings;
@@ -27,26 +28,22 @@ pub(crate) async fn run(
     // Pickle pairs replies with prompts only by order, so anything that arrived since
     // the last task belongs to it; keep it in history without counting it here.
     let backlog = room.fetch().await?;
-    let mut open_card = None;
     for entry in backlog.entries {
         match entry {
             Entry::Progress(text) | Entry::Reply(text) => sink.emit(ProviderEvent::Progress(
                 format!("[이전 작업의 늦은 답] {text}"),
             ))?,
-            Entry::Card(card) if card.open && !closed(&backlog.card_states, &card.key) => {
-                open_card = Some(card);
-            }
             Entry::Card(_) | Entry::Sent(_) => {}
         }
     }
-    // A new prompt would be read as the answer to the open card, so it is not sent.
-    if let Some(card) = open_card {
-        sink.emit(ProviderEvent::Approval(ApprovalRequest {
-            key: card.key,
-            kind: card.kind,
-            question: card.question,
-            options: card.options,
-        }))?;
+    // The ledger closes approvals by key, so this also closes those of earlier tasks.
+    for (key, outcome) in backlog.closed {
+        sink.emit(ProviderEvent::ApprovalResolved { key, outcome })?;
+    }
+    // A new prompt would be read as the answer to a card still open in the app, whether
+    // it showed up now or in an earlier task, so it is not sent.
+    if let Some(request) = room.open_card().await? {
+        sink.emit(ProviderEvent::Approval(request))?;
         return Err(ProviderError::Failed(
             "not sent: an approval card from an earlier exchange is still open in the Pickle \
              app; answer it there first"
@@ -117,12 +114,7 @@ impl<'s> Watch<'s> {
                 Entry::Card(card) => {
                     if card.open && !self.open_cards.contains_key(&card.key) {
                         self.open_cards.insert(card.key.clone(), now);
-                        events.push(ProviderEvent::Approval(ApprovalRequest {
-                            key: card.key,
-                            kind: card.kind,
-                            question: card.question,
-                            options: card.options,
-                        }));
+                        events.push(ProviderEvent::Approval(card.request()));
                     }
                     self.seen.push(Seen::Card);
                 }
@@ -180,22 +172,6 @@ impl<'s> Watch<'s> {
     }
 }
 
-fn closed(card_states: &[(String, String)], key: &str) -> bool {
-    card_states
-        .iter()
-        .any(|(card, state)| card == key && outcome(state).is_some())
-}
-
-/// `None` while the card still waits for the person.
-fn outcome(state: &str) -> Option<ApprovalOutcome> {
-    match state {
-        "" | "pending" => None,
-        "expired" => Some(ApprovalOutcome::Expired),
-        "superseded" | "cancelled" | "canceled" => Some(ApprovalOutcome::Superseded),
-        _ => Some(ApprovalOutcome::Answered),
-    }
-}
-
 /// Pickle is still busy when nothing came back, when a delegated job has no reply after
 /// it, or when every reply only announces a result ("정리해서 보내 드릴게요").
 fn still_working(seen: &[Seen]) -> bool {
@@ -242,13 +218,5 @@ mod tests {
         )]));
         assert!(!still_working(&[Seen::Progress, reply("결과입니다")]));
         assert!(still_working(&[reply("결과입니다"), Seen::Progress]));
-    }
-
-    #[test]
-    fn card_states_map_to_outcomes() {
-        assert_eq!(outcome("pending"), None);
-        assert_eq!(outcome("expired"), Some(ApprovalOutcome::Expired));
-        assert_eq!(outcome("superseded"), Some(ApprovalOutcome::Superseded));
-        assert_eq!(outcome("answered"), Some(ApprovalOutcome::Answered));
     }
 }

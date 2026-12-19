@@ -10,6 +10,7 @@
 //! junhoyeo/openpickle (MIT); see THIRD_PARTY_NOTICES.md. Design: docs/providers/pickle.md.
 
 mod api;
+mod cards;
 mod handler;
 mod kakao;
 pub mod keychain;
