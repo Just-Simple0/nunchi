@@ -1,0 +1,116 @@
+# Pickle 어댑터 설계 (P1)
+
+상태: 사용자 확인 완료(2026-12-19) · 작성 2026-12-19 · 근거: oheasy `90356628` (`skills/oheasy/references/protocol.md`, `rust/src/api.rs`·`core.rs`·`store.rs`·`secret.rs`·`confirm.rs`)
+
+> **약관 위험:** Pickle 약관 제8조는 앱 밖에서 서비스에 접근하는 것을 금지해. 이 어댑터는 비공개 앱 API를 쓰고,
+> 위험은 본인 계정으로 감수해. 정지 신호를 받으면 바로 끄고, 다시 켤 때는 사람이 확인해.
+
+## 1. 위치와 출처
+- `crates/providers/src/pickle/`
+  - `api.rs`: HTTP 클라이언트(`reqwest`). 앱 헤더 프로필과 오류 분류를 담당해.
+  - `session.rs`: 로그인, 토큰 회전, Keychain 저장을 담당해.
+  - `room.rs`: 방 찾기, delta 커서, 메시지 정규화를 담당해.
+  - `mod.rs`: `Provider` 구현, 대기열, 완료 판정을 담당해.
+- oheasy(MIT)에서 옮기는 것: 헤더 프로필, 경로, `normalize`·`clean`, `still_working` 규칙, scrub 규칙, `security -i` 사용법.
+  oheasy가 openpickle(MIT)에서 가져온 사실(헤더, Kakao 공개 앱 키)도 같이 고지해.
+  - 옮긴 파일 머리에는 원본 경로와 MIT 고지를 남기고, `THIRD_PARTY_NOTICES.md`에 기록해.
+  - pickle-cli(AGPL) 코드는 쓰지 않아.
+- 앱 버전·빌드는 기본값을 코드에 두고, 설정 `[agents.pickle] app_version/app_build`로 바꿀 수 있게 해.
+  CloudFront HTML 403이 나면 이 설정을 바꾸라고 안내해.
+
+## 2. 로그인과 Keychain
+- CLI 명령
+  - `nunchi login pickle --phone <번호>`: SMS 요청 → 인증번호 입력 → 세션 발급
+  - `nunchi login pickle --kakao`: PKCE → 브라우저 → 리다이렉트 → `id_token` → 세션 발급
+  - `nunchi logout pickle`: revoke → Keychain 항목 삭제
+- 카카오로 가입한 번호는 SMS 로그인이 `409 phone_taken(method=kakao)`로 막혀.
+  카카오 경로는 oheasy처럼 `kakao<키>://oauth` 스킴 처리기를 잠깐 바꿔야 해(`handler.rs` 참고).
+  가입 방식을 아직 모르니 둘 다 구현해(결정 2026-12-19). SMS를 먼저 시도하고, `409 phone_taken(method=kakao)`가 오면 `--kakao`를 쓰라고 안내해.
+- 로그인은 CLI 프로세스에서 실행하고 결과는 Keychain에만 써. 데몬은 IPC로 로그인 데이터를 받지 않아.
+  인증번호와 전화번호는 어디에도 저장하지 않아.
+- Keychain 저장
+  - 방법: `/usr/bin/security -i`에 표준 입력으로 base64 값을 넘겨(oheasy 방식, 명령줄 인자에 싣지 않음).
+  - `keyring` 크레이트는 쓰지 않아. 서명하지 않은 개발 빌드는 빌드할 때마다 서명이 바뀌어서 허용 창이 반복해서 떠.
+    `security`는 Apple이 서명한 도구라 처음에 "항상 허용"을 누르면 다시 묻지 않아. P8에서 서명 빌드로 다시 확인해.
+  - 항목: service `nunchi`, account `pickle-session`. 값은 `{login_session_token, user_id}` JSON이야.
+  - JWT(약 5분짜리)는 메모리에만 둬.
+  - Keychain에 쓸 수 없으면 명시적인 오류를 내. 파일로 대체해서 저장하지 않아.
+- 토큰 회전: refresh 응답의 새 `login_session_token`을 바로 Keychain에 쓰고, 다시 읽어서 확인해.
+  - CLI 로그인과 데몬 refresh가 겹치지 않게 `$NUNCHI_HOME/pickle-session.lock`(flock)으로 잠가.
+  - 데몬은 refresh할 때마다 Keychain에서 최신 토큰을 다시 읽어. 그래서 새로 로그인한 세션이 바로 반영돼.
+
+## 3. 보내기와 응답 polling
+- 방: `GET /api/sync`에서 `kind:"character"`인 방을 찾아 데몬 메모리에 캐시해.
+- 커서: 처음에는 `after_seq=0&limit=1`로 `head_seq`를 받아 와. 과거 대화는 가져오지 않아.
+  커서와 카드 상태는 원장의 프로바이더별 key-value 테이블에 저장해(core 범용 `provider_state`).
+- **직렬화:** Pickle은 방이 하나이고 `seq`가 비어 와서, 보낸 순서로만 답을 짝지을 수 있어.
+  - 어댑터 안의 `tokio::Mutex`로 한 번에 작업 하나만 처리해.
+  - 나머지 작업은 `Delivered` 전에 대기하면서 `Progress("앞 작업 대기 중")`을 한 번 남겨.
+- 흐름: `POST /messages {text, client_msg_id}` → `Delivered` → 3초마다 delta 조회 → 새 항목을 정규화해서 처리해.
+  - 내 에코(`user` 역할에서 본문이 같은 것)는 버려.
+  - `subagent`는 `Progress`로 남겨.
+  - `assistant`는 답 목록에 모아.
+- 완료 판정(oheasy와 같음):
+  - 답이 있고, 마지막 변화 뒤 15초 동안 조용하고, `still_working`이 아니면 `Reply(합친 답)`으로 완료해.
+  - "정리해 올게"처럼 예고만 한 경우에는 계속 기다려.
+  - 전체 상한은 설정값(기본 30분)이야. 넘으면 `Failed("timeout")`로 끝내.
+    늦게 온 답은 원장 history에 이벤트로 남겨(core의 "첫 종료 이벤트가 상태를 정한다" 규칙을 유지).
+- 응답 본문은 신뢰하지 않는 데이터야. 원장에 쓰기 전에 제어문자를 지우고(sanitize) 토큰을 가려(scrub_tokens).
+  MCP로 내보낼 때 쓰는 fence는 P2에서 붙여.
+
+## 4. 승인 카드
+- `agent_request`(choice/card/otp)를 감지하면 이렇게 처리해.
+  - 카드를 원장 승인 테이블에 기록해(범용 `approvals`: agent, task, kind, 질문, 선택지, 상태).
+  - 작업 상태를 바꿔: choice는 `input_required`, card·otp는 `awaiting_approval`.
+  - `card_states` 변화(answered/expired/superseded)를 계속 반영해.
+  - 카드가 답을 받으면 polling을 이어가고, 같은 15초 규칙으로 완료해.
+  - 6시간이 지나면 카드를 만료로 처리하고 작업을 실패로 끝내.
+- **P1 범위(결정 2026-12-19):** 감지, 기록, `nunchi approvals` 목록까지만 해. 답은 사람이 폰의 Pickle 앱에서 직접 해.
+  CLI로 답을 보내는 기능은 P7 대시보드 승인함과 같이 설계해. MCP에는 앞으로도 목록 조회만 둬.
+- core 변경: `TaskState`에 `InputRequired`, `AwaitingApproval`을 추가하고
+  `ProviderEvent::Approval{..}`·`ApprovalResolved`를 추가해. 비서 이름으로 분기하지 않아.
+
+## 5. 실패 신호와 kill switch
+| 신호 | 분류 | 동작 |
+|---|---|---|
+| `403 account_suspended`, 경고·기능 제한 응답 | 정지 신호 | 경로를 자동으로 끄고 진행 중 작업을 실패 처리. 재시도 없음 |
+| CAPTCHA, 로그인 차단 | 로그인 차단 | 경로를 끄고 사람이 확인 |
+| `401 session_not_found`, refresh 실패 | 인증 필요 | 작업을 실패 처리하고 `nunchi login pickle` 안내. 경로는 켜 둠 |
+| CloudFront HTML 403 | 프로토콜 깨짐 | 작업을 실패 처리하고 빌드 설정 안내. 1일 안에 복구하지 못하면 사람이 전환 결정 |
+
+- core 범용 구조: 어댑터는 `ProviderError::Blocked { reason }`을 돌려줘.
+  - Hub는 원장 `routes(agent, transport, enabled, reason, at)`에 그 경로를 끈 것으로 기록해.
+  - 끈 뒤에 오는 `submit`은 "route disabled" 오류로 즉시 거절해.
+  - 다시 켜는 건 `nunchi route enable pickle`로만 해. TTY에서 사유를 보여 주고 `yes`를 직접 입력해야 해.
+  - MCP에는 다시 켜는 도구를 두지 않아.
+- 같은 어댑터에서 진행 중인 다른 작업도 정지 신호를 공유해서 함께 멈춰(어댑터 내부 `AtomicBool` + 대기열 비우기).
+
+## 6. transport 교체 구조
+- 설정 파일은 `$NUNCHI_HOME/config.toml`이야.
+  ```toml
+  [agents.pickle]
+  transport = "private"   # P6 이후 "slack"
+  ```
+- `nunchi_providers::build(&config)`가 비서 id별로 transport 구현 하나를 골라 등록해.
+  비서 id(`pickle`)는 그대로 두고 경로만 바꿔. core·cli는 id와 `Capabilities.transport`만 봐.
+- kill switch는 경로를 끄기만 해. Slack 경로(P6)가 생기기 전에는 자동으로 다른 경로로 바꾸지 않아.
+  P6 이후의 전환도 사람이 확인한 뒤 설정을 바꾸는 방식이야.
+- Pickle capabilities: `delivery=Poll`, `transport=Private`, `wakeable=true`, `files=false`, `approvals=true`.
+
+## 7. 함께 고칠 P0 후속 과제
+- 동기 SQLite: Hub와 기록기의 원장 호출을 `spawn_blocking`으로 옮겨. polling이 늘어나면 런타임이 막힐 수 있어.
+- 종료 뒤 `EventSink::emit`이 Ok를 반환하는 문제: 기록하지 못했으면 `SinkClosed`를 돌려줘.
+  polling 루프가 이 값을 보고 멈춰.
+- 나머지(전역 watch, backpressure, 연결 타임아웃, history 크기, 종료 테스트)는 P2 전에 따로 처리해.
+
+## 8. 검증
+- 단위·통합 테스트: 로컬 가짜 HTTP 서버로 검증하고, 테스트용 base URL은 설정으로 바꿔.
+  다음을 확인해: 토큰 회전 저장, 에코 거르기, 15초 완료·예고 연장, 카드 상태 전이, 정지 신호를 받은 뒤 submit 거절, 401·HTML 403 분류.
+  Keychain은 테스트에서 메모리 구현으로 바꿔 끼워.
+- 실제 계정 검증(완료 조건): 사용자가 로그인 → `nunchi ask --wait pickle "..."` → 원장에 기록됐는지 확인.
+  인증번호 입력이 필요해서 사용자와 같이 해.
+
+## 9. 작업 나누기(워커)
+1. core 범용 변경: 상태, 승인, routes, provider_state, `Blocked`, `spawn_blocking`, emit 수정 + `nunchi route|approvals` + config 로딩.
+2. Pickle 어댑터: api/session/room/mod, Keychain, 로그인 CLI. 1번의 인터페이스에 맞춰 작업해.
+3. 코디네이터가 직접 검증하고 실제 계정으로 확인한 뒤 PR을 열어.
