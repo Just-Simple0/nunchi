@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 
 pub use error::{Error, Result};
 
+const MAX_REPLY_BYTES: usize = 16 << 20;
+
 /// Directory holding the ledger and the daemon socket: `$NUNCHI_HOME`, else `~/.nunchi`.
 pub fn home_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("NUNCHI_HOME") {

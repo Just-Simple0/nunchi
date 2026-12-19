@@ -2,6 +2,8 @@
 pub enum Error {
     #[error("the daemon is shutting down")]
     ShuttingDown,
+    #[error("history reply exceeds {limit} bytes; lower --limit or narrow --search", limit = crate::MAX_REPLY_BYTES)]
+    HistoryTooLarge,
     #[error("unknown agent `{0}`")]
     UnknownProvider(String),
     #[error("task `{0}` not found")]

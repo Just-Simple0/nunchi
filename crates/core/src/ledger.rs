@@ -172,9 +172,15 @@ impl Ledger {
 
         let conn = self.lock();
         let mut stmt = conn.prepare(&sql)?;
-        let mut events = stmt
-            .query_map(params_from_iter(args.iter()), event_from_row)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut remaining = crate::MAX_REPLY_BYTES;
+        let mut events = Vec::new();
+        for row in stmt.query_map(params_from_iter(args.iter()), event_from_row)? {
+            let event = row?;
+            remaining = remaining
+                .checked_sub(event.text.len())
+                .ok_or(Error::HistoryTooLarge)?;
+            events.push(event);
+        }
         events.reverse();
         Ok(events)
     }
@@ -486,6 +492,33 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(err, Error::Protocol(message) if message.contains("NUL")));
         }
+    }
+
+    #[test]
+    fn history_stops_at_text_limit_before_decoding_older_rows() {
+        let (ledger, _dir) = ledger();
+        let task = ledger.create_task("echo", "start").unwrap();
+        // A malformed older row would mask the size error if the query kept decoding.
+        ledger
+            .lock()
+            .execute(
+                "INSERT INTO events(task_id, kind, text, ts_ms) VALUES (?1, 'invalid', '', 0)",
+                [&task.id],
+            )
+            .unwrap();
+        let progress = ProviderEvent::Progress("\0".repeat((8 << 20) + 1));
+        ledger.record(&task.id, &progress).unwrap();
+        ledger.record(&task.id, &progress).unwrap();
+        let err = ledger
+            .history(&HistoryQuery {
+                limit: 4,
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "history reply exceeds 16777216 bytes; lower --limit or narrow --search"
+        );
     }
 
     #[test]

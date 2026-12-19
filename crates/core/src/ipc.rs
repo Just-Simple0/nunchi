@@ -14,13 +14,12 @@ use tokio::task::JoinSet;
 
 use crate::hub::Hub;
 use crate::model::{AgentInfo, Event, HistoryQuery, Task};
-use crate::{Error, Result};
+use crate::{Error, MAX_REPLY_BYTES, Result};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Longest single `wait`, so a client cannot hold a connection open forever.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
 const MAX_REQUEST_BYTES: usize = 1 << 20;
-const MAX_REPLY_BYTES: usize = 16 << 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -171,9 +170,7 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
     let mut bytes = encode_line(&reply)?;
     if bytes.len() > MAX_REPLY_BYTES {
         let message = match reply {
-            Reply::History(_) => format!(
-                "history reply exceeds {MAX_REPLY_BYTES} bytes; lower --limit or narrow --search"
-            ),
+            Reply::History(_) => Error::HistoryTooLarge.to_string(),
             Reply::Task(_) | Reply::Agents(_) | Reply::Error(_) => {
                 format!("reply exceeds {MAX_REPLY_BYTES} bytes")
             }
