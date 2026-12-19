@@ -26,6 +26,7 @@ impl Hub {
                 return Err(Error::Config(format!("agent `{id}` is registered twice")));
             }
         }
+        ledger.fail_interrupted_tasks()?;
         let (changed, _) = watch::channel(0);
         Ok(Self {
             ledger: Arc::new(ledger),
@@ -125,34 +126,31 @@ impl Recorder {
     }
 }
 
-/// Records adapter events in the order they were sent, then the adapter's outcome.
+/// Drain events queued at worker completion before recording its outcome.
+/// Later emissions remain history even when a terminal event already won.
 async fn drive(
     recorder: Recorder,
     mut worker: JoinHandle<Result<(), ProviderError>>,
     mut events: mpsc::UnboundedReceiver<ProviderEvent>,
 ) {
-    loop {
+    let outcome = loop {
         tokio::select! {
             biased;
+            outcome = &mut worker => break outcome,
             event = events.recv() => match event {
                 Some(event) => recorder.record(&event),
-                None => {
-                    recorder.record_outcome((&mut worker).await);
-                    return;
-                }
-            },
-            outcome = &mut worker => {
-                while let Ok(event) = events.try_recv() {
-                    recorder.record(&event);
-                }
-                recorder.record_outcome(outcome);
-                // Adapters for polling or push agents keep a sink to report late replies.
-                while let Some(event) = events.recv().await {
-                    recorder.record(&event);
-                }
-                return;
+                None => break worker.await,
             }
         }
+    };
+    for _ in 0..events.len() {
+        if let Ok(event) = events.try_recv() {
+            recorder.record(&event);
+        }
+    }
+    recorder.record_outcome(outcome);
+    while let Some(event) = events.recv().await {
+        recorder.record(&event);
     }
 }
 

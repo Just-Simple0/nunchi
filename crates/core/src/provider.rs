@@ -70,6 +70,7 @@ pub trait Provider: Send + Sync + 'static {
     fn capabilities(&self) -> Capabilities;
 
     /// Delivers the task and reports what happens through `sink`.
-    /// Returning an error fails the task; a panic is contained and fails it too.
+    /// An error or panic adds a failed event after queued events. The first
+    /// recorded reply or failure determines the task; later events are logged.
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError>;
 }

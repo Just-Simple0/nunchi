@@ -10,13 +10,17 @@ use nunchi_core::model::{
     Capabilities, Delivery, EventKind, HistoryQuery, Task, TaskState, Transport,
 };
 use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
-use tokio::time::timeout;
+use tokio::sync::{Notify, mpsc};
+use tokio::time::{Instant, timeout};
 
 enum Adapter {
     Reply,
     Error,
     Panic,
     Silent,
+    ReplyThenError,
+    Deferred(mpsc::Sender<EventSink>),
+    Gated(Arc<Notify>),
 }
 
 #[async_trait]
@@ -27,6 +31,9 @@ impl Provider for Adapter {
             Self::Error => "error",
             Self::Panic => "panic",
             Self::Silent => "silent",
+            Self::ReplyThenError => "reply-error",
+            Self::Deferred(_) => "deferred",
+            Self::Gated(_) => "gated",
         }
     }
 
@@ -50,6 +57,17 @@ impl Provider for Adapter {
             Self::Error => Err(ProviderError::Failed("offline".into())),
             Self::Panic => panic!("adapter crashed"),
             Self::Silent => sink.emit(ProviderEvent::Delivered),
+            Self::ReplyThenError => {
+                sink.emit(ProviderEvent::Reply("first".into()))?;
+                Err(ProviderError::Failed("late failure".into()))
+            }
+            Self::Deferred(tx) => tx
+                .try_send(sink.clone())
+                .map_err(|_| ProviderError::SinkClosed),
+            Self::Gated(gate) => {
+                gate.notified().await;
+                sink.emit(ProviderEvent::Reply("released".into()))
+            }
         }
     }
 }
@@ -120,19 +138,119 @@ fn unknown_agent_is_rejected() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn timeout_leaves_unanswered_task_open() {
     let hub = hub([Adapter::Silent]).unwrap();
     let task = hub.submit("silent", "hello").unwrap();
-    let current = timeout(
-        Duration::from_secs(2),
-        hub.wait(&task.id, Duration::from_millis(20)),
-    )
-    .await
-    .expect("wait missed its deadline")
-    .unwrap();
+    let started = Instant::now();
+    let duration = Duration::from_millis(20);
+    let current = timeout(Duration::from_secs(2), hub.wait(&task.id, duration))
+        .await
+        .expect("wait missed its deadline")
+        .unwrap();
+    assert!(started.elapsed() >= duration);
     assert_eq!(current.id, task.id);
     assert!(!current.state.is_terminal());
+}
+
+#[tokio::test(start_paused = true)]
+async fn cloned_sink_records_reply_after_send_returns() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let hub = hub([Adapter::Deferred(tx)]).unwrap();
+    let task = hub.submit("deferred", "hello").unwrap();
+    let sink = timeout(Duration::from_secs(1), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    sink.emit(ProviderEvent::Reply("later".into())).unwrap();
+    let done = hub.wait(&task.id, Duration::from_secs(2)).await.unwrap();
+    assert_eq!(done.state, TaskState::Completed);
+    assert_eq!(done.result.as_deref(), Some("later"));
+    assert_eq!(
+        hub.history(&HistoryQuery::default()).unwrap()[0].kind,
+        EventKind::Reply
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn gated_reply_wakes_pending_wait_before_deadline() {
+    let gate = Arc::new(Notify::new());
+    let hub = hub([Adapter::Gated(Arc::clone(&gate))]).unwrap();
+    let task = hub.submit("gated", "hello").unwrap();
+    let duration = Duration::from_secs(600);
+    let started = Instant::now();
+    let wait = hub.wait(&task.id, duration);
+    tokio::pin!(wait);
+    tokio::select! {
+        biased;
+        early = &mut wait => panic!("wait returned before reply: {early:?}"),
+        () = std::future::ready(()) => gate.notify_one(),
+    }
+    let done = timeout(duration * 2, wait).await.unwrap().unwrap();
+    assert!(started.elapsed() < duration);
+    assert_eq!(done.state, TaskState::Completed);
+    assert_eq!(done.result.as_deref(), Some("released"));
+}
+
+#[tokio::test]
+async fn reply_wins_but_send_error_is_logged() {
+    let hub = hub([Adapter::ReplyThenError]).unwrap();
+    let task = run(&hub, "reply-error").await;
+    assert_eq!(task.state, TaskState::Completed);
+    assert_eq!(task.result.as_deref(), Some("first"));
+    let events = hub
+        .history(&HistoryQuery {
+            limit: 3,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(events[1].kind, EventKind::Reply);
+    assert_eq!(events[2].kind, EventKind::Failed);
+    assert_eq!(events[2].text, "late failure");
+    assert_eq!(hub.task(&task.id).unwrap(), task);
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_fails_unfinished_tasks_without_resending() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let ledger = Ledger::open(&path).unwrap();
+    let hub = Hub::new(
+        ledger,
+        vec![Arc::new(Adapter::Silent), Arc::new(Adapter::Reply)],
+    )
+    .unwrap();
+    let completed = run(&hub, "reply").await;
+    let task = hub.submit("silent", "pending").unwrap();
+    let working = hub.wait(&task.id, Duration::from_secs(1)).await.unwrap();
+    assert_eq!(working.state, TaskState::Working);
+    drop(hub);
+    let submitted = Ledger::open(&path)
+        .unwrap()
+        .create_task("silent", "queued")
+        .unwrap();
+    let reason = "the daemon stopped before the agent finished; not re-sent";
+    for _ in 0..2 {
+        let reopened = Hub::new(Ledger::open(&path).unwrap(), vec![]).unwrap();
+        assert_eq!(reopened.task(&completed.id).unwrap(), completed);
+        let history = reopened
+            .history(&HistoryQuery {
+                limit: 20,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(history.len(), 9);
+        for id in [&task.id, &submitted.id] {
+            let failed = reopened.task(id).unwrap();
+            assert_eq!(failed.state, TaskState::Failed);
+            assert_eq!(failed.error.as_deref(), Some(reason));
+            assert!(
+                history
+                    .iter()
+                    .any(|e| &e.task_id == id && e.kind == EventKind::Failed && e.text == reason)
+            );
+        }
+    }
 }
 
 #[test]

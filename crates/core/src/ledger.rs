@@ -119,6 +119,24 @@ impl Ledger {
         load_task(&self.lock(), id)
     }
 
+    pub(crate) fn fail_interrupted_tasks(&self) -> Result<()> {
+        let ids = {
+            let conn = self.lock();
+            let mut stmt = conn.prepare("SELECT id FROM tasks WHERE state NOT IN (?1, ?2)")?;
+            stmt.query_map([TaskState::Completed, TaskState::Failed], |row| {
+                row.get::<_, String>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let failure = ProviderEvent::Failed(
+            "the daemon stopped before the agent finished; not re-sent".into(),
+        );
+        for id in ids {
+            self.record(&id, &failure)?;
+        }
+        Ok(())
+    }
+
     /// The newest matching events, oldest first.
     pub fn history(&self, query: &HistoryQuery) -> Result<Vec<Event>> {
         let mut sql = String::from(
@@ -136,6 +154,9 @@ impl Ledger {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
+            if search.contains('\0') {
+                return Err(Error::Protocol("search must not contain NUL".into()));
+            }
             if search.chars().count() >= MIN_FTS_CHARS {
                 sql.push_str(
                     " AND e.seq IN (SELECT rowid FROM events_fts WHERE events_fts MATCH ?)",
@@ -322,10 +343,28 @@ mod tests {
             "two-character queries fall back to LIKE"
         );
         assert!(search(&ledger, "점심 예약").is_empty());
-        assert!(
-            search(&ledger, "100%").is_empty(),
-            "LIKE wildcards in input are literal"
-        );
+        assert!(search(&ledger, "100%").is_empty());
+        ledger.create_task("pickle", "50%").unwrap();
+        ledger.create_task("pickle", "a_b").unwrap();
+        for (needle, expected) in [("%", "50%"), ("_", "a_b")] {
+            let matches = search(&ledger, needle);
+            assert_eq!(matches.len(), 1);
+            assert_eq!(matches[0].text, expected);
+        }
+    }
+
+    #[test]
+    fn nul_search_is_rejected_before_sql() {
+        let (ledger, _dir) = ledger();
+        for needle in ["\0", "a\0b"] {
+            let err = ledger
+                .history(&HistoryQuery {
+                    search: Some(needle.into()),
+                    ..Default::default()
+                })
+                .unwrap_err();
+            assert!(matches!(err, Error::Protocol(message) if message.contains("NUL")));
+        }
     }
 
     #[test]
