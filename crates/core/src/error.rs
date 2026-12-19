@@ -6,6 +6,19 @@ pub enum Error {
     HistoryTooLarge,
     #[error("unknown agent `{0}`")]
     UnknownProvider(String),
+    #[error(
+        "route disabled: agent `{agent}` transport `{transport}` was turned off: {reason} \
+         (check it, then run `nunchi route enable {agent}`)"
+    )]
+    RouteDisabled {
+        agent: String,
+        transport: crate::model::Transport,
+        reason: String,
+    },
+    #[error(
+        "agent `{0}` has no disabled route matching the one confirmed; run `nunchi route list`"
+    )]
+    RouteNotConfirmed(String),
     #[error("task `{0}` not found")]
     TaskNotFound(String),
     #[error("nunchi daemon is not running at {0} (start it with `nunchi daemon`)")]

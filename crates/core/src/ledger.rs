@@ -1,20 +1,27 @@
 //! SQLite ledger: tasks as a materialized view over an append-only event log,
 //! with trigram full-text search so Korean substrings match.
 
+mod approvals;
+mod routes;
+mod state;
+
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, Value, ValueRef};
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter};
 
-use crate::model::{Event, EventKind, HistoryQuery, Task, TaskState};
+use crate::model::{
+    ApprovalKind, ApprovalState, Event, EventKind, HistoryQuery, Task, TaskState, Transport,
+};
 use crate::provider::ProviderEvent;
 use crate::{Error, Result};
 
-const SCHEMA_VERSION: i32 = 1;
+/// Applied in order; `PRAGMA user_version` counts the ones already applied.
+const MIGRATIONS: [&str; 2] = [SCHEMA_V1, SCHEMA_V2];
 
-const SCHEMA: &str = "
+const SCHEMA_V1: &str = "
 CREATE TABLE tasks (
     id TEXT PRIMARY KEY,
     agent TEXT NOT NULL,
@@ -41,6 +48,38 @@ CREATE TRIGGER events_fts_insert AFTER INSERT ON events BEGIN
 END;
 ";
 
+const SCHEMA_V2: &str = "
+CREATE TABLE approvals (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    agent TEXT NOT NULL,
+    key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    question TEXT NOT NULL,
+    options TEXT NOT NULL,
+    state TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL,
+    UNIQUE (agent, key)
+);
+CREATE INDEX approvals_by_task ON approvals(task_id, state);
+CREATE TABLE provider_state (
+    agent TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (agent, key)
+);
+CREATE TABLE routes (
+    agent TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    changed_ms INTEGER NOT NULL,
+    PRIMARY KEY (agent, transport)
+);
+";
+
 const TASK_COLUMNS: &str = "id, agent, prompt, state, result, error, created_ms, updated_ms";
 
 /// The trigram tokenizer cannot match queries shorter than three characters.
@@ -62,49 +101,61 @@ impl Ledger {
     }
 
     pub fn create_task(&self, agent: &str, prompt: &str) -> Result<Task> {
-        let task = Task {
-            id: uuid::Uuid::now_v7().to_string(),
-            agent: agent.to_owned(),
-            prompt: prompt.to_owned(),
-            state: TaskState::Submitted,
-            result: None,
-            error: None,
-            created_ms: now_ms(),
-            updated_ms: now_ms(),
-        };
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-        tx.execute(
-            &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"),
-            params![
-                task.id,
-                task.agent,
-                task.prompt,
-                task.state,
-                task.result,
-                task.error,
-                task.created_ms,
-                task.updated_ms
-            ],
-        )?;
-        insert_event(&tx, &task.id, EventKind::Submitted, prompt, task.created_ms)?;
+        let task = insert_task(&tx, agent, prompt)?;
         tx.commit()?;
         Ok(task)
     }
 
-    /// Appends the event and applies it to the task. A task in a terminal state
-    /// keeps its state; the event is still logged.
+    /// Creates the task unless the kill switch holds the agent's `transport` off. The check
+    /// and the insert share one write transaction, taken before the check so no other
+    /// writer can commit a block in between.
+    pub fn create_task_on(&self, agent: &str, transport: Transport, prompt: &str) -> Result<Task> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(block) = routes::stored_block(&tx, agent, transport)? {
+            return Err(Error::RouteDisabled {
+                agent: agent.to_owned(),
+                transport,
+                reason: block.reason,
+            });
+        }
+        let task = insert_task(&tx, agent, prompt)?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    /// Appends the event and applies it to the task. A task in a terminal state keeps its
+    /// state and approvals; the event is only logged. The transition to a terminal state
+    /// closes the task's still-pending approvals.
     pub fn record(&self, task_id: &str, event: &ProviderEvent) -> Result<Task> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let current =
             load_task(&tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
         let now = now_ms();
-        insert_event(&tx, task_id, event.kind(), event.text(), now)?;
+        insert_event(&tx, task_id, event.kind(), &event.text(), now)?;
         let task = if current.state.is_terminal() {
             current
         } else {
-            let next = apply(current, event, now);
+            let resumes = match event {
+                ProviderEvent::Approval(request) => {
+                    approvals::upsert(&tx, &current, request, now)?;
+                    false
+                }
+                ProviderEvent::ApprovalResolved { key, outcome } => {
+                    approvals::resolve(&tx, &current, key, *outcome, now)?
+                }
+                ProviderEvent::Delivered
+                | ProviderEvent::Progress(_)
+                | ProviderEvent::Reply(_)
+                | ProviderEvent::Failed(_) => false,
+            };
+            let next = apply(current, event, now, resumes);
+            if next.state.is_terminal() {
+                approvals::close_pending(&tx, &next.id, now)?;
+            }
             tx.execute(
                 "UPDATE tasks SET state = ?2, result = ?3, error = ?4, updated_ms = ?5 WHERE id = ?1",
                 params![next.id, next.state, next.result, next.error, next.updated_ms],
@@ -117,6 +168,20 @@ impl Ledger {
 
     pub fn task(&self, id: &str) -> Result<Option<Task>> {
         load_task(&self.lock(), id)
+    }
+
+    /// Runs `call` on the blocking pool so SQLite never stalls the async runtime.
+    pub(crate) async fn blocking<T, F>(self: &Arc<Self>, call: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Ledger) -> Result<T> + Send + 'static,
+    {
+        let ledger = Arc::clone(self);
+        match tokio::task::spawn_blocking(move || call(&ledger)).await {
+            Ok(result) => result,
+            Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
+            Err(_) => Err(Error::ShuttingDown),
+        }
     }
 
     pub(crate) fn fail_interrupted_tasks(&self) -> Result<()> {
@@ -195,24 +260,37 @@ impl Ledger {
 }
 
 fn migrate(conn: &Connection) -> Result<()> {
-    let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    match version {
-        0 => {
-            conn.execute_batch(&format!(
-                "BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-            ))?;
-            Ok(())
-        }
-        SCHEMA_VERSION => Ok(()),
-        newer => Err(Error::Config(format!(
-            "ledger schema version {newer} is newer than this build supports ({SCHEMA_VERSION})"
-        ))),
+    let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let applied = usize::try_from(version).unwrap_or(usize::MAX);
+    if applied > MIGRATIONS.len() {
+        return Err(Error::Config(format!(
+            "ledger schema version {version} is newer than this build supports ({})",
+            MIGRATIONS.len()
+        )));
     }
+    for (index, schema) in MIGRATIONS.iter().enumerate().skip(applied) {
+        let target = index + 1;
+        conn.execute_batch(&format!(
+            "BEGIN; {schema} PRAGMA user_version = {target}; COMMIT;"
+        ))?;
+    }
+    Ok(())
 }
 
-fn apply(mut task: Task, event: &ProviderEvent, now: i64) -> Task {
+/// `resumes` is true when an approval this task waited on closed and none is left pending.
+fn apply(mut task: Task, event: &ProviderEvent, now: i64, resumes: bool) -> Task {
     match event {
-        ProviderEvent::Delivered | ProviderEvent::Progress(_) => task.state = TaskState::Working,
+        ProviderEvent::Delivered | ProviderEvent::Progress(_) => {
+            if task.state == TaskState::Submitted {
+                task.state = TaskState::Working;
+            }
+        }
+        ProviderEvent::Approval(request) => task.state = request.kind.waiting_state(),
+        ProviderEvent::ApprovalResolved { .. } => {
+            if resumes && task.state.is_waiting_for_user() {
+                task.state = TaskState::Working;
+            }
+        }
         ProviderEvent::Reply(text) => {
             task.state = TaskState::Completed;
             task.result = Some(text.clone());
@@ -224,6 +302,41 @@ fn apply(mut task: Task, event: &ProviderEvent, now: i64) -> Task {
     }
     task.updated_ms = now;
     task
+}
+
+fn insert_task(conn: &Connection, agent: &str, prompt: &str) -> Result<Task> {
+    let now = now_ms();
+    let task = Task {
+        id: uuid::Uuid::now_v7().to_string(),
+        agent: agent.to_owned(),
+        prompt: prompt.to_owned(),
+        state: TaskState::Submitted,
+        result: None,
+        error: None,
+        created_ms: now,
+        updated_ms: now,
+    };
+    conn.execute(
+        &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"),
+        params![
+            task.id,
+            task.agent,
+            task.prompt,
+            task.state,
+            task.result,
+            task.error,
+            task.created_ms,
+            task.updated_ms
+        ],
+    )?;
+    insert_event(
+        conn,
+        &task.id,
+        EventKind::Submitted,
+        prompt,
+        task.created_ms,
+    )?;
+    Ok(task)
 }
 
 fn insert_event(
@@ -287,7 +400,7 @@ fn like_pattern(search: &str) -> String {
     format!("%{escaped}%")
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock is before 1970");
@@ -315,6 +428,9 @@ macro_rules! sql_text_enum {
 
 sql_text_enum!(TaskState);
 sql_text_enum!(EventKind);
+sql_text_enum!(ApprovalKind);
+sql_text_enum!(ApprovalState);
+sql_text_enum!(Transport);
 
 #[cfg(test)]
 mod tests {
@@ -403,7 +519,7 @@ mod tests {
             0
         );
         assert!(matches!(
-            hub.submit("pending", "late"),
+            hub.submit("pending", "late").await,
             Err(Error::ShuttingDown)
         ));
         let events = hub
@@ -411,6 +527,7 @@ mod tests {
                 limit: 10,
                 ..Default::default()
             })
+            .await
             .unwrap();
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].text, "during-stop");
@@ -424,7 +541,7 @@ mod tests {
 
         let restarted = Server::bind(&socket).await.unwrap();
         let next = Arc::new(Hub::new(Ledger::open(&path).unwrap(), vec![]).unwrap());
-        let task = next.task(id).unwrap();
+        let task = next.task(id).await.unwrap();
         assert_eq!(task.state, TaskState::Failed);
         assert_eq!(
             task.error.as_deref(),
@@ -435,6 +552,7 @@ mod tests {
                 limit: 10,
                 ..Default::default()
             })
+            .await
             .unwrap(),
             events
         );

@@ -2,13 +2,17 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::{RwLock, RwLockReadGuard, mpsc, watch};
+use tokio::sync::{OwnedRwLockReadGuard, RwLock, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
-use crate::ledger::Ledger;
-use crate::model::{AgentInfo, Event, HistoryQuery, Task};
-use crate::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
+use crate::ledger::{Ledger, now_ms};
+use crate::model::{
+    AgentInfo, Approval, BlockSource, Event, HistoryQuery, Route, RouteBlock, Task, Transport,
+};
+use crate::provider::{
+    EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, StateStore,
+};
 use crate::{Error, Result};
 
 pub struct Hub {
@@ -18,7 +22,12 @@ pub struct Hub {
     changed: Arc<watch::Sender<u64>>,
     shutdown: watch::Sender<()>,
     drivers: Mutex<JoinSet<()>>,
+    unrecorded_blocks: UnrecordedBlocks,
 }
+
+/// Blocks by agent whose `disable_route` the ledger refused. Their submissions are rejected
+/// until a confirmed `enable_route` clears them or the daemon restarts.
+type UnrecordedBlocks = Arc<Mutex<BTreeMap<String, RouteBlock>>>;
 
 impl Hub {
     pub fn new(ledger: Ledger, providers: Vec<Arc<dyn Provider>>) -> Result<Self> {
@@ -38,6 +47,7 @@ impl Hub {
             changed: Arc::new(changed),
             shutdown: watch::Sender::new(()),
             drivers: Mutex::new(JoinSet::new()),
+            unrecorded_blocks: UnrecordedBlocks::default(),
         })
     }
 
@@ -52,16 +62,28 @@ impl Hub {
     }
 
     /// Records the task and hands it to the agent's adapter in the background.
-    /// Must be called inside a Tokio runtime.
-    pub fn submit(&self, agent: &str, prompt: &str) -> Result<Task> {
+    /// Fails with [`Error::RouteDisabled`] while the kill switch holds the agent's route off.
+    pub async fn submit(&self, agent: &str, prompt: &str) -> Result<Task> {
         let admission = enter(&self.accepting)?;
-        let provider = self
-            .providers
-            .get(agent)
-            .cloned()
-            .ok_or_else(|| Error::UnknownProvider(agent.to_owned()))?;
-        let task = self.ledger.create_task(agent, prompt)?;
-        drop(admission);
+        let provider = self.provider(agent)?;
+        let transport = provider.capabilities().transport;
+        let unrecorded = lock(&self.unrecorded_blocks).get(agent).cloned();
+        if let Some(block) = unrecorded {
+            return Err(Error::RouteDisabled {
+                agent: agent.to_owned(),
+                transport,
+                reason: block.reason,
+            });
+        }
+        let (id, text) = (agent.to_owned(), prompt.to_owned());
+        let task = self
+            .ledger
+            .blocking(move |ledger| {
+                // Shutdown waits for this guard, so it must live until the insert finishes.
+                let _admission = admission;
+                ledger.create_task_on(&id, transport, &text)
+            })
+            .await?;
         notify(&self.changed);
 
         // A blocked insert can finish while shutdown is waiting for admission.
@@ -75,17 +97,19 @@ impl Hub {
         };
         let recorder = Recorder {
             ledger: self.ledger.clone(),
-            accepting: Arc::clone(&self.accepting),
             changed: self.changed.clone(),
             task_id: task.id.clone(),
+            agent: task.agent.clone(),
+            transport,
             shutdown: self.shutdown.subscribe(),
+            unrecorded_blocks: Arc::clone(&self.unrecorded_blocks),
         };
+        let sink = EventSink::new(sender, StateStore::new(self.ledger.clone(), agent));
         let mut drivers = self.drivers.lock().unwrap_or_else(|err| err.into_inner());
         while let Some(result) = drivers.try_join_next() {
             report_driver(result);
         }
-        let worker =
-            tokio::spawn(async move { provider.send(outbound, EventSink::new(sender)).await });
+        let worker = tokio::spawn(async move { provider.send(outbound, sink).await });
         drivers.spawn(drive(recorder, worker, events));
         Ok(task)
     }
@@ -101,16 +125,19 @@ impl Hub {
         }
     }
 
-    pub(crate) fn fail_interrupted_tasks(&self) -> Result<()> {
-        self.ledger.fail_interrupted_tasks()?;
+    pub(crate) async fn fail_interrupted_tasks(&self) -> Result<()> {
+        self.ledger
+            .blocking(|ledger| ledger.fail_interrupted_tasks())
+            .await?;
         notify(&self.changed);
         Ok(())
     }
 
-    pub fn task(&self, id: &str) -> Result<Task> {
+    pub async fn task(&self, id: &str) -> Result<Task> {
+        let id = id.to_owned();
         self.ledger
-            .task(id)?
-            .ok_or_else(|| Error::TaskNotFound(id.to_owned()))
+            .blocking(move |ledger| ledger.task(&id)?.ok_or(Error::TaskNotFound(id)))
+            .await
     }
 
     /// Returns once the task is completed or failed, or with its current state when `timeout` passes.
@@ -118,20 +145,117 @@ impl Hub {
         let deadline = Instant::now() + timeout;
         let mut changes = self.changed.subscribe();
         loop {
-            let task = self.task(id)?;
+            let task = self.task(id).await?;
             if task.state.is_terminal() {
                 return Ok(task);
             }
             match tokio::time::timeout_at(deadline, changes.changed()).await {
                 Ok(Ok(())) => continue,
-                Ok(Err(_)) | Err(_) => return self.task(id),
+                Ok(Err(_)) | Err(_) => return self.task(id).await,
             }
         }
     }
 
-    pub fn history(&self, query: &HistoryQuery) -> Result<Vec<Event>> {
-        self.ledger.history(query)
+    pub async fn history(&self, query: &HistoryQuery) -> Result<Vec<Event>> {
+        let query = query.clone();
+        self.ledger
+            .blocking(move |ledger| ledger.history(&query))
+            .await
     }
+
+    pub async fn approvals(&self, pending_only: bool) -> Result<Vec<Approval>> {
+        self.ledger
+            .blocking(move |ledger| ledger.approvals(pending_only))
+            .await
+    }
+
+    /// Each registered agent's active route and its effective kill-switch state.
+    pub async fn routes(&self) -> Result<Vec<Route>> {
+        let current = self
+            .providers
+            .iter()
+            .map(|(id, provider)| (id.clone(), provider.capabilities().transport))
+            .collect();
+        self.effective_routes(current).await
+    }
+
+    /// Turns the agent's active route back on. `changed_ms` must match the block
+    /// the person was shown, so a newer block is never cleared unseen. Returns the
+    /// route's state afterwards, which stays disabled while another block remains.
+    pub async fn enable_route(&self, agent: &str, changed_ms: i64) -> Result<Route> {
+        let provider = self.provider(agent)?;
+        let transport = provider.capabilities().transport;
+        let cleared_in_memory = {
+            let mut blocks = lock(&self.unrecorded_blocks);
+            let confirmed = blocks
+                .get(agent)
+                .is_some_and(|block| block.changed_ms == changed_ms);
+            if confirmed {
+                blocks.remove(agent);
+            }
+            confirmed
+        };
+        if !cleared_in_memory {
+            let id = agent.to_owned();
+            let enabled = self
+                .ledger
+                .blocking(move |ledger| ledger.enable_route(&id, transport, changed_ms))
+                .await?;
+            if !enabled {
+                return Err(Error::RouteNotConfirmed(agent.to_owned()));
+            }
+        }
+        tracing::warn!(agent, %transport, "route block cleared after confirmation");
+        let route = self
+            .effective_routes(vec![(agent.to_owned(), transport)])
+            .await?
+            .remove(0);
+        if route.disabled.is_none() {
+            provider.route_enabled();
+        }
+        Ok(route)
+    }
+
+    /// An in-memory block wins over the ledger; a ledger that cannot be read counts as blocked.
+    async fn effective_routes(&self, current: Vec<(String, Transport)>) -> Result<Vec<Route>> {
+        let unrecorded = lock(&self.unrecorded_blocks).clone();
+        self.ledger
+            .blocking(move |ledger| {
+                Ok(current
+                    .into_iter()
+                    .map(|(agent, transport)| {
+                        let disabled = unrecorded
+                            .get(&agent)
+                            .cloned()
+                            .or_else(|| stored_block(ledger, &agent, transport));
+                        Route {
+                            agent,
+                            transport,
+                            disabled,
+                        }
+                    })
+                    .collect())
+            })
+            .await
+    }
+
+    fn provider(&self, agent: &str) -> Result<Arc<dyn Provider>> {
+        self.providers
+            .get(agent)
+            .cloned()
+            .ok_or_else(|| Error::UnknownProvider(agent.to_owned()))
+    }
+}
+
+fn stored_block(ledger: &Ledger, agent: &str, transport: Transport) -> Option<RouteBlock> {
+    ledger.route_block(agent, transport).unwrap_or_else(|err| {
+        tracing::error!(agent, %transport, %err, "could not read the route state");
+        Some(RouteBlock {
+            reason: format!("route state could not be read: {err}"),
+            changed_ms: now_ms(),
+            source: BlockSource::Unreadable,
+        })
+    })
 }
 
 fn report_driver(result: Result<(), JoinError>) {
@@ -140,8 +264,14 @@ fn report_driver(result: Result<(), JoinError>) {
     }
 }
 
-fn enter(accepting: &RwLock<bool>) -> Result<RwLockReadGuard<'_, bool>> {
-    let guard = accepting.try_read().map_err(|_| Error::ShuttingDown)?;
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+fn enter(accepting: &Arc<RwLock<bool>>) -> Result<OwnedRwLockReadGuard<bool>> {
+    let guard = Arc::clone(accepting)
+        .try_read_owned()
+        .map_err(|_| Error::ShuttingDown)?;
     if !*guard {
         return Err(Error::ShuttingDown);
     }
@@ -150,18 +280,22 @@ fn enter(accepting: &RwLock<bool>) -> Result<RwLockReadGuard<'_, bool>> {
 
 struct Recorder {
     ledger: Arc<Ledger>,
-    accepting: Arc<RwLock<bool>>,
     changed: Arc<watch::Sender<u64>>,
     task_id: String,
+    agent: String,
+    transport: Transport,
     shutdown: watch::Receiver<()>,
+    unrecorded_blocks: UnrecordedBlocks,
 }
 
 impl Recorder {
-    fn record(&self, event: &ProviderEvent) {
-        let Ok(_write) = enter(&self.accepting) else {
-            return;
-        };
-        match self.ledger.record(&self.task_id, event) {
+    async fn record(&self, event: ProviderEvent) {
+        let task_id = self.task_id.clone();
+        match self
+            .ledger
+            .blocking(move |ledger| ledger.record(&task_id, &event))
+            .await
+        {
             Ok(_) => notify(&self.changed),
             Err(err) => {
                 tracing::error!(task_id = %self.task_id, %err, "could not record agent event")
@@ -169,14 +303,49 @@ impl Recorder {
         }
     }
 
-    fn record_outcome(&self, outcome: Result<Result<(), ProviderError>, JoinError>) {
+    async fn record_outcome(&self, outcome: Result<Result<(), ProviderError>, JoinError>) {
         let reason = match outcome {
             Ok(Ok(())) => return,
-            Ok(Err(err)) => err.to_string(),
+            Ok(Err(err)) => {
+                if let ProviderError::Blocked { reason } = &err {
+                    self.disable_route(reason.clone()).await;
+                }
+                err.to_string()
+            }
             Err(err) if err.is_panic() => "agent adapter panicked".to_owned(),
             Err(_) => "agent adapter was cancelled".to_owned(),
         };
-        self.record(&ProviderEvent::Failed(reason));
+        self.record(ProviderEvent::Failed(reason)).await;
+    }
+
+    async fn disable_route(&self, reason: String) {
+        let (agent, transport) = (self.agent.clone(), self.transport);
+        tracing::warn!(agent = %self.agent, %transport, %reason, "kill switch disabled the route");
+        let recorded = reason.clone();
+        if let Err(err) = self
+            .ledger
+            .blocking(move |ledger| ledger.disable_route(&agent, transport, &recorded))
+            .await
+        {
+            tracing::error!(
+                agent = %self.agent, %err,
+                "could not record the route block; rejecting this agent's tasks until restart"
+            );
+            let block = RouteBlock {
+                reason,
+                changed_ms: now_ms(),
+                source: BlockSource::Memory,
+            };
+            lock(&self.unrecorded_blocks).insert(self.agent.clone(), block);
+        }
+    }
+
+    /// Records what was queued before the channel closed; later emits get `SinkClosed`.
+    async fn drain(&self, events: &mut mpsc::UnboundedReceiver<ProviderEvent>) {
+        events.close();
+        while let Ok(event) = events.try_recv() {
+            self.record(event).await;
+        }
     }
 }
 
@@ -193,7 +362,11 @@ async fn drive(
             biased;
             _ = recorder.shutdown.changed() => {
                 worker.abort();
-                match worker.await {
+                let outcome = worker.await;
+                recorder.drain(&mut events).await;
+                match outcome {
+                    // A block signal must turn the route off even while shutting down.
+                    Ok(Err(ProviderError::Blocked { .. })) => recorder.record_outcome(outcome).await,
                     Err(err) if err.is_panic() => tracing::error!(%err, "agent adapter panicked"),
                     _ => {}
                 }
@@ -201,23 +374,23 @@ async fn drive(
             }
             outcome = &mut worker => break outcome,
             event = events.recv(), if open => match event {
-                Some(event) => recorder.record(&event),
+                Some(event) => recorder.record(event).await,
                 None => open = false,
             }
         }
     };
     for _ in 0..events.len() {
         if let Ok(event) = events.try_recv() {
-            recorder.record(&event);
+            recorder.record(event).await;
         }
     }
-    recorder.record_outcome(outcome);
+    recorder.record_outcome(outcome).await;
     loop {
         tokio::select! {
             biased;
-            _ = recorder.shutdown.changed() => return,
+            _ = recorder.shutdown.changed() => return recorder.drain(&mut events).await,
             event = events.recv() => match event {
-                Some(event) => recorder.record(&event),
+                Some(event) => recorder.record(event).await,
                 None => return,
             }
         }

@@ -1,3 +1,5 @@
+mod route;
+
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -5,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use nunchi_core::config::Config;
 use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, MAX_WAIT, Server};
 use nunchi_core::ledger::Ledger;
@@ -58,6 +61,34 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: u32,
     },
+    /// List approvals agents are waiting on; answer them in the agent's own app
+    Approvals {
+        /// Include answered, expired, superseded and closed approvals
+        #[arg(long)]
+        all: bool,
+    },
+    /// Inspect or re-enable agent routes turned off by the kill switch
+    Route {
+        #[command(subcommand)]
+        command: RouteCommand,
+    },
+    /// Log in to an agent; the session goes to the OS keychain (e.g. `login pickle --phone`)
+    Login {
+        agent: String,
+        /// The agent's login options; see `nunchi login <agent> --help`
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Revoke an agent's session and delete it from the OS keychain
+    Logout { agent: String },
+}
+
+#[derive(Subcommand)]
+enum RouteCommand {
+    /// Show each agent's active route and whether it is disabled
+    List,
+    /// Re-enable a disabled route after reviewing its reason (interactive only)
+    Enable { agent: String },
 }
 
 #[tokio::main]
@@ -143,6 +174,34 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::Approvals { all } => {
+            for approval in client.approvals(all).await? {
+                println!(
+                    "{}\t{}\t{}\t{}\t{}\t{}",
+                    terminal_text(&approval.id),
+                    terminal_text(&approval.agent),
+                    terminal_text(&approval.task_id),
+                    approval.kind.as_str(),
+                    approval.state.as_str(),
+                    terminal_text(&approval.question)
+                );
+                for option in &approval.options {
+                    println!("  - {}", terminal_text(option));
+                }
+            }
+            Ok(())
+        }
+        Command::Route { command } => match command {
+            RouteCommand::List => route::list(&client).await,
+            RouteCommand::Enable { agent } => route::enable(&client, &agent).await,
+        },
+        Command::Login { agent, args } => {
+            match nunchi_providers::login(&agent, &args, &home).await {
+                Err(nunchi_providers::LoginError::Usage(usage)) => usage.exit(),
+                result => Ok(result?),
+            }
+        }
+        Command::Logout { agent } => Ok(nunchi_providers::logout(&agent, &home).await?),
     }
 }
 
@@ -176,8 +235,9 @@ async fn daemon(home: &Path) -> anyhow::Result<()> {
     nunchi_core::prepare_home(home).with_context(|| format!("preparing {}", home.display()))?;
     let socket = nunchi_core::socket_path(home);
     let server = Server::bind(&socket).await?;
+    let providers = nunchi_providers::build(&Config::load(home)?, home)?;
     let ledger = Ledger::open(&nunchi_core::ledger_path(home))?;
-    let hub = Arc::new(Hub::new(ledger, nunchi_providers::builtin())?);
+    let hub = Arc::new(Hub::new(ledger, providers)?);
     let mut terminate =
         signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
     let mut interrupt = signal(SignalKind::interrupt()).context("installing the SIGINT handler")?;
@@ -209,10 +269,12 @@ fn print_task(task: &Task) {
     }
 }
 
+/// Escapes control characters, line breaks and tabs included: agent text is untrusted and
+/// must not forge table rows or columns in the tab-separated output.
 fn terminal_text(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     for ch in text.chars() {
-        if ch.is_control() && !matches!(ch, '\n' | '\t') {
+        if ch.is_control() {
             output.extend(ch.escape_default());
         } else {
             output.push(ch);
@@ -275,10 +337,11 @@ mod tests {
     }
 
     #[test]
-    fn terminal_escapes_controls_but_preserves_unicode_and_layout() {
+    fn terminal_escapes_controls_and_row_breaks_but_preserves_unicode() {
         assert_eq!(
             terminal_text("테스트\x1b[34m파랑\x1b[0m\r\x07\x7f\u{9b}\n\t🌊"),
-            "테스트\\u{1b}[34m파랑\\u{1b}[0m\\r\\u{7}\\u{7f}\\u{9b}\n\t🌊"
+            "테스트\\u{1b}[34m파랑\\u{1b}[0m\\r\\u{7}\\u{7f}\\u{9b}\\n\\t🌊"
         );
+        assert!(!terminal_text("답\nt-1\tpickle\tcompleted").contains(['\n', '\t']));
     }
 }

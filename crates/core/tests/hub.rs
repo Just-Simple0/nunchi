@@ -89,7 +89,7 @@ fn hub<const N: usize>(adapters: [Adapter; N]) -> nunchi_core::Result<Hub> {
 }
 
 async fn run(hub: &Hub, agent: &str) -> Task {
-    let task = hub.submit(agent, "hello").unwrap();
+    let task = hub.submit(agent, "hello").await.unwrap();
     hub.wait(&task.id, Duration::from_secs(2)).await.unwrap()
 }
 
@@ -105,6 +105,7 @@ async fn reply_completes_task_and_preserves_event_order() {
             limit: 10,
             ..Default::default()
         })
+        .await
         .unwrap();
     let kinds: Vec<_> = events.iter().map(|event| event.kind).collect();
     assert_eq!(
@@ -147,6 +148,7 @@ async fn queued_events_precede_adapter_panic_failure() {
             limit: 10,
             ..Default::default()
         })
+        .await
         .unwrap();
     let sequence: Vec<_> = events.iter().map(|e| (e.kind, e.text.as_str())).collect();
     assert_eq!(
@@ -160,18 +162,18 @@ async fn queued_events_precede_adapter_panic_failure() {
     );
 }
 
-#[test]
-fn unknown_agent_is_rejected() {
+#[tokio::test]
+async fn unknown_agent_is_rejected() {
     let hub = hub([]).unwrap();
     assert!(
-        matches!(hub.submit("missing", "hello"), Err(Error::UnknownProvider(id)) if id == "missing")
+        matches!(hub.submit("missing", "hello").await, Err(Error::UnknownProvider(id)) if id == "missing")
     );
 }
 
 #[tokio::test(start_paused = true)]
 async fn timeout_leaves_unanswered_task_open() {
     let hub = hub([Adapter::Silent]).unwrap();
-    let task = hub.submit("silent", "hello").unwrap();
+    let task = hub.submit("silent", "hello").await.unwrap();
     let started = Instant::now();
     let duration = Duration::from_millis(20);
     let current = timeout(Duration::from_secs(2), hub.wait(&task.id, duration))
@@ -187,7 +189,7 @@ async fn timeout_leaves_unanswered_task_open() {
 async fn cloned_sink_records_reply_after_send_returns() {
     let (tx, mut rx) = mpsc::channel(1);
     let hub = hub([Adapter::Deferred(tx)]).unwrap();
-    let task = hub.submit("deferred", "hello").unwrap();
+    let task = hub.submit("deferred", "hello").await.unwrap();
     let sink = timeout(Duration::from_secs(1), rx.recv())
         .await
         .unwrap()
@@ -197,7 +199,7 @@ async fn cloned_sink_records_reply_after_send_returns() {
     assert_eq!(done.state, TaskState::Completed);
     assert_eq!(done.result.as_deref(), Some("later"));
     assert_eq!(
-        hub.history(&HistoryQuery::default()).unwrap()[0].kind,
+        hub.history(&HistoryQuery::default()).await.unwrap()[0].kind,
         EventKind::Reply
     );
 }
@@ -206,7 +208,7 @@ async fn cloned_sink_records_reply_after_send_returns() {
 async fn gated_reply_wakes_pending_wait_before_deadline() {
     let gate = Arc::new(Notify::new());
     let hub = hub([Adapter::Gated(Arc::clone(&gate))]).unwrap();
-    let task = hub.submit("gated", "hello").unwrap();
+    let task = hub.submit("gated", "hello").await.unwrap();
     let duration = Duration::from_secs(600);
     let started = Instant::now();
     let wait = hub.wait(&task.id, duration);
@@ -233,11 +235,12 @@ async fn reply_wins_but_send_error_is_logged() {
             limit: 3,
             ..Default::default()
         })
+        .await
         .unwrap();
     assert_eq!(events[1].kind, EventKind::Reply);
     assert_eq!(events[2].kind, EventKind::Failed);
     assert_eq!(events[2].text, "late failure");
-    assert_eq!(hub.task(&task.id).unwrap(), task);
+    assert_eq!(hub.task(&task.id).await.unwrap(), task);
 }
 
 #[tokio::test(start_paused = true)]
@@ -251,7 +254,7 @@ async fn restart_fails_unfinished_tasks_without_resending() {
     )
     .unwrap();
     let completed = run(&hub, "reply").await;
-    let task = hub.submit("silent", "pending").unwrap();
+    let task = hub.submit("silent", "pending").await.unwrap();
     let working = hub.wait(&task.id, Duration::from_secs(1)).await.unwrap();
     assert_eq!(working.state, TaskState::Working);
     drop(hub);
@@ -262,16 +265,17 @@ async fn restart_fails_unfinished_tasks_without_resending() {
     let reason = "the daemon stopped before the agent finished; not re-sent";
     for _ in 0..2 {
         let reopened = Hub::new(Ledger::open(&path).unwrap(), vec![]).unwrap();
-        assert_eq!(reopened.task(&completed.id).unwrap(), completed);
+        assert_eq!(reopened.task(&completed.id).await.unwrap(), completed);
         let history = reopened
             .history(&HistoryQuery {
                 limit: 20,
                 ..Default::default()
             })
+            .await
             .unwrap();
         assert_eq!(history.len(), 9);
         for id in [&task.id, &submitted.id] {
-            let failed = reopened.task(id).unwrap();
+            let failed = reopened.task(id).await.unwrap();
             assert_eq!(failed.state, TaskState::Failed);
             assert_eq!(failed.error.as_deref(), Some(reason));
             assert!(
