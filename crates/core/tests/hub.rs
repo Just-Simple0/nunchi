@@ -17,6 +17,7 @@ enum Adapter {
     Reply,
     Error,
     Panic,
+    QueuedPanic,
     Silent,
     ReplyThenError,
     Deferred(mpsc::Sender<EventSink>),
@@ -30,6 +31,7 @@ impl Provider for Adapter {
             Self::Reply => "reply",
             Self::Error => "error",
             Self::Panic => "panic",
+            Self::QueuedPanic => "queued-panic",
             Self::Silent => "silent",
             Self::ReplyThenError => "reply-error",
             Self::Deferred(_) => "deferred",
@@ -56,6 +58,11 @@ impl Provider for Adapter {
             }
             Self::Error => Err(ProviderError::Failed("offline".into())),
             Self::Panic => panic!("adapter crashed"),
+            Self::QueuedPanic => {
+                sink.emit(ProviderEvent::Delivered)?;
+                sink.emit(ProviderEvent::Progress("last update".into()))?;
+                panic!("adapter crashed after progress");
+            }
             Self::Silent => sink.emit(ProviderEvent::Delivered),
             Self::ReplyThenError => {
                 sink.emit(ProviderEvent::Reply("first".into()))?;
@@ -130,6 +137,29 @@ async fn adapter_panic_fails_only_its_task() {
     check_isolation(Adapter::Panic, "agent adapter panicked").await;
 }
 
+#[tokio::test]
+async fn queued_events_precede_adapter_panic_failure() {
+    let hub = hub([Adapter::QueuedPanic]).unwrap();
+    let task = run(&hub, "queued-panic").await;
+    assert_eq!(task.state, TaskState::Failed);
+    let events = hub
+        .history(&HistoryQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    let sequence: Vec<_> = events.iter().map(|e| (e.kind, e.text.as_str())).collect();
+    assert_eq!(
+        sequence,
+        [
+            (EventKind::Submitted, "hello"),
+            (EventKind::Delivered, ""),
+            (EventKind::Progress, "last update"),
+            (EventKind::Failed, "agent adapter panicked"),
+        ]
+    );
+}
+
 #[test]
 fn unknown_agent_is_rejected() {
     let hub = hub([]).unwrap();
@@ -148,7 +178,7 @@ async fn timeout_leaves_unanswered_task_open() {
         .await
         .expect("wait missed its deadline")
         .unwrap();
-    assert!(started.elapsed() >= duration);
+    assert_eq!(started.elapsed(), duration);
     assert_eq!(current.id, task.id);
     assert!(!current.state.is_terminal());
 }
