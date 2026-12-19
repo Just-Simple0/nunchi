@@ -62,4 +62,4 @@ OMO, Claude Code, Codex 같은 에이전트 하네스나 사람이 하나의 인
 - 에이전트 가이드: `AGENTS.md`
 - 개발 계획: `docs/plan.md`
 - 작업 상태: `TASK_STATE.md`
-- 소스: 아직 없음 (계획: `crates/`, `sidecars/`, `web/`, `docs/`)
+- 소스: `crates/core/`(Hub·원장·IPC), `crates/providers/`(내장 echo), `crates/cli/`(데몬 진입점·CLI)

@@ -81,12 +81,13 @@ nunchi/
 ```bash
 # 저장소 루트에서 실행해. cargo가 PATH에 없으면 먼저 환경을 불러와.
 . "$HOME/.cargo/env"
-cargo build --workspace
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
+cargo build --workspace --locked
+cargo test --workspace --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo fmt --all --check
 
 # 기본 원장과 소켓은 ~/.nunchi에 있어. 테스트할 땐 같은 셸에서 임시 홈을 공유해.
+# 데몬은 실행 중 홈의 daemon.lock을 독점 잠가. 종료 뒤 파일이 남아 있어도 삭제할 필요 없어.
 export NUNCHI_HOME="$(mktemp -d)"
 export PATH="$PWD/target/debug:$PATH"
 target/debug/nunchi daemon &
@@ -95,6 +96,9 @@ pid=$!
 nunchi agents
 nunchi ask --wait echo "안녕"
 nunchi history --search 안녕
+# 따로 기다릴 땐 nunchi wait <id>를 써. wait와 ask --wait는 한 번에 최대 600초까지 기다려.
+id=$(nunchi ask echo 안녕 | cut -f1)
+nunchi wait "$id"
 kill -TERM "$pid"
 wait "$pid"
 test ! -e "$NUNCHI_HOME/nunchi.sock"
