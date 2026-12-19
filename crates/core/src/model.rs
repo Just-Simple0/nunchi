@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 pub enum TaskState {
     Submitted,
     Working,
+    /// The agent asked the user to pick an answer; the user replies in the agent's own app.
+    InputRequired,
+    /// The agent is waiting for the user to approve or confirm something in its own app.
+    AwaitingApproval,
     Completed,
     Failed,
 }
@@ -14,10 +18,16 @@ impl TaskState {
         matches!(self, Self::Completed | Self::Failed)
     }
 
+    pub(crate) fn is_waiting_for_user(self) -> bool {
+        matches!(self, Self::InputRequired | Self::AwaitingApproval)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Submitted => "submitted",
             Self::Working => "working",
+            Self::InputRequired => "input_required",
+            Self::AwaitingApproval => "awaiting_approval",
             Self::Completed => "completed",
             Self::Failed => "failed",
         }
@@ -27,6 +37,8 @@ impl TaskState {
         match text {
             "submitted" => Some(Self::Submitted),
             "working" => Some(Self::Working),
+            "input_required" => Some(Self::InputRequired),
+            "awaiting_approval" => Some(Self::AwaitingApproval),
             "completed" => Some(Self::Completed),
             "failed" => Some(Self::Failed),
             _ => None,
@@ -54,6 +66,8 @@ pub enum EventKind {
     Progress,
     Reply,
     Failed,
+    Approval,
+    ApprovalResolved,
 }
 
 impl EventKind {
@@ -64,6 +78,8 @@ impl EventKind {
             Self::Progress => "progress",
             Self::Reply => "reply",
             Self::Failed => "failed",
+            Self::Approval => "approval",
+            Self::ApprovalResolved => "approval_resolved",
         }
     }
 
@@ -74,9 +90,127 @@ impl EventKind {
             "progress" => Some(Self::Progress),
             "reply" => Some(Self::Reply),
             "failed" => Some(Self::Failed),
+            "approval" => Some(Self::Approval),
+            "approval_resolved" => Some(Self::ApprovalResolved),
             _ => None,
         }
     }
+}
+
+/// What an agent asks the user for. The user always answers in the agent's own app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    /// Pick one of the options; the task becomes `input_required`.
+    Choice,
+    /// Confirm an action such as a payment or booking; the task becomes `awaiting_approval`.
+    Card,
+    /// Enter a one-time code; the task becomes `awaiting_approval`.
+    Otp,
+}
+
+impl ApprovalKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Choice => "choice",
+            Self::Card => "card",
+            Self::Otp => "otp",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        match text {
+            "choice" => Some(Self::Choice),
+            "card" => Some(Self::Card),
+            "otp" => Some(Self::Otp),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn waiting_state(self) -> TaskState {
+        match self {
+            Self::Choice => TaskState::InputRequired,
+            Self::Card | Self::Otp => TaskState::AwaitingApproval,
+        }
+    }
+}
+
+/// How a pending approval ended, as reported by the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalOutcome {
+    Answered,
+    Expired,
+    Superseded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalState {
+    Pending,
+    Answered,
+    Expired,
+    Superseded,
+}
+
+impl ApprovalState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Answered => "answered",
+            Self::Expired => "expired",
+            Self::Superseded => "superseded",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        match text {
+            "pending" => Some(Self::Pending),
+            "answered" => Some(Self::Answered),
+            "expired" => Some(Self::Expired),
+            "superseded" => Some(Self::Superseded),
+            _ => None,
+        }
+    }
+}
+
+impl From<ApprovalOutcome> for ApprovalState {
+    fn from(outcome: ApprovalOutcome) -> Self {
+        match outcome {
+            ApprovalOutcome::Answered => Self::Answered,
+            ApprovalOutcome::Expired => Self::Expired,
+            ApprovalOutcome::Superseded => Self::Superseded,
+        }
+    }
+}
+
+/// An approval request recorded from an agent. `key` is the agent's own id for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub id: String,
+    pub task_id: String,
+    pub agent: String,
+    pub key: String,
+    pub kind: ApprovalKind,
+    pub question: String,
+    pub options: Vec<String>,
+    pub state: ApprovalState,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+}
+
+/// One agent's active transport and whether the kill switch turned it off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Route {
+    pub agent: String,
+    pub transport: Transport,
+    pub disabled: Option<RouteBlock>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteBlock {
+    pub reason: String,
+    pub changed_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +279,22 @@ impl Transport {
             Self::Slack => "slack",
             Self::Official => "official",
         }
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        match text {
+            "local" => Some(Self::Local),
+            "private" => Some(Self::Private),
+            "slack" => Some(Self::Slack),
+            "official" => Some(Self::Official),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 

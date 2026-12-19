@@ -55,7 +55,7 @@ async fn shutdown_drops_blocked_send_before_reconciliation() {
     let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
     let (started, mut gates) = mpsc::channel(1);
     let hub = Arc::new(Hub::new(ledger, vec![Arc::new(Blocked(started))]).unwrap());
-    let task = hub.submit("blocked", "hello").unwrap();
+    let task = hub.submit("blocked", "hello").await.unwrap();
     let bound = Duration::from_secs(2);
     let DeliveryGate {
         release,
@@ -73,7 +73,7 @@ async fn shutdown_drops_blocked_send_before_reconciliation() {
         delivered.try_recv(),
         Err(oneshot::error::TryRecvError::Closed)
     );
-    let failed = hub.task(&task.id).unwrap();
+    let failed = hub.task(&task.id).await.unwrap();
     assert_eq!(failed.state, TaskState::Failed);
     let reason = "the daemon stopped before the agent finished; not re-sent";
     assert_eq!(failed.error.as_deref(), Some(reason));
@@ -82,6 +82,7 @@ async fn shutdown_drops_blocked_send_before_reconciliation() {
             limit: 10,
             ..Default::default()
         })
+        .await
         .unwrap();
     assert_eq!(history.len(), 2);
     assert_eq!(history[1].kind, EventKind::Failed);

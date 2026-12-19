@@ -101,8 +101,17 @@ nunchi history --search 안녕
 # 600초를 넘겨도 돼. CLI가 최대 600초씩 나눠 기다리다가 작업이 끝나면 바로 반환해.
 id=$(nunchi ask echo 안녕 | cut -f1)
 nunchi wait "$id" --timeout 601
+# input_required·awaiting_approval 상태도 끝난 상태가 아니라서 wait가 계속 기다려.
+nunchi approvals        # 대기 중인 승인 요청. --all이면 답한·만료된 것도 보여 줘. 답은 비서 앱에서 해.
+nunchi route list       # 비서별 현재 경로와 kill switch 상태(disabled면 시각과 사유가 나와)
+nunchi route enable echo  # 꺼진 경로만 켤 수 있어. 대화형 TTY에서 사유를 보여 주고 `yes`를 입력해야 해.
+                          # 표준 입력이 TTY가 아니면 거절해. 켜져 있으면 "already enabled"로 종료 코드 1이야.
 kill -TERM "$pid"
 wait "$pid"
 test ! -e "$NUNCHI_HOME/nunchi.sock"
 nunchi agents  # 데몬이 없어서 "daemon is not running"과 종료 코드 1이 나와야 해.
+# 선택 설정: $NUNCHI_HOME/config.toml. 파일이 없으면 기본값을 써. 데몬 시작 때 읽어.
+#   [agents.<id>]
+#   transport = "private"   # local | private | slack | official. 나머지 키는 어댑터가 읽어.
+# 모르는 비서, 그 비서가 지원하지 않는 transport, 오타 난 섹션은 데몬 시작 오류(종료 코드 1)야.
 ```

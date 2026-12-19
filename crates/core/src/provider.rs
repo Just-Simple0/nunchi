@@ -1,9 +1,35 @@
 //! The contract every agent adapter implements.
+//!
+//! An adapter sees three hub-facing handles and nothing of the ledger behind them:
+//! - [`EventSink::emit`] reports task events. It returns [`ProviderError::SinkClosed`]
+//!   once the hub will no longer record events (the daemon is shutting down); a
+//!   background poll loop should stop on that error. Every emit that returned `Ok`
+//!   is recorded.
+//! - [`EventSink::state`] is a per-agent key-value store that survives restarts,
+//!   e.g. for a polling cursor. Keys are scoped to the adapter's agent id.
+//! - Returning [`ProviderError::Blocked`] from `send` (even after emitting events)
+//!   tells the hub the agent signalled an account suspension or block: the hub turns
+//!   this agent's route off, fails the task with the reason, and rejects later
+//!   submissions until a person re-enables the route with `nunchi route enable`.
+
+use std::borrow::Cow;
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use tokio::sync::mpsc;
 
-use crate::model::{Capabilities, EventKind};
+use crate::ledger::Ledger;
+use crate::model::{ApprovalKind, ApprovalOutcome, Capabilities, EventKind};
+
+/// An approval the agent asked the user for. `key` is the agent's own id for the
+/// request and must be unique per agent; emitting the same key again updates it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalRequest {
+    pub key: String,
+    pub kind: ApprovalKind,
+    pub question: String,
+    pub options: Vec<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderEvent {
@@ -13,6 +39,15 @@ pub enum ProviderEvent {
     Reply(String),
     /// The task cannot finish; fails it.
     Failed(String),
+    /// Records the request as pending and moves the task to `input_required`
+    /// (choice) or `awaiting_approval` (card, otp).
+    Approval(ApprovalRequest),
+    /// Closes the agent's request `key`. When the task has no other pending
+    /// approval it returns to `working`.
+    ApprovalResolved {
+        key: String,
+        outcome: ApprovalOutcome,
+    },
 }
 
 impl ProviderEvent {
@@ -22,13 +57,20 @@ impl ProviderEvent {
             Self::Progress(_) => EventKind::Progress,
             Self::Reply(_) => EventKind::Reply,
             Self::Failed(_) => EventKind::Failed,
+            Self::Approval(_) => EventKind::Approval,
+            Self::ApprovalResolved { .. } => EventKind::ApprovalResolved,
         }
     }
 
-    pub(crate) fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> Cow<'_, str> {
         match self {
-            Self::Delivered => "",
-            Self::Progress(text) | Self::Reply(text) | Self::Failed(text) => text,
+            Self::Delivered => Cow::Borrowed(""),
+            Self::Progress(text) | Self::Reply(text) | Self::Failed(text) => Cow::Borrowed(text),
+            Self::Approval(request) => Cow::Borrowed(&request.question),
+            Self::ApprovalResolved { key, outcome } => Cow::Owned(format!(
+                "{key} {}",
+                crate::model::ApprovalState::from(*outcome).as_str()
+            )),
         }
     }
 }
@@ -45,20 +87,74 @@ pub enum ProviderError {
     Failed(String),
     #[error("the hub is no longer recording events for this task")]
     SinkClosed,
+    /// The agent signalled a suspension, warning or login block; the hub disables the route.
+    #[error("route blocked by the agent: {reason}")]
+    Blocked { reason: String },
+    #[error("provider state: {0}")]
+    State(#[source] crate::Error),
 }
 
 /// Where an adapter reports task events. Adapters may clone and keep it to
 /// report replies that arrive after `send` returns.
 #[derive(Debug, Clone)]
-pub struct EventSink(mpsc::UnboundedSender<ProviderEvent>);
+pub struct EventSink {
+    events: mpsc::UnboundedSender<ProviderEvent>,
+    state: StateStore,
+}
 
 impl EventSink {
-    pub(crate) fn new(sender: mpsc::UnboundedSender<ProviderEvent>) -> Self {
-        Self(sender)
+    pub(crate) fn new(events: mpsc::UnboundedSender<ProviderEvent>, state: StateStore) -> Self {
+        Self { events, state }
     }
 
     pub fn emit(&self, event: ProviderEvent) -> Result<(), ProviderError> {
-        self.0.send(event).map_err(|_| ProviderError::SinkClosed)
+        self.events
+            .send(event)
+            .map_err(|_| ProviderError::SinkClosed)
+    }
+
+    pub fn state(&self) -> &StateStore {
+        &self.state
+    }
+}
+
+/// Persistent string values scoped to one agent id.
+#[derive(Clone)]
+pub struct StateStore {
+    ledger: Arc<Ledger>,
+    agent: Arc<str>,
+}
+
+impl StateStore {
+    pub(crate) fn new(ledger: Arc<Ledger>, agent: &str) -> Self {
+        Self {
+            ledger,
+            agent: agent.into(),
+        }
+    }
+
+    pub async fn get(&self, key: &str) -> Result<Option<String>, ProviderError> {
+        let (agent, key) = (Arc::clone(&self.agent), key.to_owned());
+        self.ledger
+            .blocking(move |ledger| ledger.provider_state(&agent, &key))
+            .await
+            .map_err(ProviderError::State)
+    }
+
+    pub async fn set(&self, key: &str, value: &str) -> Result<(), ProviderError> {
+        let (agent, key, value) = (Arc::clone(&self.agent), key.to_owned(), value.to_owned());
+        self.ledger
+            .blocking(move |ledger| ledger.set_provider_state(&agent, &key, &value))
+            .await
+            .map_err(ProviderError::State)
+    }
+}
+
+impl std::fmt::Debug for StateStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StateStore")
+            .field("agent", &self.agent)
+            .finish_non_exhaustive()
     }
 }
 

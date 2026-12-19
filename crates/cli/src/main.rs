@@ -1,3 +1,5 @@
+mod route;
+
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -5,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use nunchi_core::config::Config;
 use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, MAX_WAIT, Server};
 use nunchi_core::ledger::Ledger;
@@ -58,6 +61,25 @@ enum Command {
         #[arg(long, default_value_t = 20)]
         limit: u32,
     },
+    /// List approvals agents are waiting on; answer them in the agent's own app
+    Approvals {
+        /// Include answered, expired and superseded approvals
+        #[arg(long)]
+        all: bool,
+    },
+    /// Inspect or re-enable agent routes turned off by the kill switch
+    Route {
+        #[command(subcommand)]
+        command: RouteCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum RouteCommand {
+    /// Show each agent's active route and whether it is disabled
+    List,
+    /// Re-enable a disabled route after reviewing its reason (interactive only)
+    Enable { agent: String },
 }
 
 #[tokio::main]
@@ -143,6 +165,27 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        Command::Approvals { all } => {
+            for approval in client.approvals(all).await? {
+                println!(
+                    "{}\t{}\t{}\t{}\t{}\t{}",
+                    terminal_text(&approval.id),
+                    terminal_text(&approval.agent),
+                    terminal_text(&approval.task_id),
+                    approval.kind.as_str(),
+                    approval.state.as_str(),
+                    terminal_text(&approval.question)
+                );
+                for option in &approval.options {
+                    println!("  - {}", terminal_text(option));
+                }
+            }
+            Ok(())
+        }
+        Command::Route { command } => match command {
+            RouteCommand::List => route::list(&client).await,
+            RouteCommand::Enable { agent } => route::enable(&client, &agent).await,
+        },
     }
 }
 
@@ -176,8 +219,9 @@ async fn daemon(home: &Path) -> anyhow::Result<()> {
     nunchi_core::prepare_home(home).with_context(|| format!("preparing {}", home.display()))?;
     let socket = nunchi_core::socket_path(home);
     let server = Server::bind(&socket).await?;
+    let providers = nunchi_providers::build(&Config::load(home)?)?;
     let ledger = Ledger::open(&nunchi_core::ledger_path(home))?;
-    let hub = Arc::new(Hub::new(ledger, nunchi_providers::builtin())?);
+    let hub = Arc::new(Hub::new(ledger, providers)?);
     let mut terminate =
         signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
     let mut interrupt = signal(SignalKind::interrupt()).context("installing the SIGINT handler")?;

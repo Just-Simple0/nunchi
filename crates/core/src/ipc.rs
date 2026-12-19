@@ -13,10 +13,10 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinSet;
 
 use crate::hub::Hub;
-use crate::model::{AgentInfo, Event, HistoryQuery, Task};
+use crate::model::{AgentInfo, Approval, Event, HistoryQuery, Route, Task};
 use crate::{Error, MAX_REPLY_BYTES, Result};
 
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Longest single `wait`, so a client cannot hold a connection open forever.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
 const MAX_REQUEST_BYTES: usize = 1 << 20;
@@ -25,10 +25,29 @@ const MAX_REQUEST_BYTES: usize = 1 << 20;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Agents {},
-    Ask { agent: String, prompt: String },
-    Status { task_id: String },
-    Wait { task_id: String, timeout_ms: u64 },
+    Ask {
+        agent: String,
+        prompt: String,
+    },
+    Status {
+        task_id: String,
+    },
+    Wait {
+        task_id: String,
+        timeout_ms: u64,
+    },
     History(HistoryQuery),
+    /// Lists approvals; there is deliberately no request that answers one.
+    Approvals {
+        all: bool,
+    },
+    Routes {},
+    /// Re-enables a route the kill switch turned off. Only the CLI's interactive
+    /// confirmation sends this; MCP must never expose it.
+    EnableRoute {
+        agent: String,
+        changed_ms: i64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +56,9 @@ pub enum Reply {
     Agents(Vec<AgentInfo>),
     Task(Task),
     History(Vec<Event>),
+    Approvals(Vec<Approval>),
+    Routes(Vec<Route>),
+    Route(Route),
     Error(String),
 }
 
@@ -131,7 +153,7 @@ impl Server {
         drop(self.listener);
         hub.close().await;
         handlers.shutdown().await;
-        let reconciled = hub.fail_interrupted_tasks();
+        let reconciled = hub.fail_interrupted_tasks().await;
         match remove_same_socket(&self.path, &self.socket) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
             _ => {}
@@ -171,7 +193,12 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
     if bytes.len() > MAX_REPLY_BYTES {
         let message = match reply {
             Reply::History(_) => Error::HistoryTooLarge.to_string(),
-            Reply::Task(_) | Reply::Agents(_) | Reply::Error(_) => {
+            Reply::Task(_)
+            | Reply::Agents(_)
+            | Reply::Approvals(_)
+            | Reply::Routes(_)
+            | Reply::Route(_)
+            | Reply::Error(_) => {
                 format!("reply exceeds {MAX_REPLY_BYTES} bytes")
             }
         };
@@ -195,8 +222,8 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
 async fn dispatch(hub: &Hub, request: Request) -> Reply {
     let reply = match request {
         Request::Agents {} => Ok(Reply::Agents(hub.agents())),
-        Request::Ask { agent, prompt } => hub.submit(&agent, &prompt).map(Reply::Task),
-        Request::Status { task_id } => hub.task(&task_id).map(Reply::Task),
+        Request::Ask { agent, prompt } => hub.submit(&agent, &prompt).await.map(Reply::Task),
+        Request::Status { task_id } => hub.task(&task_id).await.map(Reply::Task),
         Request::Wait {
             task_id,
             timeout_ms,
@@ -204,7 +231,12 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             let timeout = Duration::from_millis(timeout_ms).min(MAX_WAIT);
             hub.wait(&task_id, timeout).await.map(Reply::Task)
         }
-        Request::History(query) => hub.history(&query).map(Reply::History),
+        Request::History(query) => hub.history(&query).await.map(Reply::History),
+        Request::Approvals { all } => hub.approvals(!all).await.map(Reply::Approvals),
+        Request::Routes {} => hub.routes().await.map(Reply::Routes),
+        Request::EnableRoute { agent, changed_ms } => {
+            hub.enable_route(&agent, changed_ms).await.map(Reply::Route)
+        }
     };
     reply.unwrap_or_else(|err| Reply::Error(err.to_string()))
 }
@@ -253,6 +285,31 @@ impl Client {
     pub async fn history(&self, query: HistoryQuery) -> Result<Vec<Event>> {
         match self.call(&Request::History(query)).await? {
             Reply::History(events) => Ok(events),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn approvals(&self, all: bool) -> Result<Vec<Approval>> {
+        match self.call(&Request::Approvals { all }).await? {
+            Reply::Approvals(approvals) => Ok(approvals),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn routes(&self) -> Result<Vec<Route>> {
+        match self.call(&Request::Routes {}).await? {
+            Reply::Routes(routes) => Ok(routes),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn enable_route(&self, agent: &str, changed_ms: i64) -> Result<Route> {
+        let request = Request::EnableRoute {
+            agent: agent.to_owned(),
+            changed_ms,
+        };
+        match self.call(&request).await? {
+            Reply::Route(route) => Ok(route),
             other => Err(unexpected(&other)),
         }
     }
