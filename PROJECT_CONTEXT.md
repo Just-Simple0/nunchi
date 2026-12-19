@@ -25,13 +25,14 @@ OMO, Claude Code, Codex 같은 에이전트 하네스나 사람이 하나의 인
 - **사이드카:** Rust 밖에 있는 브리지(dots-bridge 등)는 별도 프로세스로 띄우고 HTTP로 연결해.
 
 ## External systems
-| 서비스 | 역할 | 연동 방식 | 비고 |
-|---|---|---|---|
-| Pickle | 예약, 구매, 전화, 메일 대행 | 앱과 같은 비공개 API (oheasy 참고) | 비공식. 약관상 제재 위험 |
-| Muse (muse.ai) | 이미지 등 생성 | 브라우저 로그인 세션 (oheasy 참고) | 비공식 |
-| Grok Bot | 대화형 비서 | macOS 앱 연동 (oheasy 참고) | oheasy에 있는 기능. 지원 범위 미정 |
-| OpenAI Dots | 상시 실행 클라우드 에이전트 | MCP Events + OAuth, 공개 HTTPS 필요 | dots-bridge(Python) 사이드카로 시작 |
-| Claude Duet | Anthropic 클라우드 비서 | 원격 MCP 커넥터 (Cloudflare Worker) | 외부에서 깨울 수 없음. inbound/메일함형 |
+| 서비스 | 역할 | 1차 경로 | 대체 경로 | 비고 |
+|---|---|---|---|---|
+| Pickle | 예약, 구매, 전화, 메일 대행 | 비공개 앱 API (oheasy 참고), polling | Slack | 약관 제8조가 앱 외 접근 금지 |
+| Meta Muse | 개인 에이전트 | 브라우저 로그인 세션 (oheasy 참고) | Slack 또는 공식 Connector(MCP) | 전면 금지 조항은 확인되지 않음 |
+| Grok Bot (xAI) | 상시 실행 에이전트 앱 | 데스크톱 앱 연동 (oheasy 참고) | Slack 또는 커스텀 MCP 커넥터 | AUP가 무단 자동 접근 금지 |
+| OpenAI Dots | 상시 실행 클라우드 에이전트 | MCP Events(webhook) + OAuth, 공개 HTTPS 필요 | Slack(공식 지원) | dots-bridge(Python) 사이드카로 시작 |
+| Claude Duet | Anthropic 클라우드 비서 | 원격 MCP 커넥터 (Cloudflare Worker) | - | 외부에서 깨울 수 없음. 점검 주기 몇 시간 |
+| Slack | 대체 전송로, 사람 공유 | nunchi Slack 봇 | - | 비서별 Slack 응답과 봇 메시지 반응은 검증 필요 |
 | macOS Keychain | 시크릿 저장 | 시스템 API | |
 
 참고 레포:
@@ -39,7 +40,7 @@ OMO, Claude Code, Codex 같은 에이전트 하네스나 사람이 하나의 인
 - https://github.com/uezo/dots-bridge
 - https://github.com/calebgrimes/claude-duet-bridge
 
-참고 레포의 라이선스는 아직 확인하지 않았어. 확인 전에는 설계만 참고하고 코드는 옮기지 않아.
+참고 레포 3개는 모두 MIT야. 코드를 옮길 때는 `docs/plan.md`의 코드 출처 정책을 따라.
 
 ## 범위
 - MVP: Pickle·Muse·Dots·Duet 연동, 통합 CLI, MCP 서버, 웹 대시보드,
@@ -53,10 +54,12 @@ OMO, Claude Code, Codex 같은 에이전트 하네스나 사람이 하나의 인
 - **Capability:** 프로바이더별 지원 기능 플래그 (sync/async, push, wake, 파일, 승인, 공식 여부)
 - **원장(Ledger):** 보낸 작업, 받은 응답, 진행 상태를 시간순으로 쌓는 로컬 기록
 - **승인 카드:** 결제, 발송, 인증코드처럼 사람이 확인해야 진행되는 요청
+- **Transport(전송 경로):** 비서와 주고받는 방식. private(비공개 API) / slack / official(공식 MCP)
 - **Inbound 프로바이더:** 메시지를 남겨둘 수는 있지만 응답 시점을 보장할 수 없는 비서 (Duet)
 - **사이드카:** Core 밖에서 도는 보조 브리지 프로세스
 
 ## Source locations
 - 에이전트 가이드: `AGENTS.md`
+- 개발 계획: `docs/plan.md`
 - 작업 상태: `TASK_STATE.md`
 - 소스: 아직 없음 (계획: `crates/`, `sidecars/`, `web/`, `docs/`)

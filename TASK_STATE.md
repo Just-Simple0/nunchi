@@ -9,15 +9,14 @@
 
 | Item | Owner | Status | Next action | Evidence |
 | --- | --- | --- | --- | --- |
-| P0 참고 레포 분석 | 소유자 | todo | oheasy, dots-bridge, claude-duet-bridge의 프로토콜, 인증, 라이선스를 정리해 `docs/providers/`에 노트 작성 | - |
-| P0 MVP 문서 | 소유자 | todo | `docs/mvp.md` 작성: 범위, 단계 순서, 프로바이더별 capability 표 | - |
-| P0 Cargo 워크스페이스 골격 | 소유자 | todo | `crates/{core,providers,cli,mcp}` 생성, build/test 명령을 확인해 AGENTS.md에 기록 | - |
-| P1 공통 어댑터 trait + 데몬 | 소유자 | todo | trait, capability, 원장, Keychain 저장 설계 | - |
-| P4 MCP 서버 (Pickle·Muse 먼저) | 소유자 | todo | P1 다음에 진행. OMO에 등록해서 실제로 호출되는지 확인 | - |
-| P2 Dots 연동 | 소유자 | todo | dots-bridge 사이드카, 터널, OAuth 구성 | - |
-| P3 Duet 연동 (inbound 범위) | 소유자 | todo | 메시지 남기기와 수신만 구현 | - |
+| P0 기반 | 소유자 | todo | Cargo 워크스페이스, 데몬, 원장, Keychain, IPC, provider/transport trait, mock 왕복 | - |
+| P0 Slack 사전 검증 | 소유자 | todo | 비서별 Slack 응답 여부와 봇 메시지에 반응하는지 확인 | - |
+| P1 Pickle (비공개) | 소유자 | todo | 로그인, 전송, polling, 승인 카드, kill switch. 실제 계정으로 검증 | - |
+| P2 MCP 서버 → OMO 연결 | 소유자 | todo | 1차 마일스톤: OMO에서 피클 호출 | - |
+| P3~P8 | 소유자 | todo | Muse·Grok Bot → Dots → Duet → Slack 경로 → 대시보드 → 보안·배포 | `docs/plan.md` |
 
-단계 순서(제안): P0 → P1 → P4 → P2 → P3 → P5(대시보드) → P6(보안·통합 테스트·배포)
+단계와 완료 기준: `docs/plan.md`
 
 ## Recently done
+- 2026-12-19 레퍼런스 조사와 계획 재수립: 비공개 API 우선, 막히면 Slack 전환으로 결정 (`docs/plan.md`)
 - 2026-12-19 project-init: 저장소 초기화(solo), `AGENTS.md`, `PROJECT_CONTEXT.md`, `TASK_STATE.md` 작성

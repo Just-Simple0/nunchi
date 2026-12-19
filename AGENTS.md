@@ -10,7 +10,7 @@ Mode: solo
 nunchi는 이미 있는 AI 비서(Pickle, Muse, Grok Bot, OpenAI Dots, Claude Duet)를
 하나의 CLI / MCP 서버 / 웹 대시보드로 관리하고 작업을 맡기는 허브야.
 AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
-포크 없이 처음부터 만들고, 아래 참고 레포는 설계 참고용으로만 써.
+포크 없이 처음부터 만들어. 단계와 전송 경로 우선순위는 `docs/plan.md`를 따라.
 
 ## 현재 상태
 - 아직 코드가 없어. 빌드, 테스트, 실행 명령도 없어.
@@ -19,9 +19,10 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
   `.local-work/archive/`는 요청이 있을 때만 열어.
 
 ## Sources of truth
+- `docs/plan.md` — 방향, 전송 경로 우선순위, Slack 전환 규칙, 단계, 코드 출처 정책
 - `PROJECT_CONTEXT.md` — 목적, 아키텍처, 외부 시스템, 용어
 - `TASK_STATE.md` — 진행 중인 작업과 다음 행동
-- 참고 레포(코드 복사 금지, 라이선스 확인 전 발췌 금지):
+- 참고 레포(모두 MIT; 옮긴 코드는 출처와 고지를 남기고 `THIRD_PARTY_NOTICES.md`에 기록):
   - https://github.com/fivetaku/oheasy — Pickle·Muse·Grok Bot 프로토콜, 원장(ledger), 승인 카드 UX
   - https://github.com/uezo/dots-bridge — Dots MCP Events 브리지(Python)
   - https://github.com/calebgrimes/claude-duet-bridge — Duet 원격 MCP 커넥터(Cloudflare Worker)
@@ -34,8 +35,8 @@ nunchi/
 ├── crates/cli/        # `nunchi` CLI, 데몬의 얇은 클라이언트
 ├── crates/mcp/        # MCP 서버 (OMO·Claude Code·Codex용), 얇은 클라이언트
 ├── sidecars/          # 외부 브리지 프로세스 (예: dots-bridge)
-├── web/               # 대시보드 (Phase 5)
-└── docs/              # mvp.md, 프로바이더별 프로토콜 노트
+├── web/               # 대시보드 (P7)
+└── docs/              # plan.md, 프로바이더별 프로토콜 노트
 ```
 레이아웃을 바꾸면 이 섹션도 같이 고쳐.
 
@@ -46,6 +47,10 @@ nunchi/
   `승인 카드`, `공식/비공식 연동`을 선언해. 지원하지 않는 기능은
   명시적인 "unsupported" 오류로 돌려줘. 조용히 no-op으로 넘기지 마.
 - **장애 격리:** 프로바이더 하나가 실패해도 데몬이나 다른 프로바이더가 멈추면 안 돼.
+- **전송 경로는 교체 가능해야 해:** 비서 하나가 private/slack/official transport를 가질 수 있고,
+  경로 전환은 설정 변경으로 끝나야 해.
+- **정지 신호 kill switch:** 계정 정지·경고 신호를 받으면 그 비공개 경로를 자동으로 끄고,
+  다시 켜기 전에 사람이 확인해야 해.
 - **Duet은 inbound(메일함형)야.** Duet bridge 쪽에서 Duet을 깨울 수 없어서
   `ask` 다음 `wait`의 응답 시점을 보장할 수 없어. 이 사실을 API에 그대로 드러내.
 - **Dots는 비동기야.** 공개 HTTPS(터널)와 OAuth가 필요하고, 처음에는 사이드카로 붙여.
@@ -56,14 +61,14 @@ nunchi/
   사람이 UI에서 직접 확인해야 해.
   MCP 도구에는 승인 응답 기능을 만들지 마. 목록 조회(`list_approvals`)만 둬.
 - 토큰과 쿠키는 macOS Keychain에 저장해. 원장, 로그, 테스트 fixture에 시크릿을 남기지 마.
-- 비공식 연동(Pickle, Muse)은 약관 위반과 계정 제재 위험이 있어.
+- 비공개 API 연동은 약관 위험이 있어. Pickle(약관 제8조)과 Grok Bot(AUP)은 명시적으로 금지해.
   프로바이더 문서에 이 위험을 표시해.
 - 연동 완료는 실제 계정으로 송수신을 검증했을 때만 표시해.
 
 ## WHERE TO LOOK
 | 작업 | 위치 | 비고 |
 |------|------|------|
-| 범위, 단계 | `PROJECT_CONTEXT.md`, `docs/mvp.md`(예정) | |
+| 범위, 단계 | `docs/plan.md`, `PROJECT_CONTEXT.md` | |
 | 진행 중 작업 | `TASK_STATE.md` | 인덱스만 |
 | 프로바이더 프로토콜 | 참고 레포 + `docs/providers/`(예정) | |
 
