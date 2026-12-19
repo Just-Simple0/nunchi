@@ -1,0 +1,29 @@
+//! Per-agent key-value values adapters keep across restarts, such as polling cursors.
+
+use rusqlite::{OptionalExtension, params};
+
+use super::{Ledger, now_ms};
+use crate::Result;
+
+impl Ledger {
+    pub fn provider_state(&self, agent: &str, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT value FROM provider_state WHERE agent = ?1 AND key = ?2",
+                params![agent, key],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_provider_state(&self, agent: &str, key: &str, value: &str) -> Result<()> {
+        self.lock().execute(
+            "INSERT INTO provider_state (agent, key, value, updated_ms) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (agent, key) DO UPDATE SET
+                value = excluded.value, updated_ms = excluded.updated_ms",
+            params![agent, key, value, now_ms()],
+        )?;
+        Ok(())
+    }
+}

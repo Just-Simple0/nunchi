@@ -1,6 +1,7 @@
 //! nunchi core: the task ledger, the agent adapter contract, the hub service
 //! and the daemon IPC that the CLI and MCP clients talk to.
 
+pub mod config;
 pub mod error;
 pub mod hub;
 pub mod ipc;
