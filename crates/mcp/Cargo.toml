@@ -1,0 +1,22 @@
+[package]
+name = "nunchi-mcp"
+description = "MCP server exposing the nunchi hub's read and delegate tools over stdio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+nunchi-core.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+nunchi-providers.workspace = true
+rmcp = { workspace = true, features = ["client"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true

@@ -247,6 +247,10 @@ pub struct HistoryQuery {
     pub search: Option<String>,
     /// Newest events to return; clamped to 1..=1000.
     pub limit: u32,
+    /// Event kinds left out before search matching and the limit apply, so a hidden
+    /// event can neither match a search nor take a slot in the result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude_kinds: Vec<EventKind>,
 }
 
 /// How an agent's replies reach the hub.

@@ -2,10 +2,11 @@
 pub enum Error {
     #[error("the daemon is shutting down")]
     ShuttingDown,
-    #[error("history reply exceeds {limit} bytes; lower --limit or narrow --search", limit = crate::MAX_REPLY_BYTES)]
+    #[error("history reply exceeds {limit} bytes; narrow the history query: lower the limit or add a search term", limit = crate::MAX_REPLY_BYTES)]
     HistoryTooLarge,
     #[error("unknown agent `{0}`")]
     UnknownProvider(String),
+    // Keep the leading text equal to ROUTE_DISABLED_PREFIX.
     #[error(
         "route disabled: agent `{agent}` transport `{transport}` was turned off: {reason} \
          (check it, then run `nunchi route enable {agent}`)"
@@ -36,3 +37,32 @@ pub enum Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+const ROUTE_DISABLED_PREFIX: &str = "route disabled: ";
+
+impl Error {
+    /// Whether this is a disabled route, also when the daemon relayed it as text: IPC
+    /// carries errors as messages, so a client sees [`Error::Remote`].
+    pub fn is_route_disabled(&self) -> bool {
+        matches!(self, Self::RouteDisabled { .. })
+            || matches!(self, Self::Remote(message) if message.starts_with(ROUTE_DISABLED_PREFIX))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Transport;
+
+    #[test]
+    fn disabled_route_is_recognized_after_relay_as_text() {
+        let disabled = Error::RouteDisabled {
+            agent: "a".into(),
+            transport: Transport::Private,
+            reason: "blocked".into(),
+        };
+        assert!(disabled.is_route_disabled());
+        assert!(Error::Remote(disabled.to_string()).is_route_disabled());
+        assert!(!Error::Remote("unknown agent `a`".into()).is_route_disabled());
+    }
+}

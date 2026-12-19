@@ -113,7 +113,7 @@ async fn oversized_history_returns_complete_error() {
     exercise(server, ledger, async {
         let client = Client::new(socket);
         assert!(matches!(client.history(HistoryQuery::default()).await,
-            Err(Error::Remote(message)) if message == "history reply exceeds 16777216 bytes; lower --limit or narrow --search"));
+            Err(Error::Remote(message)) if message == "history reply exceeds 16777216 bytes; narrow the history query: lower the limit or add a search term"));
     }).await;
 }
 

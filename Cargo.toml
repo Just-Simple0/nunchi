@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/providers", "crates/cli"]
+members = ["crates/core", "crates/providers", "crates/cli", "crates/mcp"]
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 nunchi-core = { path = "crates/core" }
 nunchi-providers = { path = "crates/providers" }
+nunchi-mcp = { path = "crates/mcp" }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -21,7 +22,9 @@ regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "json", "form"] }
 sha2 = "0.10"
 clap = { version = "4", features = ["derive"] }
+rmcp = { version = "3.16", default-features = false, features = ["server", "macros", "transport-io"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
