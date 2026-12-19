@@ -64,7 +64,7 @@ async fn main() -> ExitCode {
     match run(Cli::parse()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("nunchi: {err:#}");
+            eprintln!("nunchi: {}", terminal_text(&format!("{err:#}")));
             ExitCode::FAILURE
         }
     }
@@ -80,7 +80,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 let caps = agent.capabilities;
                 println!(
                     "{}\tdelivery={} transport={} wakeable={}",
-                    agent.id,
+                    terminal_text(&agent.id),
                     caps.delivery.as_str(),
                     caps.transport.as_str(),
                     caps.wakeable
@@ -127,10 +127,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!(
                     "{}\t{}\t{}\t{}\t{}",
                     event.seq,
-                    event.agent,
-                    event.task_id,
+                    terminal_text(&event.agent),
+                    terminal_text(&event.task_id),
                     event.kind.as_str(),
-                    event.text
+                    terminal_text(&event.text)
                 );
             }
             Ok(())
@@ -167,11 +167,41 @@ async fn daemon(home: &Path) -> anyhow::Result<()> {
 }
 
 fn print_task(task: &Task) {
-    println!("{}\t{}\t{}", task.id, task.agent, task.state.as_str());
+    println!(
+        "{}\t{}\t{}",
+        terminal_text(&task.id),
+        terminal_text(&task.agent),
+        task.state.as_str()
+    );
     if let Some(result) = &task.result {
-        println!("{result}");
+        println!("{}", terminal_text(result));
     }
     if let Some(error) = &task.error {
-        println!("error: {error}");
+        println!("error: {}", terminal_text(error));
+    }
+}
+
+fn terminal_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_control() && !matches!(ch, '\n' | '\t') {
+            output.extend(ch.escape_default());
+        } else {
+            output.push(ch);
+        }
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_text;
+
+    #[test]
+    fn terminal_escapes_controls_but_preserves_unicode_and_layout() {
+        assert_eq!(
+            terminal_text("테스트\x1b[34m파랑\x1b[0m\r\x07\x7f\u{9b}\n\t🌊"),
+            "테스트\\u{1b}[34m파랑\\u{1b}[0m\\r\\u{7}\\u{7f}\\u{9b}\n\t🌊"
+        );
     }
 }
