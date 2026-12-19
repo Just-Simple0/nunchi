@@ -31,6 +31,20 @@ pub(crate) struct Delta {
     pub(crate) card_states: Vec<(String, String)>,
     /// Stored pending cards that this delta closed, including ones from earlier tasks.
     pub(crate) closed: Vec<(String, ApprovalOutcome)>,
+    /// The word of a room notice that signalled a suspension or restriction. The notice
+    /// itself is not an entry; the caller emits the rest of the delta, then stops.
+    pub(crate) suspended: Option<String>,
+}
+
+impl Delta {
+    /// The block a suspension notice in this delta calls for.
+    pub(crate) fn block(&self) -> Option<ProviderError> {
+        self.suspended.as_ref().map(|word| ProviderError::Blocked {
+            reason: format!(
+                "a Pickle room notice signalled a suspension or restriction (`{word}`)"
+            ),
+        })
+    }
 }
 
 const ROOM: &str = "room";
@@ -79,7 +93,8 @@ impl<'a> Room<'a> {
 
     /// Messages after the cursor; stores the cards, then advances the cursor, so a card
     /// is never left behind a stored cursor. A room notice that signals a suspension or
-    /// restriction is a block, not a reply.
+    /// restriction is not a reply but `Delta::suspended`; the rest of the delta is kept,
+    /// since the stored cursor never fetches it again.
     pub(crate) async fn fetch(&self) -> Result<Delta, ProviderError> {
         let after = self.state.get(CURSOR).await?.unwrap_or_else(|| "0".into());
         let path = format!("/api/rooms/{}/history/delta?after_seq={after}", self.id);
@@ -93,7 +108,17 @@ impl<'a> Room<'a> {
         let next = integer(delta.get("next_after"))
             .filter(|&next| next != 0)
             .or_else(|| items.last().and_then(|item| integer(item.get("seq"))));
-        let entries: Vec<Entry> = items.iter().filter_map(normalize).collect();
+        let mut suspended = None;
+        let entries: Vec<Entry> = items
+            .iter()
+            .filter_map(|item| match suspension_notice(item) {
+                Some(word) => {
+                    suspended.get_or_insert(word);
+                    None
+                }
+                None => normalize(item),
+            })
+            .collect();
         let card_states = cards::states(&delta);
         let opened = entries
             .iter()
@@ -106,17 +131,11 @@ impl<'a> Room<'a> {
         if let (Some(next), false) = (next, items.is_empty()) {
             self.state.set(CURSOR, &next.to_string()).await?;
         }
-        if let Some(word) = items.iter().find_map(suspension_notice) {
-            return Err(ProviderError::Blocked {
-                reason: format!(
-                    "a Pickle room notice signalled a suspension or restriction (`{word}`)"
-                ),
-            });
-        }
         Ok(Delta {
             entries,
             card_states,
             closed,
+            suspended,
         })
     }
 

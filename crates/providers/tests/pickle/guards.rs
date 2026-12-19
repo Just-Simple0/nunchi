@@ -4,12 +4,12 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use nunchi_core::Error;
-use nunchi_core::model::{ApprovalKind, ApprovalState, TaskState};
+use nunchi_core::model::{ApprovalKind, ApprovalState, EventKind, TaskState};
 use nunchi_providers::pickle::keychain::SecretStore;
 use serde_json::json;
 
-use crate::fake::{Backend, Failure, HEAD_SEQ, assistant};
-use crate::rig::{Rig, failing_post, hub, items, rig, rig_with, run, scripted};
+use crate::fake::{Backend, Failure, HEAD_SEQ, Step, assistant};
+use crate::rig::{Rig, failing_post, history, hub, items, rig, rig_with, run, scripted};
 
 #[tokio::test]
 async fn unrecognised_refusals_block_the_route_instead_of_asking_for_login() {
@@ -261,10 +261,11 @@ async fn sync_without_a_character_room_never_falls_back_to_another_room() {
 
 #[tokio::test]
 async fn suspension_notice_in_the_room_disables_the_route_once() {
-    let notice = json!({"seq": HEAD_SEQ + 1, "role": "system", "notice": "계정이 정지되었습니다"});
+    let late = json!({"seq": HEAD_SEQ + 1, "role": "assistant", "text": "늦은 답"});
+    let notice = json!({"seq": HEAD_SEQ + 2, "role": "system", "notice": "계정이 정지되었습니다"});
     let rig = rig(
         Backend {
-            messages: vec![notice],
+            messages: vec![late, notice],
             ..Backend::default()
         },
         "",
@@ -284,6 +285,12 @@ async fn suspension_notice_in_the_room_disables_the_route_once() {
         Err(Error::RouteDisabled { .. })
     ));
     assert_eq!(rig.backend.lock().unwrap().post_attempts, 0);
+    let events = history(&rig.hub).await;
+    assert!(
+        events.contains(&(EventKind::Progress, "[이전 작업의 늦은 답] 늦은 답".into())),
+        "{events:?}"
+    );
+    assert!(!events.iter().any(|(_, text)| text.contains("계정이")));
 
     // The notice is behind the stored cursor, so it does not block the route again.
     rig.hub
@@ -302,6 +309,46 @@ async fn suspension_notice_in_the_room_disables_the_route_once() {
         done.error
     );
     assert_eq!(rig.backend.lock().unwrap().posts, ["after".to_owned()]);
+}
+
+#[tokio::test]
+async fn suspension_notice_still_records_the_rest_of_its_delta() {
+    let card =
+        json!({"role": "agent_request", "request": {"kind": "card", "question": "결제할까요?"}});
+    let rig = rig(
+        scripted(vec![
+            items(vec![card]),
+            Step {
+                items: vec![
+                    json!({"role": "subagent", "title": "결제"}),
+                    assistant("결제를 마쳤어요"),
+                    json!({"role": "system", "notice": "계정 이용이 제한되었습니다"}),
+                ],
+                card_states: vec![json!({"seq": HEAD_SEQ + 1, "state": "answered"})],
+            },
+        ]),
+        "",
+    )
+    .await;
+    let done = run(&rig.hub, "결제해 줘").await;
+    assert_eq!(done.state, TaskState::Failed);
+    let block = rig.hub.routes().await.unwrap()[0].disabled.clone().unwrap();
+    assert!(block.reason.contains("`제한`"), "{}", block.reason);
+    let approvals = rig.hub.approvals(false).await.unwrap();
+    assert_eq!(
+        (approvals.len(), approvals[0].state),
+        (1, ApprovalState::Answered)
+    );
+    let events = history(&rig.hub).await;
+    assert!(
+        events.contains(&(EventKind::Progress, "작업 위임: 결제".into()))
+            && events.contains(&(
+                EventKind::Progress,
+                "[정지 전 받은 답] 결제를 마쳤어요".into()
+            )),
+        "{events:?}"
+    );
+    assert!(!events.iter().any(|(_, text)| text.contains("계정 이용")));
 }
 
 async fn assert_held(rig: &Rig, posts_before: usize) -> nunchi_core::model::Task {

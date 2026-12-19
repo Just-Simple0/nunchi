@@ -27,7 +27,9 @@ pub(crate) async fn run(
     let room = Room::open(session, sink.state()).await?;
     // Pickle pairs replies with prompts only by order, so anything that arrived since
     // the last task belongs to it; keep it in history without counting it here.
+    // A suspension notice stops the task only after the rest of its delta is recorded.
     let backlog = room.fetch().await?;
+    let block = backlog.block();
     for entry in backlog.entries {
         match entry {
             Entry::Progress(text) | Entry::Reply(text) => sink.emit(ProviderEvent::Progress(
@@ -43,8 +45,17 @@ pub(crate) async fn run(
     }
     // A new prompt would be read as the answer to a card still open in the app, whether
     // it showed up now or in an earlier task, so it is not sent.
-    if let Some(request) = room.open_card().await? {
-        sink.emit(ProviderEvent::Approval(request))?;
+    let held = match room.open_card().await? {
+        Some(request) => {
+            sink.emit(ProviderEvent::Approval(request))?;
+            true
+        }
+        None => false,
+    };
+    if let Some(block) = block {
+        return Err(block);
+    }
+    if held {
         return Err(ProviderError::Failed(
             "not sent: an approval card from an earlier exchange is still open in the Pickle \
              app; answer it there first"
@@ -56,10 +67,25 @@ pub(crate) async fn run(
     let mut watch = Watch::new(clean(prompt), Instant::now(), settings);
     loop {
         tokio::time::sleep(settings.poll_interval).await;
-        let delta = room.fetch().await?;
+        let fetched = room.fetch().await;
         let now = Instant::now();
-        for event in watch.absorb(delta, now) {
-            sink.emit(event)?;
+        let block = match fetched {
+            Ok(delta) => {
+                let block = delta.block();
+                for event in watch.absorb(delta, now) {
+                    sink.emit(event)?;
+                }
+                block
+            }
+            Err(blocked @ ProviderError::Blocked { .. }) => Some(blocked),
+            Err(error) => return Err(error),
+        };
+        // A blocked task never reaches its verdict, so its answers are kept as progress.
+        if let Some(block) = block {
+            if let Some(event) = watch.replies_so_far() {
+                sink.emit(event)?;
+            }
+            return Err(block);
         }
         if let Some(events) = watch.verdict(now) {
             for event in events {
@@ -157,19 +183,29 @@ impl<'s> Watch<'s> {
         if !self.open_cards.is_empty() {
             return None;
         }
-        let replies: Vec<&str> = self
-            .seen
-            .iter()
-            .filter_map(|seen| match seen {
-                Seen::Reply(text) => Some(text.as_str()),
-                Seen::Progress | Seen::Card => None,
-            })
-            .collect();
+        let replies = self.replies();
         let quiet = now.duration_since(self.last_change) >= self.settings.quiet;
         if !replies.is_empty() && quiet && !still_working(&self.seen) {
             return Some(vec![ProviderEvent::Reply(replies.join("\n\n"))]);
         }
         (now >= self.deadline).then(|| vec![ProviderEvent::Failed("timeout".into())])
+    }
+
+    /// The answers collected so far, for a task stopped before its verdict.
+    pub(crate) fn replies_so_far(&self) -> Option<ProviderEvent> {
+        let replies = self.replies();
+        (!replies.is_empty())
+            .then(|| ProviderEvent::Progress(format!("[정지 전 받은 답] {}", replies.join("\n\n"))))
+    }
+
+    fn replies(&self) -> Vec<&str> {
+        self.seen
+            .iter()
+            .filter_map(|seen| match seen {
+                Seen::Reply(text) => Some(text.as_str()),
+                Seen::Progress | Seen::Card => None,
+            })
+            .collect()
     }
 }
 
