@@ -90,6 +90,7 @@ pub struct Event {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HistoryQuery {
     pub agent: Option<String>,
     pub search: Option<String>,

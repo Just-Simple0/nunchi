@@ -1,6 +1,6 @@
 //! Daemon IPC: one newline-delimited JSON request and one reply per Unix-socket connection.
 
-use std::fs::Permissions;
+use std::fs::{File, Permissions, TryLockError};
 use std::future::Future;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -18,13 +18,13 @@ use crate::{Error, Result};
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Longest single `wait`, so a client cannot hold a connection open forever.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
-const MAX_REQUEST_BYTES: u64 = 1 << 20;
-const MAX_REPLY_BYTES: u64 = 16 << 20;
+const MAX_REQUEST_BYTES: usize = 1 << 20;
+const MAX_REPLY_BYTES: usize = 16 << 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Agents,
+    Agents {},
     Ask { agent: String, prompt: String },
     Status { task_id: String },
     Wait { task_id: String, timeout_ms: u64 },
@@ -41,6 +41,7 @@ pub enum Reply {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Envelope<T> {
     v: u32,
     body: T,
@@ -50,6 +51,7 @@ pub struct Server {
     listener: UnixListener,
     path: PathBuf,
     socket: std::fs::Metadata,
+    _lock: File,
 }
 
 fn remove_same_socket(path: &Path, original: &std::fs::Metadata) -> std::io::Result<()> {
@@ -65,6 +67,14 @@ fn remove_same_socket(path: &Path, original: &std::fs::Metadata) -> std::io::Res
 
 impl Server {
     pub async fn bind(path: &Path) -> Result<Self> {
+        let lock = File::options()
+            .create(true)
+            .append(true)
+            .open(path.with_file_name("daemon.lock"))?;
+        lock.try_lock().map_err(|err| match err {
+            TryLockError::WouldBlock => Error::Config("a daemon is already running".into()),
+            TryLockError::Error(err) => Error::Io(err),
+        })?;
         if let Ok(existing) = std::fs::symlink_metadata(path) {
             if !existing.file_type().is_socket() {
                 return Err(Error::Config(format!("not a socket: {}", path.display())));
@@ -89,6 +99,7 @@ impl Server {
             listener,
             path: path.to_owned(),
             socket,
+            _lock: lock,
         })
     }
 
@@ -118,38 +129,61 @@ impl Server {
 }
 
 async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
-    let (read, mut write) = stream.into_split();
-    let mut line = String::new();
-    if BufReader::new(read.take(MAX_REQUEST_BYTES))
-        .read_line(&mut line)
+    let (mut read, mut write) = stream.into_split();
+    let mut line = Vec::new();
+    if BufReader::new((&mut read).take(const { MAX_REQUEST_BYTES as u64 }))
+        .read_until(b'\n', &mut line)
         .await?
         == 0
     {
         return Ok(());
     }
-    let reply = match serde_json::from_str::<Envelope<Request>>(&line) {
-        Ok(envelope) if envelope.v == PROTOCOL_VERSION => dispatch(hub, envelope.body).await,
-        Ok(envelope) => Reply::Error(format!(
-            "unsupported protocol version {} (daemon speaks {PROTOCOL_VERSION})",
-            envelope.v
-        )),
-        Err(err) => Reply::Error(format!("malformed request: {err}")),
+    let reply = if !line.ends_with(b"\n") {
+        Reply::Error(if line.len() == MAX_REQUEST_BYTES {
+            format!("request exceeds {MAX_REQUEST_BYTES} bytes")
+        } else {
+            "request must end with a newline".into()
+        })
+    } else {
+        match serde_json::from_slice::<Envelope<Request>>(&line) {
+            Ok(envelope) if envelope.v == PROTOCOL_VERSION => dispatch(hub, envelope.body).await,
+            Ok(envelope) => Reply::Error(format!(
+                "unsupported protocol version {} (daemon speaks {PROTOCOL_VERSION})",
+                envelope.v
+            )),
+            Err(err) => Reply::Error(format!("malformed request: {err}")),
+        }
     };
-    write_line(
-        &mut write,
-        &Envelope {
-            v: PROTOCOL_VERSION,
-            body: reply,
-        },
-    )
-    .await?;
+    let mut bytes = encode_line(&reply)?;
+    if bytes.len() > MAX_REPLY_BYTES {
+        let message = match reply {
+            Reply::History(_) => format!(
+                "history reply exceeds {MAX_REPLY_BYTES} bytes; lower --limit or narrow --search"
+            ),
+            Reply::Task(_) | Reply::Agents(_) | Reply::Error(_) => {
+                format!("reply exceeds {MAX_REPLY_BYTES} bytes")
+            }
+        };
+        bytes = encode_line(&Reply::Error(message))?;
+    }
+    write.write_all(&bytes).await?;
     write.shutdown().await?;
+    if !line.ends_with(b"\n") && line.len() == MAX_REQUEST_BYTES {
+        // Let a peer finish writing its frame without a broken pipe masking the error.
+        let mut discard = [0; 8192];
+        loop {
+            let n = read.read(&mut discard).await?;
+            if n == 0 || discard[..n].contains(&b'\n') {
+                break;
+            }
+        }
+    }
     Ok(())
 }
 
 async fn dispatch(hub: &Hub, request: Request) -> Reply {
     let reply = match request {
-        Request::Agents => Ok(Reply::Agents(hub.agents())),
+        Request::Agents {} => Ok(Reply::Agents(hub.agents())),
         Request::Ask { agent, prompt } => hub.submit(&agent, &prompt).map(Reply::Task),
         Request::Status { task_id } => hub.task(&task_id).map(Reply::Task),
         Request::Wait {
@@ -175,7 +209,7 @@ impl Client {
     }
 
     pub async fn agents(&self) -> Result<Vec<AgentInfo>> {
-        match self.call(&Request::Agents).await? {
+        match self.call(&Request::Agents {}).await? {
             Reply::Agents(agents) => Ok(agents),
             other => Err(unexpected(&other)),
         }
@@ -220,6 +254,12 @@ impl Client {
     }
 
     async fn call(&self, request: &Request) -> Result<Reply> {
+        let bytes = encode_line(request)?;
+        if bytes.len() > MAX_REQUEST_BYTES {
+            return Err(Error::Protocol(format!(
+                "request exceeds {MAX_REQUEST_BYTES} bytes"
+            )));
+        }
         let stream = UnixStream::connect(&self.socket)
             .await
             .map_err(|err| match err.kind() {
@@ -229,17 +269,10 @@ impl Client {
                 _ => err.into(),
             })?;
         let (read, mut write) = stream.into_split();
-        write_line(
-            &mut write,
-            &Envelope {
-                v: PROTOCOL_VERSION,
-                body: request,
-            },
-        )
-        .await?;
+        write.write_all(&bytes).await?;
 
         let mut line = String::new();
-        BufReader::new(read.take(MAX_REPLY_BYTES))
+        BufReader::new(read.take(const { MAX_REPLY_BYTES as u64 }))
             .read_line(&mut line)
             .await?;
         let envelope: Envelope<Reply> = serde_json::from_str(&line).map_err(protocol_error)?;
@@ -256,14 +289,14 @@ impl Client {
     }
 }
 
-async fn write_line<T: Serialize>(
-    write: &mut tokio::net::unix::OwnedWriteHalf,
-    value: &T,
-) -> Result<()> {
-    let mut bytes = serde_json::to_vec(value).map_err(protocol_error)?;
+fn encode_line<T: Serialize>(body: &T) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(&Envelope {
+        v: PROTOCOL_VERSION,
+        body,
+    })
+    .map_err(protocol_error)?;
     bytes.push(b'\n');
-    write.write_all(&bytes).await?;
-    Ok(())
+    Ok(bytes)
 }
 
 fn protocol_error(err: serde_json::Error) -> Error {

@@ -146,10 +146,10 @@ async fn daemon(home: &Path) -> anyhow::Result<()> {
         )
         .init();
     nunchi_core::prepare_home(home).with_context(|| format!("preparing {}", home.display()))?;
-    let ledger = Ledger::open(&nunchi_core::ledger_path(home))?;
-    let hub = Arc::new(Hub::new(ledger, nunchi_providers::builtin())?);
     let socket = nunchi_core::socket_path(home);
     let server = Server::bind(&socket).await?;
+    let ledger = Ledger::open(&nunchi_core::ledger_path(home))?;
+    let hub = Arc::new(Hub::new(ledger, nunchi_providers::builtin())?);
     let mut terminate =
         signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
     let mut interrupt = signal(SignalKind::interrupt()).context("installing the SIGINT handler")?;
