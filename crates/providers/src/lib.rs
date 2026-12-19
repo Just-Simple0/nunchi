@@ -1,3 +1,6 @@
+pub mod pickle;
+
+use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -7,14 +10,20 @@ use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, Pr
 use nunchi_core::{Error, Result};
 
 /// Registers one adapter per agent, choosing each configured agent's transport.
-/// `echo` is always registered; a config entry for an unknown agent or a transport
-/// the agent does not offer is a config error.
-pub fn build(config: &Config) -> Result<Vec<Arc<dyn Provider>>> {
-    let providers: Vec<Arc<dyn Provider>> = vec![Arc::new(Echo)];
+/// `echo` is always registered; other agents only when configured (Pickle's private
+/// transport carries a terms-of-service risk, so it is opt-in). A config entry for an
+/// unknown agent or a transport the agent does not offer is a config error.
+pub fn build(config: &Config, home: &Path) -> Result<Vec<Arc<dyn Provider>>> {
+    let mut providers: Vec<Arc<dyn Provider>> = vec![Arc::new(Echo)];
     for (id, agent) in &config.agents {
         match (id.as_str(), agent.transport) {
             ("echo", Transport::Local) => {}
-            ("echo", transport) => return Err(unsupported(id, transport)),
+            ("pickle", Transport::Private) => providers.push(Arc::new(pickle::Pickle::new(
+                pickle::Settings::parse(&agent.extra)?,
+                Arc::new(pickle::keychain::Keychain),
+                home,
+            )?)),
+            ("echo" | "pickle", transport) => return Err(unsupported(id, transport)),
             _ => {
                 return Err(Error::Config(format!(
                     "unknown agent `{id}` in config.toml"
@@ -23,6 +32,32 @@ pub fn build(config: &Config) -> Result<Vec<Arc<dyn Provider>>> {
         }
     }
     Ok(providers)
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoginError {
+    #[error("unsupported: agent `{0}` has no login command")]
+    Unsupported(String),
+    #[error(transparent)]
+    Usage(#[from] clap::Error),
+    #[error("{0}")]
+    Failed(String),
+}
+
+/// Logs in to an agent from the CLI process; `args` are the agent's own login flags.
+/// The result goes to the OS secret store only, never to the daemon.
+pub async fn login(agent: &str, args: &[String], home: &Path) -> Result<(), LoginError> {
+    match agent {
+        "pickle" => pickle::login::login(args, home).await,
+        _ => Err(LoginError::Unsupported(agent.to_owned())),
+    }
+}
+
+pub async fn logout(agent: &str, home: &Path) -> Result<(), LoginError> {
+    match agent {
+        "pickle" => pickle::login::logout(home).await,
+        _ => Err(LoginError::Unsupported(agent.to_owned())),
+    }
 }
 
 fn unsupported(agent: &str, transport: Transport) -> Error {
@@ -61,7 +96,7 @@ mod tests {
     use super::*;
 
     fn ids(config: &str) -> Result<Vec<String>> {
-        let providers = build(&Config::parse(config)?)?;
+        let providers = build(&Config::parse(config)?, Path::new("/nonexistent"))?;
         Ok(providers.iter().map(|p| p.id().to_owned()).collect())
     }
 
@@ -72,6 +107,20 @@ mod tests {
             ids("[agents.echo]\ntransport = \"local\"").unwrap(),
             ["echo"]
         );
+    }
+
+    #[test]
+    fn pickle_is_registered_only_when_opted_in() {
+        assert_eq!(
+            ids("[agents.pickle]\ntransport = \"private\"").unwrap(),
+            ["echo", "pickle"]
+        );
+        for config in [
+            "[agents.pickle]\ntransport = \"slack\"",
+            "[agents.pickle]\ntransport = \"private\"\nquiet = 1",
+        ] {
+            assert!(matches!(ids(config), Err(Error::Config(_))), "{config}");
+        }
     }
 
     #[test]

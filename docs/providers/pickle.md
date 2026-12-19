@@ -110,6 +110,31 @@
 - 실제 계정 검증(완료 조건): 사용자가 로그인 → `nunchi ask --wait pickle "..."` → 원장에 기록됐는지 확인.
   인증번호 입력이 필요해서 사용자와 같이 해.
 
+## 구현 메모: 설계와 다른 점 (2026-12-19)
+- 파일 나누기: 파일당 250줄 기준을 지키려고 `api`·`session`·`room`·`mod` 외에 `keychain`(보관소), `text`(sanitize·scrub),
+  `settings`(설정 키), `turn`(완료 판정), `login`·`kakao`·`handler`(로그인)로 나눴어.
+- 설정 키: `app_version`, `app_build`, `poll_interval_secs`, `quiet_secs`, `max_wait_secs`, `card_ttl_secs`, `base_url`.
+  `base_url`은 운영 주소나 http 루프백만 받아. 설정을 고쳐서 토큰을 다른 곳으로 보내지 못하게 하려는 거야.
+  모르는 키는 데몬 시작 오류야. `nunchi_providers::build`에 `home` 인자를 더했어(잠금 파일 위치 때문).
+- 로그인 디스패치: `nunchi login <agent> [옵션]`은 `nunchi_providers::login`이 처리해. 로그인이 없는 비서는 "unsupported" 오류를 돌려줘.
+  로그인도 `[agents.pickle]`(private일 때)의 앱 버전·주소 설정을 따라.
+- Kakao 처리기 전환: oheasy는 CoreFoundation FFI를 쓰지만, unsafe 코드 없이 하려고 JXA(`osascript`)로
+  `LSCopyDefaultHandlerForURLScheme`·`LSSetDefaultHandlerForURLScheme`을 불러. 처리기 앱은 `$NUNCHI_HOME/NunchiKakaoLogin.app`이야.
+  리다이렉트 주소는 `$NUNCHI_HOME/kakao-redirect.txt`(0600)에 잠깐 쓰고, 읽은 뒤 바로 지워.
+  이전 처리기는 `kakao-handler.txt`에 기록해. 로그인이 중간에 끊기면 다음 로그인에서 되돌려. 주소를 붙여 넣는 방법도 같이 받아.
+- 정지 신호 공유: `AtomicBool` 대신 세대 카운터를 써. 정지 신호 전에 대기열에 있던 작업은 보내지 않고 실패해.
+  사람이 경로를 다시 켠 뒤 들어온 작업은 데몬을 재시작하지 않아도 통과해. `AtomicBool`은 한 번 켜지면 재시작 전까지 남아.
+- 정지 신호 분류: `account_suspended` 말고도 오류 코드에 `suspend|banned|block|restrict|captcha|warning|locked|disabled|terminated|limit`가
+  들어 있으면 HTTP 상태와 상관없이 정지 신호로 봐. 오탐이면 사람이 다시 켜면 되고, 놓치면 계정이 위험해서야.
+  실제 코드 목록은 실계정에서 확인해야 해.
+- 늦은 답: 시간 초과 뒤에는 polling을 멈춰. 계속하면 직렬화가 깨져서야. 대신 다음 작업이 보내기 전에 쌓인 메시지를
+  `[이전 작업의 늦은 답] …` Progress로 그 작업의 history에 남겨. 그래서 늦은 답이 다음 작업의 답으로 섞이지 않아.
+- 승인 카드와 전체 상한: 카드가 열려 있는 동안은 `max_wait`을 세지 않아. 카드가 닫히면 그때부터 상한을 다시 잡아.
+  카드 TTL(6시간)이 전체 상한(30분)보다 길어서, 그렇게 하지 않으면 카드 만료 규칙이 동작하지 않아.
+- JWT: 응답의 `exp`를 읽지 않고 발급 시각부터 300초로 봐. 만료 60초 전에 갱신해. `user_id`는 문자열로 저장해.
+- `SinkClosed`: Hub가 종료할 때 send 작업을 abort하므로 core 밖 테스트로는 이 경로를 만들 수 없어. polling 루프는 emit 오류를 `?`로
+  돌려줘서 멈추고, 테스트는 종료 뒤 polling이 멈추고 대기열이 풀리는지로 확인해.
+
 ## 9. 작업 나누기(워커)
 1. core 범용 변경: 상태, 승인, routes, provider_state, `Blocked`, `spawn_blocking`, emit 수정 + `nunchi route|approvals` + config 로딩.
 2. Pickle 어댑터: api/session/room/mod, Keychain, 로그인 CLI. 1번의 인터페이스에 맞춰 작업해.

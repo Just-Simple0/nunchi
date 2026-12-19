@@ -72,6 +72,15 @@ enum Command {
         #[command(subcommand)]
         command: RouteCommand,
     },
+    /// Log in to an agent; the session goes to the OS keychain (e.g. `login pickle --phone`)
+    Login {
+        agent: String,
+        /// The agent's login options; see `nunchi login <agent> --help`
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Revoke an agent's session and delete it from the OS keychain
+    Logout { agent: String },
 }
 
 #[derive(Subcommand)]
@@ -186,6 +195,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             RouteCommand::List => route::list(&client).await,
             RouteCommand::Enable { agent } => route::enable(&client, &agent).await,
         },
+        Command::Login { agent, args } => {
+            match nunchi_providers::login(&agent, &args, &home).await {
+                Err(nunchi_providers::LoginError::Usage(usage)) => usage.exit(),
+                result => Ok(result?),
+            }
+        }
+        Command::Logout { agent } => Ok(nunchi_providers::logout(&agent, &home).await?),
     }
 }
 
@@ -219,7 +235,7 @@ async fn daemon(home: &Path) -> anyhow::Result<()> {
     nunchi_core::prepare_home(home).with_context(|| format!("preparing {}", home.display()))?;
     let socket = nunchi_core::socket_path(home);
     let server = Server::bind(&socket).await?;
-    let providers = nunchi_providers::build(&Config::load(home)?)?;
+    let providers = nunchi_providers::build(&Config::load(home)?, home)?;
     let ledger = Ledger::open(&nunchi_core::ledger_path(home))?;
     let hub = Arc::new(Hub::new(ledger, providers)?);
     let mut terminate =

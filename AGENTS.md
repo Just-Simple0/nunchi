@@ -31,7 +31,7 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 ```
 nunchi/
 ├── crates/core/       # SQLite 원장, Hub, Provider trait, Unix 소켓 IPC
-├── crates/providers/  # 내장 echo 어댑터
+├── crates/providers/  # 내장 echo 어댑터, pickle/(비공개 API 어댑터·로그인·Keychain)
 ├── crates/cli/        # `nunchi daemon` 진입점과 CLI 클라이언트
 ├── crates/mcp/        # P2 예정: MCP 서버 (OMO·Claude Code·Codex용)
 ├── sidecars/          # P4 예정: 외부 브리지 프로세스 (예: dots-bridge)
@@ -114,4 +114,19 @@ nunchi agents  # 데몬이 없어서 "daemon is not running"과 종료 코드 1�
 #   [agents.<id>]
 #   transport = "private"   # local | private | slack | official. 나머지 키는 어댑터가 읽어.
 # 모르는 비서, 그 비서가 지원하지 않는 transport, 오타 난 섹션은 데몬 시작 오류(종료 코드 1)야.
+
+# Pickle(약관 제8조 위험, 설정했을 때만 등록돼): $NUNCHI_HOME/config.toml
+#   [agents.pickle]
+#   transport = "private"
+#   # 선택: app_version, app_build(CloudFront HTML 403이 나면 바꿔), poll_interval_secs(3),
+#   #       quiet_secs(15), max_wait_secs(1800), card_ttl_secs(21600)
+#   # base_url은 테스트 전용이야. http 루프백 주소만 받아. 모르는 키는 시작 오류야.
+# 로그인과 로그아웃은 CLI 프로세스에서 실행돼(데몬이 없어도 돼). 세션은 macOS Keychain
+# (service nunchi, account pickle-session)에만 저장해. 데몬이 다음 refresh 때 새 세션을 읽어.
+nunchi login pickle --phone 010-0000-0000  # SMS 인증번호를 입력받아. 409 phone_taken(kakao)이면 --kakao를 안내해.
+nunchi login pickle --kakao   # 브라우저 PKCE. 리다이렉트를 못 받으면 kakao...://oauth?code= 주소를 붙여 넣어.
+nunchi logout pickle          # revoke 뒤 Keychain 항목을 지워. 세션이 없으면 "no stored Pickle session"이야.
+nunchi login echo             # 로그인이 없는 비서는 "unsupported"와 종료 코드 1이야.
+# 확인: 루프백 가짜 서버(base_url)로 phone 로그인 → ask --wait pickle → 토큰 회전 → logout을 돌려 봤어.
+# 실제 Pickle 계정 검증은 아직이야(docs/providers/pickle.md 8절).
 ```

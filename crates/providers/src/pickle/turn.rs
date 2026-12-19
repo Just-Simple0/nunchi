@@ -1,0 +1,228 @@
+//! One task's round trip: send the prompt, poll the room, decide when Pickle is done.
+//!
+//! Completion rule (`still_working`) and the card TTL are ported from oheasy
+//! `rust/src/core.rs` (`still_working`, `wait`, `expire_cards`) at commit 90356628
+//! (MIT License, Copyright (c) 2026 fivetaku); see THIRD_PARTY_NOTICES.md.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use nunchi_core::model::ApprovalOutcome;
+use nunchi_core::provider::{ApprovalRequest, EventSink, ProviderError, ProviderEvent};
+use regex::Regex;
+use tokio::time::Instant;
+
+use super::room::{Delta, Entry, Room};
+use super::session::Session;
+use super::settings::Settings;
+use super::text::clean;
+
+pub(crate) async fn run(
+    session: &Session,
+    settings: &Settings,
+    prompt: &str,
+    sink: &EventSink,
+) -> Result<(), ProviderError> {
+    let room = Room::open(session, sink.state()).await?;
+    // Pickle pairs replies with prompts only by order, so anything that arrived since
+    // the last task belongs to it; keep it in history without counting it here.
+    for entry in room.fetch().await?.entries {
+        if let Entry::Progress(text) | Entry::Reply(text) = entry {
+            sink.emit(ProviderEvent::Progress(format!(
+                "[이전 작업의 늦은 답] {text}"
+            )))?;
+        }
+    }
+    room.post(prompt).await?;
+    sink.emit(ProviderEvent::Delivered)?;
+    let mut watch = Watch::new(clean(prompt), Instant::now(), settings);
+    loop {
+        tokio::time::sleep(settings.poll_interval).await;
+        let delta = room.fetch().await?;
+        let now = Instant::now();
+        for event in watch.absorb(delta, now) {
+            sink.emit(event)?;
+        }
+        if let Some(events) = watch.verdict(now) {
+            for event in events {
+                sink.emit(event)?;
+            }
+            return Ok(());
+        }
+    }
+}
+
+enum Seen {
+    Progress,
+    Reply(String),
+    Card,
+}
+
+pub(crate) struct Watch<'s> {
+    settings: &'s Settings,
+    echo: Option<String>,
+    seen: Vec<Seen>,
+    open_cards: BTreeMap<String, Instant>,
+    last_change: Instant,
+    deadline: Instant,
+}
+
+impl<'s> Watch<'s> {
+    pub(crate) fn new(prompt: String, now: Instant, settings: &'s Settings) -> Self {
+        Self {
+            settings,
+            echo: Some(prompt),
+            seen: Vec::new(),
+            open_cards: BTreeMap::new(),
+            last_change: now,
+            deadline: now + settings.max_wait,
+        }
+    }
+
+    pub(crate) fn absorb(&mut self, delta: Delta, now: Instant) -> Vec<ProviderEvent> {
+        let mut events = Vec::new();
+        for entry in delta.entries {
+            match entry {
+                Entry::Sent(text) => {
+                    if self.echo.as_ref() == Some(&text) {
+                        self.echo = None;
+                    }
+                    continue;
+                }
+                Entry::Progress(text) => {
+                    events.push(ProviderEvent::Progress(text));
+                    self.seen.push(Seen::Progress);
+                }
+                Entry::Reply(text) => self.seen.push(Seen::Reply(text)),
+                Entry::Card(card) => {
+                    if card.open && !self.open_cards.contains_key(&card.key) {
+                        self.open_cards.insert(card.key.clone(), now);
+                        events.push(ProviderEvent::Approval(ApprovalRequest {
+                            key: card.key,
+                            kind: card.kind,
+                            question: card.question,
+                            options: card.options,
+                        }));
+                    }
+                    self.seen.push(Seen::Card);
+                }
+            }
+            self.last_change = now;
+        }
+        for (key, state) in delta.card_states {
+            let Some(outcome) = outcome(&state) else {
+                continue;
+            };
+            if self.open_cards.remove(&key).is_some() {
+                events.push(ProviderEvent::ApprovalResolved { key, outcome });
+                self.last_change = now;
+                // Time spent waiting on the person does not count against the budget.
+                self.deadline = self.deadline.max(now + self.settings.max_wait);
+            }
+        }
+        events
+    }
+
+    /// The final events once the task is over, else `None`.
+    pub(crate) fn verdict(&self, now: Instant) -> Option<Vec<ProviderEvent>> {
+        if let Some((key, _)) = self
+            .open_cards
+            .iter()
+            .find(|(_, opened)| now.duration_since(**opened) >= self.settings.card_ttl)
+        {
+            return Some(vec![
+                ProviderEvent::ApprovalResolved {
+                    key: key.clone(),
+                    outcome: ApprovalOutcome::Expired,
+                },
+                ProviderEvent::Failed(format!(
+                    "approval {key} was not answered within {:?}",
+                    self.settings.card_ttl
+                )),
+            ]);
+        }
+        if !self.open_cards.is_empty() {
+            return None;
+        }
+        let replies: Vec<&str> = self
+            .seen
+            .iter()
+            .filter_map(|seen| match seen {
+                Seen::Reply(text) => Some(text.as_str()),
+                Seen::Progress | Seen::Card => None,
+            })
+            .collect();
+        let quiet = now.duration_since(self.last_change) >= self.settings.quiet;
+        if !replies.is_empty() && quiet && !still_working(&self.seen) {
+            return Some(vec![ProviderEvent::Reply(replies.join("\n\n"))]);
+        }
+        (now >= self.deadline).then(|| vec![ProviderEvent::Failed("timeout".into())])
+    }
+}
+
+/// `None` while the card still waits for the person.
+fn outcome(state: &str) -> Option<ApprovalOutcome> {
+    match state {
+        "" | "pending" => None,
+        "expired" => Some(ApprovalOutcome::Expired),
+        "superseded" | "cancelled" | "canceled" => Some(ApprovalOutcome::Superseded),
+        _ => Some(ApprovalOutcome::Answered),
+    }
+}
+
+/// Pickle is still busy when nothing came back, when a delegated job has no reply after
+/// it, or when every reply only announces a result ("정리해서 보내 드릴게요").
+fn still_working(seen: &[Seen]) -> bool {
+    static ANNOUNCE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(할게|줄게|올게|볼게|드릴게|할게요|줄게요|올게요|볼게요|드릴게요|하겠습니다|드리겠습니다)\s*[!.~]*\s*$")
+            .expect("announce rule")
+    });
+    if seen.is_empty() {
+        return true;
+    }
+    if let Some(last) = seen.iter().rposition(|s| matches!(s, Seen::Progress))
+        && !seen[last + 1..]
+            .iter()
+            .any(|s| matches!(s, Seen::Reply(_) | Seen::Card))
+    {
+        return true;
+    }
+    let mut replies = seen
+        .iter()
+        .filter_map(|s| match s {
+            Seen::Reply(text) => Some(text),
+            Seen::Progress | Seen::Card => None,
+        })
+        .peekable();
+    replies.peek().is_some()
+        && replies.all(|text| text.chars().count() < 120 && ANNOUNCE.is_match(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(text: &str) -> Seen {
+        Seen::Reply(text.into())
+    }
+
+    #[test]
+    fn announcements_and_unanswered_delegations_mean_still_working() {
+        assert!(still_working(&[]));
+        assert!(still_working(&[Seen::Progress]));
+        assert!(still_working(&[reply("정리해서 알려 드릴게요!")]));
+        assert!(!still_working(&[reply(
+            "식당 6곳을 찾았어요. 1) 고깃집 ..."
+        )]));
+        assert!(!still_working(&[Seen::Progress, reply("결과입니다")]));
+        assert!(still_working(&[reply("결과입니다"), Seen::Progress]));
+    }
+
+    #[test]
+    fn card_states_map_to_outcomes() {
+        assert_eq!(outcome("pending"), None);
+        assert_eq!(outcome("expired"), Some(ApprovalOutcome::Expired));
+        assert_eq!(outcome("superseded"), Some(ApprovalOutcome::Superseded));
+        assert_eq!(outcome("answered"), Some(ApprovalOutcome::Answered));
+    }
+}

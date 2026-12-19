@@ -1,0 +1,205 @@
+//! Where login secrets live. On macOS the login keychain, through Apple-signed
+//! `/usr/bin/security` so an unsigned dev build does not trigger a new access prompt on
+//! every rebuild. Values go base64-encoded over stdin (`security -i`), never in argv.
+//! There is deliberately no file fallback: a store that cannot write is an error.
+//!
+//! The `security -i` usage is ported from oheasy `rust/src/store.rs` at commit 90356628
+//! (MIT License, Copyright (c) 2026 fivetaku); see THIRD_PARTY_NOTICES.md.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+#[derive(Debug, thiserror::Error)]
+#[error("secret store: {0}")]
+pub struct StoreError(String);
+
+/// Secret strings keyed by account name; implementations block, so call them off the
+/// async runtime.
+pub trait SecretStore: Send + Sync + 'static {
+    fn get(&self, account: &str) -> Result<Option<String>, StoreError>;
+    fn set(&self, account: &str, value: &str) -> Result<(), StoreError>;
+    /// Returns whether an item existed.
+    fn delete(&self, account: &str) -> Result<bool, StoreError>;
+}
+
+/// The macOS login keychain, items under service `nunchi`.
+pub struct Keychain;
+
+/// Keeps secrets in process memory; for tests.
+#[derive(Default)]
+pub struct MemoryStore(Mutex<HashMap<String, String>>);
+
+impl SecretStore for MemoryStore {
+    fn get(&self, account: &str) -> Result<Option<String>, StoreError> {
+        Ok(self.lock().get(account).cloned())
+    }
+
+    fn set(&self, account: &str, value: &str) -> Result<(), StoreError> {
+        self.lock().insert(account.to_owned(), value.to_owned());
+        Ok(())
+    }
+
+    fn delete(&self, account: &str) -> Result<bool, StoreError> {
+        Ok(self.lock().remove(account).is_some())
+    }
+}
+
+impl MemoryStore {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.0.lock().unwrap_or_else(|err| err.into_inner())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+
+    use super::{Keychain, SecretStore, StoreError};
+
+    const SERVICE: &str = "nunchi";
+    const NOT_FOUND: i32 = 44;
+    /// `security -i` reads one command per line of about 4 KiB at most.
+    const MAX_ENCODED: usize = 3000;
+    const TIMEOUT: Duration = Duration::from_secs(60);
+
+    impl SecretStore for Keychain {
+        fn get(&self, account: &str) -> Result<Option<String>, StoreError> {
+            let args = [
+                "find-generic-password",
+                "-s",
+                SERVICE,
+                "-a",
+                checked(account)?,
+                "-w",
+            ];
+            let (code, out) = security(&args, None)?;
+            match code {
+                0 => {
+                    let bytes = STANDARD
+                        .decode(out.trim())
+                        .map_err(|_| StoreError("keychain item is not base64".into()))?;
+                    String::from_utf8(bytes)
+                        .map(Some)
+                        .map_err(|_| StoreError("keychain item is not UTF-8".into()))
+                }
+                NOT_FOUND => Ok(None),
+                code => Err(StoreError(format!("security find exited with {code}"))),
+            }
+        }
+
+        fn set(&self, account: &str, value: &str) -> Result<(), StoreError> {
+            let encoded = STANDARD.encode(value);
+            if encoded.len() > MAX_ENCODED {
+                return Err(StoreError("value too long for the keychain item".into()));
+            }
+            let line = format!(
+                "add-generic-password -U -s {SERVICE} -a {} -w {encoded}\n",
+                checked(account)?
+            );
+            match security(&["-i"], Some(&line))? {
+                (0, _) => Ok(()),
+                (code, _) => Err(StoreError(format!("security add exited with {code}"))),
+            }
+        }
+
+        fn delete(&self, account: &str) -> Result<bool, StoreError> {
+            let args = [
+                "delete-generic-password",
+                "-s",
+                SERVICE,
+                "-a",
+                checked(account)?,
+            ];
+            match security(&args, None)? {
+                (0, _) => Ok(true),
+                (NOT_FOUND, _) => Ok(false),
+                (code, _) => Err(StoreError(format!("security delete exited with {code}"))),
+            }
+        }
+    }
+
+    fn checked(account: &str) -> Result<&str, StoreError> {
+        let valid = !account.is_empty()
+            && account
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+        valid
+            .then_some(account)
+            .ok_or_else(|| StoreError("invalid account name".into()))
+    }
+
+    /// Runs `security` and returns its exit code and stdout. stderr is discarded because
+    /// it may echo the command line.
+    fn security(args: &[&str], stdin: Option<&str>) -> Result<(i32, String), StoreError> {
+        let mut child = Command::new("/usr/bin/security")
+            .args(args)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| StoreError(format!("cannot run /usr/bin/security: {err}")))?;
+        if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
+            pipe.write_all(input.as_bytes())
+                .map_err(|err| StoreError(format!("writing to security: {err}")))?;
+        }
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let reader = std::thread::spawn(move || {
+            let mut out = String::new();
+            stdout.read_to_string(&mut out).map(|_| out)
+        });
+        let deadline = Instant::now() + TIMEOUT;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Ok(None) => {
+                    // Best effort: the error below is what the caller acts on.
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(StoreError(
+                        "keychain did not answer; if a keychain prompt is open, choose \
+                         \"Always Allow\""
+                            .into(),
+                    ));
+                }
+                Err(err) => return Err(StoreError(format!("waiting for security: {err}"))),
+            }
+        };
+        let out = reader
+            .join()
+            .map_err(|_| StoreError("security output reader panicked".into()))?
+            .map_err(|err| StoreError(format!("reading security output: {err}")))?;
+        Ok((status.code().unwrap_or(-1), out))
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl SecretStore for Keychain {
+    fn get(&self, _: &str) -> Result<Option<String>, StoreError> {
+        Err(unsupported())
+    }
+
+    fn set(&self, _: &str, _: &str) -> Result<(), StoreError> {
+        Err(unsupported())
+    }
+
+    fn delete(&self, _: &str) -> Result<bool, StoreError> {
+        Err(unsupported())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn unsupported() -> StoreError {
+    StoreError("unsupported: no OS keychain on this platform".into())
+}
