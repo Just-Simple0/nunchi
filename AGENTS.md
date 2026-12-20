@@ -88,6 +88,7 @@ cargo build --workspace --locked
 cargo test --workspace --locked
 cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo fmt --all --check
+# CI(`.github/workflows/ci.yml`, job `rust`, macos-latest)가 PR과 main push마다 위 네 게이트를 똑같이 돌려.
 
 # 기본 원장과 소켓은 ~/.nunchi에 있어. 테스트할 땐 같은 셸에서 임시 홈을 공유해.
 # NUNCHI_HOME은 절대 경로로 지정해. 비워 두면 절대 경로인 HOME 아래의 .nunchi를 써.
