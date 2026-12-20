@@ -21,7 +21,7 @@ use crate::{Error, MAX_REPLY_BYTES, Result};
 pub const PROTOCOL_VERSION: u32 = 3;
 /// Longest single `wait`, so a client cannot hold a connection open forever.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
-const MAX_REQUEST_BYTES: usize = 1 << 20;
+pub(crate) const MAX_REQUEST_BYTES: usize = 1 << 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]

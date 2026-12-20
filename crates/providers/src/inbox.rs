@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use nunchi_core::config::AgentConfig;
-use nunchi_core::inbox::{DEFAULT_EXPIRE_SECS, Policy};
+use nunchi_core::inbox::{DEFAULT_EXPIRE_SECS, MAX_REPLY_TEXT_BYTES, Policy};
 use nunchi_core::model::{Capabilities, Delivery, Transport};
 use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError};
 use nunchi_core::{Error, Result};
@@ -60,15 +60,13 @@ impl Settings {
         if policy.max_claims == 0 {
             return Err(Error::Config("max_claims must be positive".into()));
         }
-        // Leave space for the HTTP body overhead and IPC envelope in a 1 MiB frame.
-        if listen_port == 0
-            || policy.lease_secs == 0
-            || policy.expire_secs == 0
-            || !(1..=(1 << 20) - 8192).contains(&policy.max_reply_bytes)
-        {
-            return Err(Error::Config(
-                "invalid inbox port, timeout or reply size".into(),
-            ));
+        if !(1..=MAX_REPLY_TEXT_BYTES).contains(&policy.max_reply_bytes) {
+            return Err(Error::Config(format!(
+                "max_reply_bytes must be in 1..={MAX_REPLY_TEXT_BYTES}"
+            )));
+        }
+        if listen_port == 0 || policy.lease_secs == 0 || policy.expire_secs == 0 {
+            return Err(Error::Config("invalid inbox port or timeout".into()));
         }
         Ok(Self {
             public_host,
@@ -124,6 +122,7 @@ mod tests {
         let valid = parse("public_host='PuB.Example'").unwrap();
         assert_eq!(valid.public_host, "pub.example");
         assert_eq!(valid.listen_port, 8787);
+        assert!(parse("public_host='x'\nmax_reply_bytes=173397").is_ok());
         assert_eq!(valid.policy.max_claims, 3);
         assert_eq!(
             parse("public_host='x'\nmax_claims=1")
@@ -154,6 +153,7 @@ mod tests {
             "max_claims=0",
             "max_claims=-1",
             "max_reply_bytes=0",
+            "max_reply_bytes=173398",
         ] {
             assert!(parse(&format!("public_host='x'\n{extra}")).is_err());
         }

@@ -8,6 +8,8 @@ use nunchi_providers::keychain::MemoryStore;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+mod reply_size;
+
 const PUBLIC: &str = "agent.example.org";
 const POLICY: Policy = Policy {
     max_claims: 3,
@@ -29,7 +31,7 @@ impl Probe {
     }
 }
 
-async fn exercise(client: Client, scenario: impl AsyncFnOnce(Probe)) {
+async fn exercise(client: Client, policy: Policy, scenario: impl AsyncFnOnce(Probe)) {
     let store = Arc::new(MemoryStore::default());
     let issuer = Token::new("alpha".into(), store.clone()).unwrap();
     let value = issuer.issue(false, false).unwrap();
@@ -39,7 +41,7 @@ async fn exercise(client: Client, scenario: impl AsyncFnOnce(Probe)) {
         Settings {
             public_host: PUBLIC.into(),
             listen_port: 8787,
-            policy: POLICY,
+            policy,
         },
         client,
     )
@@ -71,7 +73,7 @@ async fn exercise(client: Client, scenario: impl AsyncFnOnce(Probe)) {
 async fn ping_accepts_only_the_current_token_and_allowed_hosts() {
     let dir = tempfile::tempdir().unwrap();
     let client = Client::new(nunchi_core::socket_path(dir.path()));
-    exercise(client, async |p| {
+    exercise(client, POLICY, async |p| {
         let new = p.issuer.issue(true, false).unwrap();
         let cached = p.get(PING).bearer_auth(&p.value).send().await.unwrap();
         assert_eq!(cached.status(), 200);
@@ -140,7 +142,7 @@ async fn count_reads_only_this_agents_still_submitted_tasks_over_ipc() {
     let task = hub.submit("alpha", "next").await.unwrap();
     let (stop, shutdown) = oneshot::channel();
     let (result, ()) = tokio::join!(server.run(hub, async { shutdown.await.unwrap() }), async {
-        exercise(Client::new(socket), async |p| {
+        exercise(Client::new(socket), POLICY, async |p| {
             let url = format!("{}/v1/tasks/{}", p.base, task.id);
             let post = |action: &str| p.http.post(format!("{url}/{action}")).bearer_auth(&p.value);
             assert_eq!(
@@ -193,7 +195,7 @@ async fn count_reads_only_this_agents_still_submitted_tasks_over_ipc() {
 
 #[tokio::test]
 async fn duplicate_headers_methods_and_auth_limits() {
-    exercise(Client::new("/missing".into()), async |p| {
+    exercise(Client::new("/missing".into()), POLICY, async |p| {
         let valid = || p.get(PING).bearer_auth(&p.value);
         for (request, status) in [
             (valid().header(HOST, PUBLIC).header(HOST, PUBLIC), 421),
@@ -224,7 +226,7 @@ async fn duplicate_headers_methods_and_auth_limits() {
 
 #[tokio::test]
 async fn only_one_bootstrap_request_can_receive_the_token() {
-    exercise(Client::new("/missing".into()), async |p| {
+    exercise(Client::new("/missing".into()), POLICY, async |p| {
         let path = p.issuer.issue(false, true).unwrap();
         tokio::time::pause();
         tokio::time::advance(Duration::from_secs(30)).await;
