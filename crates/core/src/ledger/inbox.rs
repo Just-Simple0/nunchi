@@ -14,7 +14,8 @@ CREATE TABLE inbox (
     task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id),
     deadline INTEGER,
     lease TEXT,
-    claims INTEGER NOT NULL DEFAULT 0
+    max_claims INTEGER NOT NULL CHECK(max_claims > 0),
+    claims INTEGER NOT NULL DEFAULT 0 CHECK(claims BETWEEN 0 AND max_claims)
 );
 CREATE INDEX inbox_due ON inbox(deadline) WHERE deadline IS NOT NULL;
 CREATE INDEX tasks_queue ON tasks(agent,state,created_ms,id);
@@ -22,6 +23,8 @@ CREATE TABLE inbox_receipts (
     task_id TEXT NOT NULL REFERENCES inbox(task_id),
     key TEXT NOT NULL,
     state TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    lease TEXT NOT NULL,
     PRIMARY KEY(task_id,key)
 );";
 
@@ -59,19 +62,28 @@ impl Ledger {
 
 fn expire(conn: &Connection, now: i64) -> Result<bool> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {TASK_COLUMNS} FROM inbox JOIN tasks ON id=task_id WHERE deadline<=?1"
+        "SELECT {TASK_COLUMNS},claims,max_claims FROM inbox JOIN tasks ON id=task_id WHERE deadline<=?1"
     ))?;
     let due = stmt
-        .query_map([now], task_from_row)?
+        .query_map([now], |row| {
+            Ok((
+                task_from_row(row)?,
+                row.get::<_, u32>(8)?,
+                row.get::<_, u32>(9)?,
+            ))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let changed = !due.is_empty();
-    for task in due {
+    for (task, claims, max_claims) in due {
         conn.execute(
             "UPDATE inbox SET deadline=NULL,lease=NULL WHERE task_id=?1",
             [&task.id],
         )?;
         let event = match task.state {
             TaskState::Submitted => ProviderEvent::Failed("expired: not picked up".into()),
+            TaskState::Working if claims >= max_claims => {
+                ProviderEvent::Failed(format!("expired: lease expired {claims} times"))
+            }
             TaskState::Working => ProviderEvent::LeaseExpired,
             TaskState::InputRequired
             | TaskState::AwaitingApproval
@@ -87,6 +99,13 @@ struct Queue<'a> {
     conn: &'a Connection,
     now: i64,
     policy: Policy,
+}
+
+fn same_holder(header: Option<&str>, lease: &str, generation: u32) -> bool {
+    match header {
+        Some(id) => id == lease,
+        None => generation == 1,
+    }
 }
 
 impl Queue<'_> {
@@ -128,7 +147,7 @@ impl Queue<'_> {
                 Ok((
                     task_from_row(r)?,
                     r.get::<_, Option<String>>(8)?,
-                    r.get::<_, i64>(9)?,
+                    r.get::<_, u32>(9)?,
                 ))
             })
             .optional()?;
@@ -141,6 +160,7 @@ impl Queue<'_> {
                 id,
                 text: task.prompt,
                 state: task.state,
+                claims,
             }),
             Action::Claim(id) => {
                 if task.state.is_terminal() {
@@ -150,27 +170,33 @@ impl Queue<'_> {
                     return Ok(Outcome::Conflict);
                 }
                 let lease = uuid::Uuid::now_v7().to_string();
-                conn.execute(
-                    "UPDATE inbox SET deadline=?2,lease=?3,claims=claims+1 WHERE task_id=?1",
+                let claims = conn.query_row(
+                    "UPDATE inbox SET deadline=?2,lease=?3,claims=claims+1 WHERE task_id=?1 RETURNING claims",
                     params![id, deadline, lease],
+                    |row| row.get(0),
                 )?;
                 Ledger::append(conn, task, &ProviderEvent::Delivered, self.now)?;
                 Ok(Outcome::Claimed {
                     lease_expires_at: deadline,
                     lease,
+                    claims,
                 })
             }
             Action::Reply { id, lease, answer } => {
                 let key = answer.idempotency_key;
-                if let Some(state) = conn
+                if let Some((state, generation, saved_lease)) = conn
                     .query_row(
-                        "SELECT state FROM inbox_receipts WHERE task_id=?1 AND key=?2",
+                        "SELECT state,generation,lease FROM inbox_receipts WHERE task_id=?1 AND key=?2",
                         params![id, key],
-                        |r| r.get(0),
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)),
                     )
                     .optional()?
                 {
-                    return Ok(Outcome::Replied(state));
+                    return Ok(if same_holder(lease.as_deref(), &saved_lease, generation) {
+                        Outcome::Replied(state)
+                    } else {
+                        Outcome::Conflict
+                    });
                 }
                 if answer.text.len() > self.policy.max_reply_bytes {
                     return Ok(Outcome::TooLarge);
@@ -178,10 +204,11 @@ impl Queue<'_> {
                 if key.trim().is_empty() || key.len() > 256 {
                     return Ok(Outcome::InvalidKey);
                 }
-                // A headerless first holder can never write into a later generation.
+                let Some(current) = current.as_deref() else {
+                    return Ok(Outcome::Conflict);
+                };
                 if task.state != TaskState::Working
-                    || current.is_none()
-                    || (lease != current && (lease.is_some() || claims != 1))
+                    || !same_holder(lease.as_deref(), current, claims)
                 {
                     return Ok(Outcome::Conflict);
                 }
@@ -196,12 +223,12 @@ impl Queue<'_> {
                     params![
                         id,
                         (!answer.is_final).then_some(deadline),
-                        current.filter(|_| !answer.is_final)
+                        (!answer.is_final).then_some(current)
                     ],
                 )?;
                 conn.execute(
-                    "INSERT INTO inbox_receipts VALUES(?1,?2,?3)",
-                    params![id, key, next.state],
+                    "INSERT INTO inbox_receipts(task_id,key,state,generation,lease) VALUES(?1,?2,?3,?4,?5)",
+                    params![id, key, next.state, claims, current],
                 )?;
                 Ok(Outcome::Replied(next.state))
             }

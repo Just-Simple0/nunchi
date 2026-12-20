@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 
 const PUBLIC: &str = "agent.example.org";
 const POLICY: Policy = Policy {
+    max_claims: 3,
     lease_secs: 600,
     expire_secs: 86400,
     max_reply_bytes: 6,
@@ -156,6 +157,7 @@ async fn count_reads_only_this_agents_still_submitted_tasks_over_ipc() {
                     let claimed = post("claim").json(&json!({})).send().await.unwrap();
                     assert_eq!(claimed.status(), 200);
                     assert!(claimed.headers().contains_key(LEASE));
+                    assert_eq!(claimed.json::<Value>().await.unwrap()["claims"], 1);
                 }
                 let response = p.get(COUNT).bearer_auth(&p.value).send().await.unwrap();
                 assert_eq!(response.status(), 200);

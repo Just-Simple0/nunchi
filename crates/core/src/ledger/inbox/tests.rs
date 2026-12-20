@@ -4,6 +4,8 @@ use crate::inbox::Answer;
 use crate::ledger::{SCHEMA_V1, SCHEMA_V2, insert_task};
 use crate::model::{EventKind, HistoryQuery, Transport};
 
+mod redelivery;
+
 #[test]
 fn list_bounds_escaped_previews_without_truncating_count() {
     let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
@@ -26,6 +28,7 @@ fn list_bounds_escaped_previews_without_truncating_count() {
 }
 
 const POLICY: Policy = Policy {
+    max_claims: 3,
     lease_secs: 600,
     expire_secs: 86400,
     max_reply_bytes: 6,

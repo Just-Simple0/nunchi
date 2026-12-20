@@ -63,7 +63,7 @@ impl Token {
 
     pub fn for_home(agent: String, home: &Path) -> anyhow::Result<Self> {
         let mut token = Self::new(agent, Arc::new(Keychain))?;
-        std::fs::create_dir_all(home)?;
+        nunchi_core::prepare_home(home)?;
         let home = home.canonicalize()?;
         let default = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".nunchi"));
         if default.and_then(|d| d.canonicalize().ok()).as_deref() != Some(&home) {
@@ -195,29 +195,19 @@ mod tests {
     use super::*;
     use nunchi_providers::keychain::MemoryStore;
 
+    mod locking;
+
     #[test]
-    fn independent_consumers_share_the_file_lock_and_only_one_gets_the_token() {
-        let home = tempfile::tempdir().unwrap();
-        let path = home.path().join("inbox.lock");
-        let store = Arc::new(MemoryStore::default());
-        let issuer = Token::new("alpha".into(), store.clone()).unwrap();
-        let value = issuer.issue(false, false).unwrap();
-        let url = issuer.issue(false, true).unwrap();
-        let code = url.strip_prefix("/v1/bootstrap/").unwrap();
-        let start = std::sync::Barrier::new(2);
-        let consume = || {
-            let mut token = Token::new("alpha".into(), store.clone()).unwrap();
-            token.lock = Some(path.clone());
-            start.wait();
-            token.consume(code).unwrap()
-        };
-        let (a, b) = std::thread::scope(|scope| {
-            let first = scope.spawn(consume);
-            let second = scope.spawn(consume);
-            (first.join().unwrap(), second.join().unwrap())
-        });
-        assert!(path.is_file());
-        assert!(a.xor(b).as_ref() == Some(&value));
+    fn token_home_is_private_on_creation_and_reuse() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let mode = || home.metadata().unwrap().permissions().mode() & 0o777;
+        Token::for_home("alpha".into(), &home).unwrap();
+        assert_eq!(mode(), 0o700);
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Token::for_home("alpha".into(), &home).unwrap();
+        assert_eq!(mode(), 0o700);
     }
 
     #[test]

@@ -17,6 +17,7 @@ pub struct Settings {
 struct Options {
     public_host: String,
     listen_port: Option<u16>,
+    max_claims: Option<u32>,
     lease_secs: Option<u32>,
     expire_secs: Option<u32>,
     max_reply_bytes: Option<usize>,
@@ -51,10 +52,14 @@ impl Settings {
         }
         let listen_port = opts.listen_port.unwrap_or(8787);
         let policy = Policy {
+            max_claims: opts.max_claims.unwrap_or(3),
             lease_secs: opts.lease_secs.unwrap_or(600),
             expire_secs: opts.expire_secs.unwrap_or(86400),
             max_reply_bytes: opts.max_reply_bytes.unwrap_or(65536),
         };
+        if policy.max_claims == 0 {
+            return Err(Error::Config("max_claims must be positive".into()));
+        }
         // Leave space for the HTTP body overhead and IPC envelope in a 1 MiB frame.
         if listen_port == 0
             || policy.lease_secs == 0
@@ -119,6 +124,14 @@ mod tests {
         let valid = parse("public_host='PuB.Example'").unwrap();
         assert_eq!(valid.public_host, "pub.example");
         assert_eq!(valid.listen_port, 8787);
+        assert_eq!(valid.policy.max_claims, 3);
+        assert_eq!(
+            parse("public_host='x'\nmax_claims=1")
+                .unwrap()
+                .policy
+                .max_claims,
+            1
+        );
         for host in [
             "",
             "a..b",
@@ -138,6 +151,8 @@ mod tests {
             "listen_port=0",
             "expire_secs=-1",
             "lease_secs=0",
+            "max_claims=0",
+            "max_claims=-1",
             "max_reply_bytes=0",
         ] {
             assert!(parse(&format!("public_host='x'\n{extra}")).is_err());
