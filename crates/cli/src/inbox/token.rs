@@ -17,6 +17,26 @@ pub(super) struct Token {
     lock: Option<PathBuf>,
 }
 
+pub(super) struct Credentials {
+    pub bearer: String,
+    pub bootstrap: Option<Bootstrap>,
+}
+
+pub(super) struct Bootstrap {
+    expires: u64,
+    code: String,
+}
+
+impl Bootstrap {
+    pub fn matches(&self, candidate: &str) -> bool {
+        let matches = bool::from(self.code.as_bytes().ct_eq(candidate.as_bytes()));
+        matches
+            && SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .is_ok_and(|now| now.as_secs() < self.expires)
+    }
+}
+
 fn random() -> anyhow::Result<String> {
     let mut bytes = [0; 32];
     getrandom::fill(&mut bytes).map_err(|err| anyhow::anyhow!("no randomness: {err}"))?;
@@ -96,20 +116,37 @@ impl Token {
         Ok(format!("/v1/bootstrap/{code}"))
     }
 
-    pub fn consume(&self, candidate: &str) -> anyhow::Result<Option<String>> {
-        let _lock = self.exclusive()?;
-        let account = self.bootstrap_account();
-        let Some(item) = self.store.get(&account)? else {
+    pub fn credentials(&self) -> anyhow::Result<Credentials> {
+        Ok(Credentials {
+            bearer: self.load()?,
+            bootstrap: self.bootstrap_record()?,
+        })
+    }
+
+    fn bootstrap_record(&self) -> anyhow::Result<Option<Bootstrap>> {
+        let Some(item) = self.store.get(&self.bootstrap_account())? else {
             return Ok(None);
         };
         let (expiry, code) = item.split_once(':').context("invalid bootstrap record")?;
-        if !bool::from(code.as_bytes().ct_eq(candidate.as_bytes()))
-            || SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() >= expiry.parse::<u64>()?
+        Ok(Some(Bootstrap {
+            expires: expiry.parse().context("invalid bootstrap expiry")?,
+            code: code.to_owned(),
+        }))
+    }
+
+    pub fn consume(&self, candidate: &str) -> anyhow::Result<Option<String>> {
+        let _lock = self.exclusive()?;
+        if !self
+            .bootstrap_record()?
+            .is_some_and(|record| record.matches(candidate))
         {
             return Ok(None);
         }
         let value = self.load()?;
-        Ok(self.store.delete(&account)?.then_some(value))
+        Ok(self
+            .store
+            .delete(&self.bootstrap_account())?
+            .then_some(value))
     }
 
     fn issue_token(&self, rotate: bool) -> anyhow::Result<String> {
@@ -157,6 +194,31 @@ impl Token {
 mod tests {
     use super::*;
     use nunchi_providers::keychain::MemoryStore;
+
+    #[test]
+    fn independent_consumers_share_the_file_lock_and_only_one_gets_the_token() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("inbox.lock");
+        let store = Arc::new(MemoryStore::default());
+        let issuer = Token::new("alpha".into(), store.clone()).unwrap();
+        let value = issuer.issue(false, false).unwrap();
+        let url = issuer.issue(false, true).unwrap();
+        let code = url.strip_prefix("/v1/bootstrap/").unwrap();
+        let start = std::sync::Barrier::new(2);
+        let consume = || {
+            let mut token = Token::new("alpha".into(), store.clone()).unwrap();
+            token.lock = Some(path.clone());
+            start.wait();
+            token.consume(code).unwrap()
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let first = scope.spawn(consume);
+            let second = scope.spawn(consume);
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert!(path.is_file());
+        assert!(a.xor(b).as_ref() == Some(&value));
+    }
 
     #[test]
     fn expired_code_is_not_consumed_and_rotation_revokes_it() {

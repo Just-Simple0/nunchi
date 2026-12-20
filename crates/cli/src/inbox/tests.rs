@@ -224,6 +224,9 @@ async fn duplicate_headers_methods_and_auth_limits() {
 async fn only_one_bootstrap_request_can_receive_the_token() {
     exercise(Client::new("/missing".into()), async |p| {
         let path = p.issuer.issue(false, true).unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(30)).await;
+        tokio::time::resume();
         let fetch = || p.get(&path).header("x-nunchi-bootstrap", "1").send();
         assert_eq!(p.get(&path).send().await.unwrap().status(), 404);
         assert_eq!(
