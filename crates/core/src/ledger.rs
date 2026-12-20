@@ -3,6 +3,8 @@
 
 mod approvals;
 mod inbox;
+#[cfg(test)]
+mod migration_tests;
 mod routes;
 mod state;
 

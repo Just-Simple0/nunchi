@@ -1,21 +1,22 @@
-use super::{Arc, Duration, StatusCode, Token, spawn_blocking};
+use super::{Arc, Duration, StatusCode, Token, spawn_blocking, token::Credentials};
 use std::collections::VecDeque;
 use subtle::ConstantTimeEq;
-use tokio::sync::Mutex;
-use tokio::time::Instant;
+use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::time::{Instant, timeout_at};
 
 #[cfg(test)]
 mod tests;
 
 const TTL: Duration = Duration::from_secs(30);
 const WINDOW: Duration = Duration::from_secs(60);
+const AUTH_WAIT: Duration = Duration::from_secs(5);
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
 
 pub(super) struct Auth(Arc<Mutex<Cache>>);
 
 struct Cache {
     token: Token,
-    value: String,
+    credentials: Option<Credentials>,
     loaded: Instant,
     failures: VecDeque<Instant>,
     accepted: VecDeque<Instant>,
@@ -29,12 +30,13 @@ fn full(times: &mut VecDeque<Instant>, limit: usize) -> bool {
 }
 
 impl Cache {
-    fn replace(&mut self, value: String, loaded: Instant) {
-        if !bool::from(self.value.as_bytes().ct_eq(value.as_bytes())) {
+    fn replace(&mut self, credentials: Credentials) {
+        if self.credentials.as_ref().is_some_and(|old| {
+            !bool::from(old.bearer.as_bytes().ct_eq(credentials.bearer.as_bytes()))
+        }) {
             self.accepted.clear();
         }
-        self.value = value;
-        self.loaded = loaded;
+        self.credentials = Some(credentials);
     }
 
     fn reject(&mut self, status: StatusCode) -> StatusCode {
@@ -49,33 +51,55 @@ impl Cache {
 impl Auth {
     pub async fn new(token: Token) -> anyhow::Result<Self> {
         let loaded = Instant::now();
-        let (token, value) = spawn_blocking(move || token.load().map(|v| (token, v))).await??;
+        let (token, credentials) = timeout_at(
+            loaded + AUTH_WAIT,
+            spawn_blocking(move || token.credentials().map(|v| (token, v))),
+        )
+        .await???;
         Ok(Self(Arc::new(Mutex::new(Cache {
             token,
-            value,
+            credentials: Some(credentials),
             loaded,
             failures: VecDeque::new(),
             accepted: VecDeque::new(),
         }))))
     }
 
-    pub async fn bearer(&self, candidate: Option<&str>) -> Result<(), StatusCode> {
-        let mut cache = self.0.clone().lock_owned().await;
-        let Some(candidate) = candidate.filter(|v| v.len() == 43) else {
-            return Err(cache.reject(StatusCode::UNAUTHORIZED));
-        };
-        if cache.loaded.elapsed() >= TTL && !full(&mut cache.failures, 30) {
+    async fn cache(&self, deadline: Instant) -> Result<OwnedMutexGuard<Cache>, StatusCode> {
+        let mut cache = timeout_at(deadline, self.0.clone().lock_owned())
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        if cache.loaded.elapsed() >= TTL {
             // The blocking job owns the lock even if its HTTP client disconnects.
             let loaded = Instant::now();
-            cache = spawn_blocking(move || {
-                let value = cache.token.load().map_err(|_| cache.reject(UNAVAILABLE))?;
-                cache.replace(value, loaded);
-                Ok::<_, StatusCode>(cache)
-            })
+            cache = timeout_at(
+                deadline,
+                spawn_blocking(move || {
+                    // A failed read also spends this TTL's lookup; never fall back to stale credentials.
+                    cache.loaded = loaded;
+                    let credentials = cache.token.credentials().map_err(|_| {
+                        cache.credentials = None;
+                        UNAVAILABLE
+                    })?;
+                    cache.replace(credentials);
+                    Ok::<_, StatusCode>(cache)
+                }),
+            )
             .await
+            .map_err(|_| UNAVAILABLE)?
             .map_err(|_| UNAVAILABLE)??;
         }
-        if !bool::from(cache.value.as_bytes().ct_eq(candidate.as_bytes())) {
+        if cache.loaded.elapsed() >= TTL {
+            return Err(UNAVAILABLE);
+        }
+        Ok(cache)
+    }
+
+    pub async fn bearer(&self, candidate: Option<&str>) -> Result<(), StatusCode> {
+        let mut cache = self.cache(Instant::now() + AUTH_WAIT).await?;
+        let credentials = cache.credentials.as_ref().ok_or(UNAVAILABLE)?;
+        if !candidate.is_some_and(|v| bool::from(credentials.bearer.as_bytes().ct_eq(v.as_bytes())))
+        {
             return Err(cache.reject(StatusCode::UNAUTHORIZED));
         }
         if full(&mut cache.accepted, 120) {
@@ -86,29 +110,42 @@ impl Auth {
     }
 
     pub async fn bootstrap(&self, code: Option<&str>) -> Result<String, StatusCode> {
-        let mut cache = self.0.clone().lock_owned().await;
-        if full(&mut cache.failures, 30) {
-            return Err(StatusCode::TOO_MANY_REQUESTS);
-        }
-        let Some(code) = code.filter(|v| v.len() == 43).map(str::to_owned) else {
+        let deadline = Instant::now() + AUTH_WAIT;
+        let mut cache = self.cache(deadline).await?;
+        let credentials = cache.credentials.as_mut().ok_or(UNAVAILABLE)?;
+        let Some(code) = code.filter(|candidate| {
+            credentials
+                .bootstrap
+                .as_ref()
+                .is_some_and(|record| record.matches(candidate))
+        }) else {
             return Err(cache.reject(StatusCode::NOT_FOUND));
         };
-        let loaded = Instant::now();
-        spawn_blocking(move || match cache.token.consume(&code) {
-            Ok(Some(value)) => {
-                cache.replace(value.clone(), loaded);
-                Ok(value)
-            }
-            Ok(None) => Err(cache.reject(StatusCode::NOT_FOUND)),
-            Err(_) => Err(cache.reject(UNAVAILABLE)),
-        })
+        // Even a stale match gets only one locked recheck per refresh.
+        credentials.bootstrap = None;
+        let code = code.to_owned();
+        timeout_at(
+            deadline,
+            spawn_blocking(move || match cache.token.consume(&code) {
+                Ok(Some(value)) => {
+                    cache.replace(Credentials {
+                        bearer: value.clone(),
+                        bootstrap: None,
+                    });
+                    Ok(value)
+                }
+                Ok(None) => Err(cache.reject(StatusCode::NOT_FOUND)),
+                Err(_) => Err(UNAVAILABLE),
+            }),
+        )
         .await
+        .map_err(|_| UNAVAILABLE)?
         .map_err(|_| UNAVAILABLE)?
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn sliding_limits_expire_and_failed_bootstraps_gate_keychain_refresh() {
+async fn authenticated_request_limit_expires_after_one_window() {
     use nunchi_providers::keychain::MemoryStore;
     let store = Arc::new(MemoryStore::default());
     let issuer = Token::new("alpha".into(), store.clone()).unwrap();
@@ -125,30 +162,4 @@ async fn sliding_limits_expire_and_failed_bootstraps_gate_keychain_refresh() {
     );
     tokio::time::advance(Duration::from_secs(60)).await;
     auth.bearer(Some(&value)).await.unwrap();
-    let new = issuer.issue(true, false).unwrap();
-    let path = issuer.issue(false, true).unwrap();
-    let code = path.strip_prefix("/v1/bootstrap/").unwrap();
-    for _ in 0..30 {
-        assert!(matches!(
-            auth.bootstrap(Some(&value)).await,
-            Err(StatusCode::NOT_FOUND)
-        ))
-    }
-    tokio::time::advance(Duration::from_secs(30)).await;
-    assert_eq!(auth.bearer(Some(&value)).await, Ok(()));
-    assert_eq!(
-        auth.bearer(Some(&new)).await,
-        Err(StatusCode::TOO_MANY_REQUESTS)
-    );
-    assert!(matches!(
-        auth.bootstrap(Some(code)).await,
-        Err(StatusCode::TOO_MANY_REQUESTS)
-    ));
-    tokio::time::advance(Duration::from_secs(30)).await;
-    auth.bearer(Some(&new)).await.unwrap();
-    assert_eq!(
-        auth.bearer(Some(&value)).await,
-        Err(StatusCode::UNAUTHORIZED)
-    );
-    assert!(auth.bootstrap(Some(code)).await.unwrap() == new);
 }

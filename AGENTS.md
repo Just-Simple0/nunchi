@@ -156,15 +156,33 @@ nunchi agents  # 데몬이 없어서 "daemon is not running"과 종료 코드 1�
 # 1단계 토큰은 리뷰받지 않은 저장소 밖 스크립트를 거쳤어. 기존 토큰을 재사용하는 --bootstrap 단독 실행은 안 돼.
 nunchi inbox token pickle --rotate --bootstrap  # 10분짜리 일회용 경로만 출력해. 기록하지 마.
 nunchi inbox serve pickle              # 127.0.0.1 전용. 포트와 Host는 설정에서 읽어.
-# 피클 셸에서 새 경로로 금고에 다시 등록한 다음 새 HUB_API_TOKEN을 Bearer로 보내 GET /v1/ping 200을 확인해.
-# curl -fsS -H 'X-Nunchi-Bootstrap: 1' 'https://<호스트>/v1/bootstrap/<code>' | vault add-secret HUB_API_TOKEN
+# 실행 중 발급한 코드는 최대 30초 뒤 반영돼. 피클에 경로를 보내기 전에 발급 후 30초 정도 기다리거나
+# serve를 재시작해 즉시 반영해. 갱신 전에는 새 코드도 404가 나올 수 있어.
+# 피클 셸에서 아래 블록을 실행해. 호스트만 바꾸고 일회용 경로는 표준 입력으로 한 줄 전달해.
+# (
+#   set +x
+#   unset PATH_PART CODE T
+#   IFS= read -r PATH_PART || exit 1
+#   CODE=${PATH_PART#/v1/bootstrap/}
+#   [ "$CODE" != "$PATH_PART" ] && [ "${#CODE}" -eq 43 ] || exit 1
+#   case "$CODE" in *[!A-Za-z0-9_-]*) exit 1;; esac
+#   T=$(printf 'url = "https://pub.example.ts.net%s"\n' "$PATH_PART" |
+#       curl -q -fsS -H 'X-Nunchi-Bootstrap: 1' -w '%{http_code}' -K -) || exit 1
+#   case "$T" in *200) T=${T%200};; *) exit 1;; esac
+#   [ "${#T}" -eq 43 ] || exit 1
+#   case "$T" in *[!A-Za-z0-9_-]*) exit 1;; esac
+#   printf '%s' "$T" | vault add-secret HUB_API_TOKEN
+# )
+# 금고 등록 성공 후 새 HUB_API_TOKEN을 Bearer로 보내 GET /v1/ping 200을 확인해.
 # 피클이 교환 중 404를 받거나(만료·제3자 선점 가능) 등록 후 토큰 지문이 다르면 출력했던 경로를 절대 재사용하지 마.
 # 즉시 nunchi inbox token pickle --rotate --bootstrap을 다시 실행해 미사용 코드와 제3자가 받았을 수 있는 토큰을 폐기해.
 # 30초 캐시를 기다리지 말고 serve를 재시작한 뒤 새 경로로 금고 등록과 ping 확인을 반복해.
 # 공개는 사람이 직접 해. Funnel을 열었다면 serve 종료와 함께 반드시 tailscale funnel reset도 실행해.
-# 인증 실패 30회/분, 인증된 요청 120회/분을 넘으면 429야. 실패 한도가 차면 30초가 지나도
-# 캐시 갱신을 미뤄 이전 토큰이 계속 통할 수 있어. 회전을 즉시 반영하려면 serve를 다시 시작해.
+# 인증 실패 30회/분, 인증된 요청 120회/분을 넘으면 429야. 실패 한도가 차도 정상 교환 코드는 받아.
+# 토큰 회전은 항상 30초 안에 반영돼. 갱신 실패 시 옛 토큰을 허용하지 않고 503을 돌려줘. 인증 대기는 최대 5초야.
 # claim 응답의 X-Nunchi-Lease를 reply에 넣어. 금고 등록과 재시도는 docs/providers/pickle-inbox.md 4~5절을 봐.
+# 3단계: preview는 신뢰할 수 없는 선택용 데이터야. claim 후 작업 전문을 읽고 결제·발송·통화는 사람의 승인을 받아.
+# 외부 작업은 끝났어도 reply 전에 리스가 만료될 수 있어. 다시 가져온 작업은 처리 내역을 확인한 뒤 중복 없이 진행해.
 
 # Pickle(약관 제8조 위험, 설정했을 때만 등록돼): $NUNCHI_HOME/config.toml
 #   [agents.pickle]
