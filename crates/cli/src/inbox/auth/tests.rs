@@ -177,8 +177,7 @@ async fn concurrent_bearers_share_one_stale_cache_refresh() {
     assert_eq!(store.reads.load(Ordering::SeqCst) - baseline, 1);
 }
 
-#[tokio::test(start_paused = true)]
-async fn rotated_bearer_has_its_full_budget_after_a_failed_refresh() {
+async fn exhausted_at_failed_refresh() -> (Auth, Token, String) {
     let store = Arc::new(CountingStore::default());
     let issuer = Token::new("alpha".into(), store.clone()).unwrap();
     let old = issuer.issue(false, false).unwrap();
@@ -199,6 +198,26 @@ async fn rotated_bearer_has_its_full_budget_after_a_failed_refresh() {
         auth.bearer(Some(&old)).await,
         Err(StatusCode::SERVICE_UNAVAILABLE)
     );
+    (auth, issuer, old)
+}
+
+#[tokio::test(start_paused = true)]
+async fn same_bearer_recovery_keeps_the_original_window() {
+    let (auth, _, old) = exhausted_at_failed_refresh().await;
+    for seconds in [30, 28] {
+        tokio::time::advance(Duration::from_secs(seconds)).await;
+        assert_eq!(
+            auth.bearer(Some(&old)).await,
+            Err(StatusCode::TOO_MANY_REQUESTS)
+        );
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(auth.bearer(Some(&old)).await, Ok(()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn rotated_bearer_has_its_full_budget_after_a_failed_refresh() {
+    let (auth, issuer, _) = exhausted_at_failed_refresh().await;
     let new = issuer.issue(true, false).unwrap();
     assert_eq!(
         auth.bearer(Some(&new)).await,
