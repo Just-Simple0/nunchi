@@ -2,8 +2,8 @@
 
 ## Snapshot
 - Date: `2026-12-20`
-- Base ref: `main` (`22d8402`)
-- Current branch: `feat/p2b-pickle-inbox`
+- Base ref: `main` (`0c4c1d3`)
+- Current branch: `feat/p2b-inbox-stage2`
 
 ## Active items
 
@@ -13,7 +13,7 @@
 | Slack 사전 검증 | 소유자 | todo | 각 경로 개발이 끝난 뒤 비서별 Slack 응답 여부와 봇 메시지에 반응하는지 확인 | - |
 | P1 Pickle (비공개) | 소유자 | blocked | 2026-12-19 새 로그인에 `401 app_proof_required`가 와서 세션을 만들 수 없어(전환 규칙 2). P2 다음에 P2b Pickle inbox로 대체(`docs/providers/pickle-inbox.md`) | `docs/providers/pickle.md` 현재 상태 |
 | P2 MCP 서버 → OMO 연결 | 소유자 | done (#11 병합) | Codex 왕복 재확인(한도 해제 뒤) | `.omo/evidence/p2-mcp-clients-qa.txt`, `crates/mcp` |
-| P2b Pickle REST inbox | 소유자 | in_progress (1단계 스파이크 통과, PR #17) | PR #17 리뷰·병합 → 2단계 inbox 구현(#16) | `docs/providers/pickle-inbox.md` 7절 |
+| P2b Pickle REST inbox | 소유자 | in_progress (2단계 #16 구현·로컬 왕복 확인) | 민감 리뷰 후 3단계 OMO → 피클 실계정 → get_result 검증 | `docs/providers/pickle-inbox.md` 7절 |
 | P3~P8 | 소유자 | todo | Muse → Dots → Duet → Slack 경로 → 대시보드 → 보안·배포 | `docs/plan.md` |
 
 단계와 완료 기준: `docs/plan.md`

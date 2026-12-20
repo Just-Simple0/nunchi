@@ -4,6 +4,7 @@
 pub mod config;
 pub mod error;
 pub mod hub;
+pub mod inbox;
 pub mod ipc;
 pub mod ledger;
 pub mod model;

@@ -6,6 +6,7 @@ use tokio::sync::{OwnedRwLockReadGuard, RwLock, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
+use crate::inbox::{Action, Outcome};
 use crate::ledger::{Ledger, now_ms};
 use crate::model::{
     AgentInfo, Approval, BlockSource, Event, HistoryQuery, Route, RouteBlock, Task, Transport,
@@ -39,6 +40,7 @@ impl Hub {
             }
         }
         ledger.fail_interrupted_tasks()?;
+        ledger.sweep()?;
         let (changed, _) = watch::channel(0);
         Ok(Self {
             ledger: Arc::new(ledger),
@@ -57,6 +59,7 @@ impl Hub {
             .map(|provider| AgentInfo {
                 id: provider.id().to_owned(),
                 capabilities: provider.capabilities(),
+                check_in: provider.check_in(),
             })
             .collect()
     }
@@ -67,6 +70,7 @@ impl Hub {
         let admission = enter(&self.accepting)?;
         let provider = self.provider(agent)?;
         let transport = provider.capabilities().transport;
+        let inbox = provider.inbox();
         let unrecorded = lock(&self.unrecorded_blocks).get(agent).cloned();
         if let Some(block) = unrecorded {
             return Err(Error::RouteDisabled {
@@ -81,10 +85,13 @@ impl Hub {
             .blocking(move |ledger| {
                 // Shutdown waits for this guard, so it must live until the insert finishes.
                 let _admission = admission;
-                ledger.create_task_on(&id, transport, &text)
+                ledger.submit(&id, (transport, inbox), &text)
             })
             .await?;
         notify(&self.changed);
+        if inbox.is_some() {
+            return Ok(task);
+        }
 
         // A blocked insert can finish while shutdown is waiting for admission.
         let Ok(_dispatch) = enter(&self.accepting) else {
@@ -156,10 +163,43 @@ impl Hub {
         }
     }
 
-    pub(crate) async fn submitted_count(&self, agent: String) -> Result<u64> {
+    pub(crate) async fn inbox(&self, agent: String, action: Action) -> Result<Outcome> {
+        let admission = enter(&self.accepting)?;
+        let Some(policy) = self.provider(&agent)?.inbox() else {
+            return Ok(Outcome::Missing);
+        };
+        let changed = self.changed.clone();
         self.ledger
-            .blocking(move |ledger| ledger.submitted_count(&agent))
+            .blocking(move |ledger| {
+                let _admission = admission;
+                let (result, updated) = ledger.inbox(&agent, policy, action)?;
+                if updated {
+                    notify(&changed);
+                }
+                Ok(result)
+            })
             .await
+    }
+
+    pub(crate) async fn sweep_inboxes(&self) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let Ok(admission) = enter(&self.accepting) else {
+                return;
+            };
+            let result = self
+                .ledger
+                .blocking(move |ledger| {
+                    let _admission = admission;
+                    ledger.sweep()
+                })
+                .await;
+            match result {
+                Ok(true) => notify(&self.changed),
+                Ok(false) => {}
+                Err(err) => tracing::error!(%err,"inbox sweep failed"),
+            }
+        }
     }
 
     pub async fn history(&self, query: &HistoryQuery) -> Result<Vec<Event>> {

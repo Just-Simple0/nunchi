@@ -26,22 +26,30 @@ pub(crate) fn agents(agents: &[AgentInfo]) -> String {
             caps.files,
             caps.approvals
         );
-        if !(caps.wakeable && replies_while_waiting(caps.delivery)) {
-            out.push_str(
-                "\t(picks tasks up on its own schedule: a reply may never arrive within a wait; \
-                 check back later with get_result)",
-            );
+        if let Some(note) = pickup_note(agent) {
+            out.push('\t');
+            out.push_str(&note);
         }
         out.push('\n');
     }
     out
 }
 
-fn replies_while_waiting(delivery: Delivery) -> bool {
-    match delivery {
-        Delivery::Sync | Delivery::Poll | Delivery::Push => true,
-        Delivery::Inbound => false,
+pub(crate) fn pickup_note(agent: &AgentInfo) -> Option<String> {
+    if agent.capabilities.wakeable && agent.capabilities.delivery != Delivery::Inbound {
+        return None;
     }
+    let mut note = String::from(
+        "A reply waits until the agent checks in on its own schedule; check back later with get_result.",
+    );
+    if let Some(schedule) = agent.check_in {
+        let _ = write!(
+            note,
+            " Minimum check-in interval: {} minutes; if the daily quota is exhausted, checks resume after {:02}:00.",
+            schedule.minimum_minutes, schedule.quota_reset_hour
+        );
+    }
+    Some(note)
 }
 
 pub(crate) fn task(task: &Task, fence: &Fence) -> String {
