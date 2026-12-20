@@ -8,18 +8,20 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinSet;
 
 use crate::hub::Hub;
+use crate::inbox::{Action, Outcome};
 use crate::model::{AgentInfo, Approval, Event, HistoryQuery, Route, Task};
 use crate::{Error, MAX_REPLY_BYTES, Result};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 /// Longest single `wait`, so a client cannot hold a connection open forever.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
-const MAX_REQUEST_BYTES: usize = 1 << 20;
+pub(crate) const MAX_REQUEST_BYTES: usize = 1 << 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -37,8 +39,9 @@ pub enum Request {
         timeout_ms: u64,
     },
     History(HistoryQuery),
-    SubmittedCount {
+    Inbox {
         agent: String,
+        action: Action,
     },
     /// Lists approvals; there is deliberately no request that answers one.
     Approvals {
@@ -59,7 +62,7 @@ pub enum Reply {
     Agents(Vec<AgentInfo>),
     Task(Task),
     History(Vec<Event>),
-    SubmittedCount(u64),
+    Inbox(Outcome),
     Approvals(Vec<Approval>),
     Routes(Vec<Route>),
     Route(Route),
@@ -132,10 +135,13 @@ impl Server {
     pub async fn run(self, hub: Arc<Hub>, shutdown: impl Future<Output = ()>) -> Result<()> {
         tokio::pin!(shutdown);
         let mut handlers = JoinSet::new();
+        let sweep = hub.sweep_inboxes();
+        tokio::pin!(sweep);
         loop {
             tokio::select! {
                 biased;
                 () = &mut shutdown => break,
+                () = &mut sweep => break,
                 finished = handlers.join_next(), if !handlers.is_empty() => {
                     if let Some(Err(err)) = finished {
                         tracing::warn!(%err, "ipc handler failed");
@@ -184,12 +190,15 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
             "request must end with a newline".into()
         })
     } else {
-        match serde_json::from_slice::<Envelope<Request>>(&line) {
-            Ok(envelope) if envelope.v == PROTOCOL_VERSION => dispatch(hub, envelope.body).await,
-            Ok(envelope) => Reply::Error(format!(
+        match serde_json::from_slice::<Envelope<&RawValue>>(&line) {
+            Ok(envelope) if envelope.v != PROTOCOL_VERSION => Reply::Error(format!(
                 "unsupported protocol version {} (daemon speaks {PROTOCOL_VERSION})",
                 envelope.v
             )),
+            Ok(envelope) => match serde_json::from_str(envelope.body.get()) {
+                Ok(request) => dispatch(hub, request).await,
+                Err(err) => Reply::Error(format!("malformed request: {err}")),
+            },
             Err(err) => Reply::Error(format!("malformed request: {err}")),
         }
     };
@@ -198,7 +207,7 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
         let message = match reply {
             Reply::History(_) => Error::HistoryTooLarge.to_string(),
             Reply::Task(_)
-            | Reply::SubmittedCount(_)
+            | Reply::Inbox(_)
             | Reply::Agents(_)
             | Reply::Approvals(_)
             | Reply::Routes(_)
@@ -237,9 +246,7 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             hub.wait(&task_id, timeout).await.map(Reply::Task)
         }
         Request::History(query) => hub.history(&query).await.map(Reply::History),
-        Request::SubmittedCount { agent } => {
-            hub.submitted_count(agent).await.map(Reply::SubmittedCount)
-        }
+        Request::Inbox { agent, action } => hub.inbox(agent, action).await.map(Reply::Inbox),
         Request::Approvals { all } => hub.approvals(!all).await.map(Reply::Approvals),
         Request::Routes {} => hub.routes().await.map(Reply::Routes),
         Request::EnableRoute { agent, changed_ms } => {
@@ -290,16 +297,13 @@ impl Client {
         .await
     }
 
-    /// Counts tasks still awaiting pickup, not historical submission events.
-    ///
-    /// # Errors
-    /// Returns the daemon or IPC error if the count is unavailable.
-    pub async fn submitted_count(&self, agent: &str) -> Result<u64> {
-        let request = Request::SubmittedCount {
+    pub async fn inbox(&self, agent: &str, action: Action) -> Result<Outcome> {
+        let request = Request::Inbox {
             agent: agent.to_owned(),
+            action,
         };
         match self.call(&request).await? {
-            Reply::SubmittedCount(count) => Ok(count),
+            Reply::Inbox(result) => Ok(result),
             other => Err(unexpected(&other)),
         }
     }
@@ -365,14 +369,14 @@ impl Client {
         BufReader::new(read.take(const { MAX_REPLY_BYTES as u64 }))
             .read_line(&mut line)
             .await?;
-        let envelope: Envelope<Reply> = serde_json::from_str(&line).map_err(protocol_error)?;
+        let envelope: Envelope<&RawValue> = serde_json::from_str(&line).map_err(protocol_error)?;
         if envelope.v != PROTOCOL_VERSION {
             return Err(Error::Protocol(format!(
                 "daemon speaks protocol {}, this client speaks {PROTOCOL_VERSION}",
                 envelope.v
             )));
         }
-        match envelope.body {
+        match serde_json::from_str(envelope.body.get()).map_err(protocol_error)? {
             Reply::Error(message) => Err(Error::Remote(message)),
             reply => Ok(reply),
         }

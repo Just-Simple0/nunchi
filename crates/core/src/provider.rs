@@ -34,6 +34,7 @@ pub struct ApprovalRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderEvent {
     Delivered,
+    LeaseExpired,
     Progress(String),
     /// The final answer; completes the task.
     Reply(String),
@@ -54,6 +55,7 @@ impl ProviderEvent {
     pub(crate) fn kind(&self) -> EventKind {
         match self {
             Self::Delivered => EventKind::Delivered,
+            Self::LeaseExpired => EventKind::LeaseExpired,
             Self::Progress(_) => EventKind::Progress,
             Self::Reply(_) => EventKind::Reply,
             Self::Failed(_) => EventKind::Failed,
@@ -65,6 +67,7 @@ impl ProviderEvent {
     pub(crate) fn text(&self) -> Cow<'_, str> {
         match self {
             Self::Delivered => Cow::Borrowed(""),
+            Self::LeaseExpired => Cow::Borrowed("lease expired; available for pickup"),
             Self::Progress(text) | Self::Reply(text) | Self::Failed(text) => Cow::Borrowed(text),
             Self::Approval(request) => Cow::Borrowed(&request.question),
             Self::ApprovalResolved { key, outcome } => Cow::Owned(format!(
@@ -164,6 +167,15 @@ pub trait Provider: Send + Sync + 'static {
     fn id(&self) -> &str;
 
     fn capabilities(&self) -> Capabilities;
+
+    /// Opt in to durable, pull-based delivery instead of a live send worker.
+    fn inbox(&self) -> Option<crate::inbox::Policy> {
+        None
+    }
+
+    fn check_in(&self) -> Option<crate::model::CheckIn> {
+        None
+    }
 
     /// Delivers the task and reports what happens through `sink`.
     /// An error or panic adds a failed event after queued events. The first

@@ -79,7 +79,11 @@ impl Provider for Breaker {
     }
 
     fn capabilities(&self) -> Capabilities {
-        local(false)
+        Capabilities {
+            delivery: Delivery::Inbound,
+            wakeable: false,
+            ..local(false)
+        }
     }
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
@@ -254,6 +258,39 @@ async fn six_tools_delegate_to_echo_through_the_daemon() {
     })
     .await
     .expect("MCP scenario timed out");
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn inbound_pickup_note_depends_on_the_returned_task_state() {
+    let daemon = start_daemon().await;
+    timeout(Duration::from_secs(10), async {
+        let mcp = connect(Client::new(daemon.socket.clone())).await;
+        for (prompt, wait, state) in [
+            ("reply", 0, "submitted"),
+            ("reply", 5, "completed"),
+            ("fail", 5, "failed"),
+        ] {
+            let args = json!({"agent":"breaker", "prompt":prompt, "wait_secs":wait});
+            let (error, sent) = call(&mcp, "send_task", args).await;
+            assert!(
+                !error && sent.contains(&format!("state: {state}\n")),
+                "{sent}"
+            );
+            assert_eq!(
+                sent.contains("agent checks in"),
+                state == "submitted",
+                "{sent}"
+            );
+            let id = sent.lines().next().unwrap().strip_prefix("task ").unwrap();
+            let (error, result) =
+                call(&mcp, "get_result", json!({"task_id":id,"wait_secs":5})).await;
+            assert!(!error && !result.contains("note:"), "{result}");
+        }
+        mcp.cancel().await.unwrap();
+    })
+    .await
+    .unwrap();
     daemon.stop().await;
 }
 

@@ -62,6 +62,7 @@ pub struct Task {
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
     Submitted,
+    LeaseExpired,
     Delivered,
     Progress,
     Reply,
@@ -74,6 +75,7 @@ impl EventKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Submitted => "submitted",
+            Self::LeaseExpired => "lease_expired",
             Self::Delivered => "delivered",
             Self::Progress => "progress",
             Self::Reply => "reply",
@@ -86,6 +88,7 @@ impl EventKind {
     pub(crate) fn parse(text: &str) -> Option<Self> {
         match text {
             "submitted" => Some(Self::Submitted),
+            "lease_expired" => Some(Self::LeaseExpired),
             "delivered" => Some(Self::Delivered),
             "progress" => Some(Self::Progress),
             "reply" => Some(Self::Reply),
@@ -333,4 +336,12 @@ pub struct Capabilities {
 pub struct AgentInfo {
     pub id: String,
     pub capabilities: Capabilities,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_in: Option<CheckIn>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckIn {
+    pub minimum_minutes: u16,
+    pub quota_reset_hour: u8,
 }

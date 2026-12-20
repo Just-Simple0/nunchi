@@ -18,6 +18,7 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
   Codex는 등록(`codex mcp add`)만 됐고, 모델 사용 한도에 걸려 왕복은 아직 확인하지 못했어.
 - 실제 비서 연동과 Keychain 저장은 P1부터야. 새 명령은 직접 확인한 뒤 아래 COMMANDS에 적어.
 - Pickle 비공개 경로는 2026-12-19부터 로그인이 막혔어(`app_proof_required`). 대체 경로는 P2b Pickle inbox야(Pickle은 MCP 서버 등록 불가, `docs/providers/pickle-inbox.md`).
+- P2b 2단계 REST inbox는 로컬 CLI·HTTP·MCP 왕복까지 확인했어. 피클 실계정으로 작업을 처리하는 3단계는 아직이야.
 - 작업 상태: `TASK_STATE.md` 인덱스와 관련 항목, 그 항목의 증거 링크만 읽어.
   `.local-work/archive/`는 요청이 있을 때만 열어.
 
@@ -34,8 +35,8 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 ```
 nunchi/
 ├── crates/core/       # SQLite 원장, Hub, Provider trait, Unix 소켓 IPC
-├── crates/providers/  # 내장 echo 어댑터, pickle/(비공개 API 어댑터·로그인·Keychain)
-├── crates/cli/        # `nunchi daemon`·`nunchi mcp` 진입점과 CLI 클라이언트
+├── crates/providers/  # echo, inbox(공식 수신형), pickle/(비공개 API 어댑터·로그인·Keychain)
+├── crates/cli/        # `nunchi daemon`·`nunchi mcp`·`nunchi inbox` 진입점과 CLI 클라이언트
 ├── crates/mcp/        # MCP 서버 (OMO·Claude Code·Codex·Antigravity용), 신뢰 불가 데이터 울타리(fence.rs)
 ├── sidecars/          # P4 예정: 외부 브리지 프로세스 (예: dots-bridge)
 ├── web/               # P7 예정: 대시보드
@@ -145,14 +146,50 @@ nunchi agents  # 데몬이 없어서 "daemon is not running"과 종료 코드 1�
 #   transport = "private"   # local | private | slack | official. 나머지 키는 어댑터가 읽어.
 # 모르는 비서, 그 비서가 지원하지 않는 transport, 오타 난 섹션은 데몬 시작 오류(종료 코드 1)야.
 
-# inbox 스파이크: config.toml은 건드리지 않아. 데몬과 같은 NUNCHI_HOME으로 별도 터미널에서 실행해.
-# Keychain(service nunchi, account inbox-<agent>)은 NUNCHI_HOME이 달라도 공유해. 테스트엔 새 비서 ID를 써.
-nunchi inbox token pickle   # 새 토큰을 한 번만 출력해. 이미 있으면 종료 코드 1이야. 출력은 로그에 남기지 마.
-# nunchi inbox token pickle --rotate  # 교체할 때만 실행해. 서버 재시작 없이 이전 토큰이 무효가 돼.
-nunchi inbox serve pickle --port 8787 --public-host device.example.ts.net  # 실제 공개 호스트로 바꿔.
-# 127.0.0.1에만 열려. 공개할 때만 사람이 별도로 `tailscale funnel --bg 127.0.0.1:8787`을 실행해.
-# GET /v1/ping과 /v1/inbox/count 모두 Bearer 토큰이 필요해(누락·불일치 401). 허용하지 않은 Host는 421이야.
-# count는 해당 비서의 submitted 건수야. 데몬이 없으면 503이야. stderr에서 경로별 status와 auth=true를 확인해.
+# REST inbox: 아래 private 설정 대신 $NUNCHI_HOME/config.toml에 넣고 데몬을 시작해.
+#   [agents.pickle]
+#   transport = "official"
+#   public_host = "pub.example.ts.net"  # 실제 공개 호스트로 바꿔.
+#   listen_port = 8787                 # 선택
+#   max_claims = 3                     # 첫 수령 포함. 마지막 리스가 만료되면 실패해.
+# token과 serve도 데몬처럼 홈 권한을 0700으로 맞춰. 전용 홈을 써.
+# 별도 터미널에서 데몬과 같은 홈을 써. 기본 홈이 아니면 Keychain 계정도 홈별로 분리돼.
+# 실사용 홈을 transport="official"로 전환해 claim/reply를 처음 공개하기 전에는 반드시 토큰을 교체하고 금고에 다시 등록해.
+# 1단계 토큰은 리뷰받지 않은 저장소 밖 스크립트를 거쳤어. 기존 토큰을 재사용하는 --bootstrap 단독 실행은 안 돼.
+nunchi inbox token pickle --rotate --bootstrap  # 10분짜리 일회용 경로만 출력해. 기록하지 마.
+nunchi inbox serve pickle              # 127.0.0.1 전용. 포트와 Host는 설정에서 읽어.
+# 실행 중 발급한 코드는 최대 30초 뒤 반영돼. 피클에 경로를 보내기 전에 발급 후 30초 정도 기다리거나
+# serve를 재시작해 즉시 반영해. 갱신 전에는 새 코드도 404가 나올 수 있어.
+# 피클 셸에서 아래 블록을 실행해. 호스트만 바꾸고 일회용 경로는 표준 입력으로 한 줄 전달해.
+# vault add-secret이 파일에서 리다이렉트한 표준 입력도 읽는다고 가정해. 3단계에서 확인해.
+# (
+#   set +x
+#   umask 077
+#   unset PATH_PART CODE F STATUS
+#   IFS= read -r PATH_PART || exit 1
+#   CODE=${PATH_PART#/v1/bootstrap/}
+#   [ "$CODE" != "$PATH_PART" ] && [ "${#CODE}" -eq 43 ] || exit 1
+#   case "$CODE" in *[!A-Za-z0-9_-]*) exit 1;; esac
+#   F=$(mktemp) || exit 1
+#   trap 'rm -f "$F"' EXIT
+#   STATUS=$(printf 'url = "https://pub.example.ts.net%s"\n' "$PATH_PART" |
+#       curl -q -fsS -H 'X-Nunchi-Bootstrap: 1' -o "$F" -w '%{http_code}' -K -) || exit 1
+#   [ "$STATUS" = 200 ] || exit 1
+#   [ "$(wc -c < "$F" | tr -d ' ')" -eq 43 ] || exit 1
+#   [ "$(LC_ALL=C tr -cd 'A-Za-z0-9_-' < "$F" | wc -c | tr -d ' ')" -eq 43 ] || exit 1
+#   vault add-secret HUB_API_TOKEN < "$F"
+# )
+# 금고 등록 성공 후 새 HUB_API_TOKEN을 Bearer로 보내 GET /v1/ping 200을 확인해.
+# 피클이 교환 중 404를 받거나(만료·제3자 선점 가능) 등록 후 토큰 지문이 다르면 출력했던 경로를 절대 재사용하지 마.
+# 즉시 nunchi inbox token pickle --rotate --bootstrap을 다시 실행해 미사용 코드와 제3자가 받았을 수 있는 토큰을 폐기해.
+# 30초 캐시를 기다리지 말고 serve를 재시작한 뒤 새 경로로 금고 등록과 ping 확인을 반복해.
+# 공개는 사람이 직접 해. Funnel을 열었다면 serve 종료와 함께 반드시 tailscale funnel reset도 실행해.
+# 인증 실패 30회/분, 인증된 요청 120회/분을 넘으면 429야. 실패 한도가 차도 정상 교환 코드는 받아.
+# 토큰 회전은 항상 30초 안에 반영돼. 갱신 실패 시 옛 토큰을 허용하지 않고 503을 돌려줘. 인증 대기는 최대 5초야.
+# claim 응답의 X-Nunchi-Lease를 reply에 넣어. 금고 등록과 재시도는 docs/providers/pickle-inbox.md 4~5절을 봐.
+# 3단계: preview는 신뢰할 수 없는 선택용 데이터야. claim 후 작업 전문을 읽고 결제·발송·통화는 사람의 승인을 받아.
+# claims가 2 이상이면 외부 처리 내역을 먼저 확인해. 다른 리스의 멱등 키를 쓰면 409야.
+# 승인 대기 중에도 리스 만료 전에 매번 새 키로 final=false 진행 답변을 보내 연장해.
 
 # Pickle(약관 제8조 위험, 설정했을 때만 등록돼): $NUNCHI_HOME/config.toml
 #   [agents.pickle]

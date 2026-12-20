@@ -156,6 +156,16 @@ mod macos {
             .ok_or_else(|| StoreError("invalid account name".into()))
     }
 
+    #[test]
+    fn account_rejects_command_separators_and_quoting() {
+        for invalid in [
+            "", "a b", "a\nb", "a\tb", "a\"b", "a'b", "a\\b", "a;b", "한글",
+        ] {
+            assert!(checked(invalid).is_err());
+        }
+        assert!(checked("pickle-session@127.0.0.1:18765").is_ok());
+    }
+
     /// Runs `security` and returns its exit code and stdout. stderr is discarded because
     /// it may echo the command line.
     fn security(args: &[&str], stdin: Option<&str>) -> Result<(i32, String), StoreError> {

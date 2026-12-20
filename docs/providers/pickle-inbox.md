@@ -1,6 +1,6 @@
 # Pickle inbox 설계 (P2b)
 
-상태: 설계 확인됨(2026-12-20, lease 연장·별도 하위 명령·토큰 명령 결정) · 작성 2026-12-20
+상태: 2단계 구현·로컬 검증 완료(2026-12-20). 실계정 작업 왕복은 3단계에서 확인해.
 
 ## 0. 왜 바꿨나
 - 원래 P2b는 "Pickle 공식 원격 MCP 커넥터"였어. 공식 도움말(`pickle.com/help`의 연결과 금고 5개 글, "피클은 어떤 앱인가요?")에는
@@ -30,6 +30,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 - **공개:** Tailscale Funnel. `tailscale funnel --bg 127.0.0.1:<port>`로 고정 주소 `https://<기기>.<tailnet>.ts.net`(443)을 써.
   Funnel 공개 포트는 443·8443·10000만 돼. 리버스 프록시 대상은 `http://127.0.0.1`만 지원해. TLS 인증서는 Tailscale이 자동 발급해.
   Funnel은 아직 베타야. nunchi는 Funnel을 직접 켜고 끄지 않아. 사람이 켜고, `nunchi`는 문서로만 안내해.
+  **공개했다면 serve를 종료할 때 반드시 `tailscale funnel reset`도 실행해.** 포워딩이 남으면 나중에 같은 포트를 쓰는 다른 서비스가 공개될 수 있어.
 - **Host 검사:** 허용 Host는 루프백과 설정의 공개 호스트(`public_host`)만이야. 나머지는 거절해(DNS rebinding 대비).
 
 ## 2. 어댑터와 capability
@@ -40,48 +41,127 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   [agents.pickle]
   transport = "official"
   public_host = "<기기>.<tailnet>.ts.net"   # 허용 Host
-  # 선택: listen_port, lease_secs(600), expire_secs(86400), max_reply_bytes(65536)
+  # 선택: listen_port(8787), lease_secs(600), expire_secs(86400), max_claims(3), max_reply_bytes(65536)
   ```
   기존 `transport = "private"` 경로는 그대로 남아. 경로 전환은 설정 변경으로 끝나.
+  데몬과 `nunchi inbox serve pickle`은 같은 홈의 설정을 읽어. 변경하면 둘 다 다시 시작해.
+  `public_host`는 ASCII 호스트 이름만 받고 소문자로 바꿔. 스킴·포트·경로, 모르는 키, 0 이하 숫자는 시작 오류야.
+  `max_reply_bytes`는 1~173,397바이트야(기본 65,536). IPC에서도 JSON으로 다시 인코딩하면 제어 문자 1바이트가
+  `\u0001`처럼 6바이트까지 늘어나. 1 MiB 요청 한도에서 HTTP 본문의 나머지 필드와 IPC 포장에 각각 4 KiB를 남기고
+  나머지를 6으로 나눈 값이 상한이야. 이전 설정이 이보다 크면 데몬과 `serve`를 시작하기 전에 낮춰.
 - 지연을 숨기지 않아. `list_agents`와 `send_task` 응답에 "피클이 확인할 때까지(최소 5분 주기, 일일 한도 소진 시 새벽 4시 이후) 대기"를 적어.
 
 ## 3. 작업 수명주기
 | 원장 상태 | 언제 |
 |---|---|
 | `submitted` | OMO가 `send_task`로 맡김. inbox에 보여 |
-| `delivered` | 피클이 `claim`. lease 시작 |
-| `submitted`로 복귀 | lease 만료(기본 600초) 안에 `reply`가 없음. 다시 가져갈 수 있어. `final=false` 중간 reply는 lease를 `lease_secs`만큼 다시 늘려 |
-| `responded` / `completed` | `reply`. `final=false`면 중간 답, `final=true`면 완료 |
-| `expired`(실패로 기록) | `expire_secs` 안에 아무도 가져가지 않음 |
+| `working` | `claim`하면 `delivered` 이벤트가 남고 lease가 시작돼 |
+| `working` 유지 | `final=false`면 `progress`를 남기고 지금부터 `lease_secs` 동안 lease를 갱신해 |
+| `submitted`로 복귀 | `claims < max_claims`일 때 리스가 만료되면 `lease_expired`를 남기고 그 시점부터 `expire_secs` 동안 다시 수령을 기다려 |
+| `completed` | `final=true`면 `reply`를 남기고 `wait`와 `get_result`에 결과를 돌려줘 |
+| `failed` | 최초 수령 기한이나 재수령 기한까지 가져가지 않으면 `expired: not picked up`으로 실패해 |
+| `failed` | 마지막 수령의 리스까지 만료되면 `expired: lease expired N times`를 기록하고 재수령을 막아 |
+
+- 재수령 기한은 데몬이 리스 만료를 처리한 시각에 해당 비서의 현재 `expire_secs`를 더해서 정해. inbox 설정을 없앴다면 기본값 86400초를 써.
+  정해진 기한은 원장에 저장해 재시작해도 늘어나지 않아. 기한 전에 다시 수령하면 새 리스 만료 시각으로 바꿔.
+- `max_claims`는 첫 수령을 포함한 총 수령 상한이야. 양의 정수로 지정해. 기본값 3이면 두 번까지 다시 가져갈 수 있어.
+  제출 시 상한을 확정해. 승인 카드 응답을 기다리는 동안에도 만료 전에 `final=false`로 진행 상황을 보내 리스를 연장해.
+- SQLite v3의 `inbox`에 최초 수령 기한·리스·수령 횟수와 상한을, `inbox_receipts`에 작업별 멱등 키·수령 회차·리스 ID·응답 상태를 둬.
+  상태·이벤트와 한 트랜잭션으로 저장해서 데몬 재시작 뒤에도 이어져. 기존 비공개 작업은 inbox에 넣지 않아.
+  데몬 시작 때, 이후 1초 간격으로, 또 inbox 요청을 처리하기 직전에 만료를 확인해.
 - `input_required`·`awaiting_approval`은 이 경로에서 만들지 않아. 피클 쪽 승인은 피클 앱의 승인 카드에서 끝나.
 
 ## 4. API
-모든 요청은 `Authorization: Bearer <token>`이 필요해. 토큰이 정한 비서(pickle)의 작업만 보여.
+5절의 일회용 교환 외에는 `Authorization: Bearer <token>`이 필요해. 서버를 띄울 때 지정한 비서의 inbox 작업만 보여.
+
 | 메서드·경로 | 용도 | 응답 |
 |---|---|---|
+| `GET /v1/ping` | 인증 확인 | `{"ok":true}` |
 | `GET /v1/inbox/count` | `check.sh` 전용. 가져갈 작업 수 | `{"count": n}` |
-| `GET /v1/inbox` | 대기 작업 요약. 항목 본문은 잘라서 전체를 16KB 아래로 | `{"tasks":[{id, created_at, preview}]}` |
-| `GET /v1/tasks/{id}` | 작업 본문 전체 | `{id, text, state}` |
-| `POST /v1/tasks/{id}/claim` | 가져가기. 이미 다른 lease가 살아 있으면 409 | `{lease_expires_at}` |
-| `POST /v1/tasks/{id}/reply` | `{text, final, idempotency_key}`. 같은 키로 다시 보내면 같은 결과 | `{state}` |
+| `GET /v1/inbox` | 오래된 순으로 최대 31개, 미리보기 64자까지. JSON 전체 16 KiB 미만 | `{"tasks":[{id, created_at, preview}]}` |
+| `GET /v1/tasks/{id}` | 작업 본문 전체 | `{id, text, state, claims}` |
+| `POST /v1/tasks/{id}/claim` | `{}`로 가져가기. 살아 있는 lease는 409, 종료·미등록·다른 비서 작업은 404 | `{lease_expires_at, claims}`와 `X-Nunchi-Lease` 헤더 |
+| `POST /v1/tasks/{id}/reply` | `{text, final, idempotency_key}`. 같은 수령 회차에서 같은 키로 재시도하면 같은 결과 | `{state}` |
+- `claims`는 수령 전 0, 첫 수령 때 1이고 성공할 때마다 1씩 늘어. 2부터는 본문 앞에 통화·메시지·예약·결제 중복 방지 안내가 붙어.
 - 다른 비서의 작업, 기록 검색, 승인 목록·응답은 노출하지 않아. 승인 응답 API는 만들지 않아(보안 규칙).
-- 요청 본문 상한(`max_reply_bytes`)과 토큰별 속도 제한을 둬. 초과는 413·429야.
+- `preview`는 신뢰할 수 없는 선택용 데이터야. 미리보기만 보고 실행하지 마. `claim` 후 `GET /v1/tasks/{id}`로 전문을 읽고
+  결제·메시지 발송·통화는 실행 전에 반드시 피클 승인 카드로 사람의 확인을 받아.
+- 시각은 Unix 밀리초야. `claim` 응답의 `X-Nunchi-Lease`를 모든 `reply` 요청 헤더에 그대로 넣어.
+  첫 수령 때만 생략할 수 있어. 만료 후나 재수령 후 옛 리스로 새 답을 보내면 409야.
+  `idempotency_key`는 작업 안에서 답변마다 다른 1~256바이트 문자열을 써. 공백만 쓰면 안 돼.
+  같은 리스로 같은 키를 재시도하면 최초 응답을 그대로 주고 이벤트와 리스는 건드리지 않아.
+  다른 회차의 키를 쓰면 409야. 헤더를 생략한 요청은 첫 회차로 봐. 승인 대기 중 리스를 갱신할 때도 매번 새 키로 `final=false`를 보내.
+- POST는 `application/json`으로 보내. 원장은 새 답변의 `text`를 JSON 디코딩한 뒤 UTF-8 바이트 수가 `max_reply_bytes`를 넘으면 413을 돌려줘.
+  따옴표·역슬래시·제어 문자 이스케이프를 고려해 HTTP 본문 전체는 `6 × max_reply_bytes + 4096`바이트까지 받아.
+  이 본문 상한을 넘으면 재시도라도 원장 조회 전에 413을 돌려줘.
+- serve 프로세스마다 최근 60초 동안 인증 실패는 전체 30회, 인증 성공은 토큰별 120회까지야. 넘으면 429야.
+  부트스트랩 실패도 합산해. 실패 한도는 인증에 실패한 요청에만 적용해. 정상 토큰에는 토큰별 한도만 적용해.
+  허용하지 않은 Host는 421, 한도 안에서 Bearer 누락·불일치는 401, 데몬에 연결할 수 없으면 503이야.
+- `serve`는 시작할 때 Bearer 토큰과 교환 기록(없으면 빈 값)을 함께 읽어. 이후 첫 인증 요청에서 캐시가 30초 이상 됐으면 둘을 함께 갱신해.
+  실패 횟수와 무관하게 갱신은 30초에 최대 한 번이야. 불일치 자체로 다시 읽지 않아.
+  동시에 온 요청은 갱신 결과를 공유하므로 동시 조회 허가 수가 소진돼서 503이 나오는 일은 없어.
+  잠금과 저장소 작업을 합쳐 5초 이상 기다리면 해당 요청에 503을 돌려줘. 시작된 조회는 잠금을 유지한 채 끝나.
+  읽기에 실패하면 다음 30초 갱신 시점까지 옛 값 대신 503을 돌려줘.
+  읽기 실패 뒤에도 같은 토큰으로 복구되면 최근 60초간 성공 횟수를 유지해. 마지막으로 읽은 정상 토큰과 다른 토큰을 읽었을 때만 한도를 새로 시작해.
 - 피클이 보낸 텍스트는 신뢰할 수 없는 데이터로 저장해. OMO로 나갈 때는 기존 nonce 울타리(`fence.rs`)로 감싸.
 - 작업 본문 머리에 "nunchi를 거쳐 다른 에이전트가 맡긴 일" 표시와, 결제·발송·통화는 피클 승인 카드로 사람에게 확인받으라는 안내를 붙여.
   피클이 전화와 결제를 할 수 있어서, 위임된 텍스트가 곧 피클에게 가는 지시가 되기 때문이야.
 
 ## 5. 토큰
+**첫 공개 전 필수 절차:** 1단계 토큰은 리뷰받지 않은 저장소 밖 스크립트를 거쳤어.
+실사용 홈을 `transport = "official"`로 전환해 `claim`·`reply`를 처음 공개하기 전에 반드시 교체하고 금고에 다시 등록해.
+
+1. 데몬과 같은 홈에서 `nunchi inbox token pickle --rotate --bootstrap`을 실행해. `--bootstrap`만 쓰면 이전 토큰이 그대로 남아.
+2. 새 토큰으로 `serve`를 시작하거나 재시작하면 새 코드가 즉시 반영돼. 실행 중 발급한 코드가 반영되기까지는 최대 30초가 걸려.
+   **피클에 경로를 보내기 전에 발급 후 30초 정도 기다리거나 `serve`를 재시작해.** 갱신 전에는 새 코드도 404가 날 수 있어.
+   발급 후 10분 안에 피클 셸에서 아래 POSIX sh 블록으로 등록해.
+   `pub.example.ts.net`만 실제 호스트로 바꾸고, 일회용 경로는 명령줄에 쓰지 말고 표준 입력으로 한 줄 전달해.
+   셸 내장 `printf`와 `curl -K -`로 URL을 표준 입력에 넘겨. HTTP 200이고 임시 파일의 43바이트가 전부 URL 안전 문자일 때만 금고에 써.
+   `vault add-secret`이 파일에서 리다이렉트한 표준 입력도 읽는다고 가정해. 실제 피클 금고에서는 3단계에 확인해.
+
+   ```sh
+   (
+     set +x
+     umask 077
+     unset PATH_PART CODE F STATUS
+     IFS= read -r PATH_PART || exit 1
+     CODE=${PATH_PART#/v1/bootstrap/}
+     [ "$CODE" != "$PATH_PART" ] && [ "${#CODE}" -eq 43 ] || exit 1
+     case "$CODE" in *[!A-Za-z0-9_-]*) exit 1;; esac
+     F=$(mktemp) || exit 1
+     trap 'rm -f "$F"' EXIT
+     STATUS=$(printf 'url = "https://pub.example.ts.net%s"\n' "$PATH_PART" |
+         curl -q -fsS -H 'X-Nunchi-Bootstrap: 1' -o "$F" -w '%{http_code}' -K -) || exit 1
+     [ "$STATUS" = 200 ] || exit 1
+     [ "$(wc -c < "$F" | tr -d ' ')" -eq 43 ] || exit 1
+     [ "$(LC_ALL=C tr -cd 'A-Za-z0-9_-' < "$F" | wc -c | tr -d ' ')" -eq 43 ] || exit 1
+     vault add-secret HUB_API_TOKEN < "$F"
+   )
+   ```
+
+3. 피클에서 새 금고 값으로 `Authorization: Bearer <HUB_API_TOKEN>`을 보내 `GET /v1/ping`이 200인지 확인해.
+
+**교환 실패 복구:** 피클이 교환 중 404를 받거나 응답이 끊겼거나 등록 후 토큰 지문이 일치하지 않으면 이전에 출력한 경로를 절대 재사용하지 마.
+코드가 만료됐거나 다른 사람이 먼저 가져갔을 수 있어. 즉시 `nunchi inbox token pickle --rotate --bootstrap`을 다시 실행해.
+미사용 코드를 폐기하고 제3자가 받았을 수 있는 토큰도 교체해. 30초 캐시를 기다리지 말고 `serve`를 재시작해 즉시 반영한 뒤 새 경로로 2~3단계를 반복해.
+
 - `nunchi inbox token pickle`: 토큰이 없으면 새로 만들어 Keychain(service `nunchi`, account `inbox-pickle`)에 저장하고 한 번만 출력해.
   이미 있으면 덮어쓰지 않고 오류로 끝내며 `--rotate`를 안내해.
-- `nunchi inbox token pickle --rotate`: 새 토큰으로 바꿔 저장하고 한 번만 출력해. 이전 토큰은 바로 무효야.
+- 기본 홈이 아니면 계정 끝에 `@`와 정규화한 홈 경로의 SHA-256을 붙여. 스파이크와 달리 홈마다 따로 발급해.
+- `inbox token`과 `inbox serve`는 데몬과 같은 방식으로 홈을 준비해. 기존 디렉터리도 소유자만 접근할 수 있게 `0700`으로 설정하니 전용 홈을 써.
+- `nunchi inbox token pickle --rotate`: 새 토큰으로 바꿔 저장하고 한 번만 출력해. 미사용 교환 코드는 폐기해.
+  실패 요청이 계속 들어와도 회전은 항상 30초 안에 반영돼. 캐시가 만료되면 다음 Bearer 요청을 인증하기 전에 다시 읽고,
+  갱신이 늦거나 실패해도 이전 토큰의 유효 시간을 늘리지 않아. 즉시 반영하려면 `serve`를 다시 시작해.
 - 원장·로그에는 토큰도 해시도 남기지 않아.
 - 피클 금고에는 사이트 제한 없이 저장해야 해. 피클 대화 맥락에서는 가려지지만, 스크립트가 값을 밖으로 보내는 건 막지 못해.
   그래서 토큰 권한을 이 비서의 inbox로만 좁히고, 의심되면 바로 회전해.
-- **금고에 넣는 경로(2단계에서 정식화):** 스파이크 때 피클 앱의 보안 입력 카드에 43자 토큰이 들어가지 않았어.
-  그래서 일회용 URL로 넘겼어. 난수 경로에, `X-Nunchi-Bootstrap: 1` 헤더가 있는 첫 요청 한 번만 토큰을 내주고 끝내(10분 뒤 자동 종료).
-  헤더를 요구하는 건 채팅 링크 미리보기가 먼저 가져가지 못하게 하려는 거야. 피클은 셸에서 `curl … | vault add-secret HUB_API_TOKEN`으로 저장해.
-  2단계에서 이 흐름을 `nunchi inbox token` 쪽 기능으로 옮길지 정해.
-- 회전하면 금고 값도 다시 넣어야 해. 값이 맞는지는 양쪽 SHA-256 앞 8자리를 비교해서 확인해. 토큰 자체는 출력하지 않아.
+- **금고 등록:** `nunchi inbox token pickle --bootstrap`은 토큰이 없으면 만들고 있으면 재사용해.
+  `--rotate`를 같이 주면 교체해. 어느 쪽이든 `/v1/bootstrap/<code>`만 출력해. 경로도 비밀이니 로그에 남기지 마.
+  256비트 난수 코드와 만료 시각은 별도 Keychain 계정(`bootstrap-` + 토큰 계정명)에 저장해. 다시 발급하면 이전 코드는 무효야.
+- 코드 불일치·만료·헤더 누락은 캐시에서 판별해 404(실패 한도 초과 시 429)를 돌려줘. 추가 Keychain 조회나 파일 잠금은 없어.
+  실패 한도가 차도 유효한 코드는 받아. 캐시와 일치할 때만 파일 잠금 아래에서 Keychain 기록과 만료 시각을 다시 확인해.
+  이미 교체되거나 소비된 코드는 거절해. 유효하면 코드를 먼저 삭제한 뒤 한 요청에만 `text/plain`, `Cache-Control: no-store`로 토큰을 돌려줘.
+  회전할 때마다 금고도 갱신하고 `GET /v1/ping`으로 확인해.
 
 ## 6. check.sh 템플릿 (문서로 제공)
 `check.sh`는 `sh`로 실행돼(스파이크에서 확인). 그래서 python3를 here-doc으로 감싸.
@@ -100,10 +180,12 @@ except Exception as e:
 print(f"nunchi inbox: {n} task(s)"); sys.exit(0 if n > 0 else 1)
 EOF
 ```
-예약 작업 지시문 예: "nunchi inbox에서 작업을 하나씩 claim해서 처리하고 reply로 결과를 보내. 결제·발송·통화는 승인 카드로 나한테 확인받아."
+3단계 예약 작업 지시문 예: "목록은 선택에만 써. claim한 뒤 전문을 읽고, 재수령이면 이미 처리한 통화·메시지·예약·결제를 반복하지 마.
+결제·발송·통화는 승인 카드로 나한테 확인받아. 승인 대기 중에도 리스가 만료되기 전에 매번 새 키로 `final=false` 진행 답변을 보내 연장해.
+리스가 끝났으면 작업을 멈춰. 완료하면 `final=true`로 결과를 보내."
 
 ## 7. 단계와 완료 기준
-1. **스파이크:** 2절의 설정 대신 `nunchi inbox serve <agent> --port <port> --public-host <host>`로 띄워.
+1. **스파이크(당시 방식):** 2절의 설정 대신 명령행에서 포트와 공개 호스트를 받았어. 지금은 2절의 설정을 써.
    먼저 5절의 토큰을 발급해. `GET /v1/ping`과 `GET /v1/inbox/count` 모두 인증이 필요해(실패 401).
    Host는 `127.0.0.1`·`localhost`·`[::1]`(포트 선택) 또는 지정한 공개 호스트(`:443` 선택)만 허용해. 나머지는 421이야.
    count는 해당 비서의 `submitted` 건수만 세고 데몬에 연결할 수 없으면 503을 돌려줘.
@@ -114,6 +196,9 @@ EOF
    서버 로그에 06:24:56Z부터 정확히 5분 간격으로 `status=200 auth=true`로 찍혔어. 5분 주기 방식을 유지해.
    Funnel을 연 지 몇 분 만에 모르는 경로로 인증 없는 요청이 들어와 401로 거절됐어. 인터넷 스캐너로 보이고,
    공개 호스트 이름은 금방 알려진다고 가정해야 해. 그래서 2단계의 속도 제한(429)은 공개 노출 전에 꼭 넣어.
-2. **inbox 구현:** 어댑터, 원장 상태, API, 토큰 명령, 테스트(lease 만료, 멱등 reply, 교차 비서 차단, Host 거절, 크기·속도 제한).
+2. **inbox 구현 완료(2026-12-20):** 임시 홈에서 CLI 제출 → curl 수령·중간 답변 → 데몬 재시작 → 최종 답변 → `wait`를 확인했어.
+   stdio MCP `send_task` → curl → `get_result`의 울타리, 일회용 교환과 재사용 거절, 401·421·429도 확인했어. 피클 대신 로컬 curl로 처리한 결과야.
 3. **실계정 검증:** OMO `send_task` → 피클 처리 → `get_result`로 답을 받아. 이걸 확인했을 때만 연동 완료로 표시해.
+   외부 작업을 끝낸 뒤 `reply`가 기록되기 전에 리스가 만료되면 같은 작업을 다시 가져올 수 있어.
+   멱등 키는 원장의 답변만 중복 방지해. 재수령 시 결제·발송·통화 내역부터 확인하고, 실행 여부가 불분명하면 반복하지 말고 사람에게 물어봐.
 - 인증과 외부 노출을 건드리니까 민감 리뷰(fable·astra) 대상이야.

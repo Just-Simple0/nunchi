@@ -1112,6 +1112,7 @@ dependencies = [
  "nunchi-providers",
  "reqwest",
  "serde_json",
+ "sha2",
  "subtle",
  "tempfile",
  "tokio",
