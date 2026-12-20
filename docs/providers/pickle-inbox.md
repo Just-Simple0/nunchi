@@ -12,7 +12,7 @@
     사이트(`--site`)로 범위를 좁히면 셸에 전달되지 않아서 범위 제한 없이 저장해야 해.
   - 예약 작업에 사전 조건 스크립트 `check.sh`를 붙이면 최소 5분 주기야. `exit 0`이면 피클을 깨우고 `exit 1`이면 넘겨.
     없으면 최소 30분이야. `check.sh`는 `python3` 표준 라이브러리만 쓰고, 실행 60초, stdout 16,384바이트까지야.
-    `check.sh` 안에도 금고 환경 변수가 들어오는지는 피클도 확실하지 않대.
+    `check.sh` 안에도 금고 환경 변수가 들어오는지는 피클도 확실하지 않대. → 2026-12-20 스파이크로 들어오는 것을 확인했어(7절).
   - 피클을 깨울 때마다 일일 사용량 한도를 써. 한도를 다 쓰면 새벽 4시 초기화 전까지 예약 작업을 건너뛰어.
 - 그래서 P2b는 **REST inbox**로 해. nunchi가 작은 HTTPS API를 열고, 피클이 주기적으로 와서 일을 가져가고 답을 제출해.
   피클의 공식 기능(셸, 금고, 예약 작업)만 쓰니까 비공개 API(약관 제8조) 위험은 없어.
@@ -77,11 +77,18 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 - 원장·로그에는 토큰도 해시도 남기지 않아.
 - 피클 금고에는 사이트 제한 없이 저장해야 해. 피클 대화 맥락에서는 가려지지만, 스크립트가 값을 밖으로 보내는 건 막지 못해.
   그래서 토큰 권한을 이 비서의 inbox로만 좁히고, 의심되면 바로 회전해.
+- **금고에 넣는 경로(2단계에서 정식화):** 스파이크 때 피클 앱의 보안 입력 카드에 43자 토큰이 들어가지 않았어.
+  그래서 일회용 URL로 넘겼어. 난수 경로에, `X-Nunchi-Bootstrap: 1` 헤더가 있는 첫 요청 한 번만 토큰을 내주고 끝내(10분 뒤 자동 종료).
+  헤더를 요구하는 건 채팅 링크 미리보기가 먼저 가져가지 못하게 하려는 거야. 피클은 셸에서 `curl … | vault add-secret HUB_API_TOKEN`으로 저장해.
+  2단계에서 이 흐름을 `nunchi inbox token` 쪽 기능으로 옮길지 정해.
+- 회전하면 금고 값도 다시 넣어야 해. 값이 맞는지는 양쪽 SHA-256 앞 8자리를 비교해서 확인해. 토큰 자체는 출력하지 않아.
 
 ## 6. check.sh 템플릿 (문서로 제공)
-```python
-#!/usr/bin/env python3
+`check.sh`는 `sh`로 실행돼(스파이크에서 확인). 그래서 python3를 here-doc으로 감싸.
+```sh
+#!/bin/sh
 # 할 일이 있으면 exit 0(피클을 깨움), 없거나 오류면 exit 1
+exec python3 - <<'EOF'
 import json, os, sys, urllib.request
 req = urllib.request.Request("https://<기기>.<tailnet>.ts.net/v1/inbox/count",
                              headers={"Authorization": "Bearer " + os.environ["HUB_API_TOKEN"]})
@@ -91,6 +98,7 @@ try:
 except Exception as e:
     print(f"nunchi inbox unreachable: {type(e).__name__}"); sys.exit(1)
 print(f"nunchi inbox: {n} task(s)"); sys.exit(0 if n > 0 else 1)
+EOF
 ```
 예약 작업 지시문 예: "nunchi inbox에서 작업을 하나씩 claim해서 처리하고 reply로 결과를 보내. 결제·발송·통화는 승인 카드로 나한테 확인받아."
 
@@ -102,6 +110,10 @@ print(f"nunchi inbox: {n} task(s)"); sys.exit(0 if n > 0 else 1)
    사람이 Funnel로 열고, 피클이 (a) 일반 셸에서 ping을,
    (b) `check.sh`를 붙인 5분 예약 작업에서 count를 호출해. 서버 로그로 두 호출이 모두 토큰 인증을 통과했는지 봐.
    (b)가 실패하면(금고 값이 `check.sh`에 안 들어옴) 30분 주기의 깨우기 방식으로 바꾸고 이 문서를 고쳐.
+   **결과(2026-12-20): 통과.** (a) 피클 셸에서 ping 200을 받았고, (b) 5분 예약 작업의 `check.sh`가 보낸 count 호출이
+   서버 로그에 06:24:56Z부터 정확히 5분 간격으로 `status=200 auth=true`로 찍혔어. 5분 주기 방식을 유지해.
+   Funnel을 연 지 몇 분 만에 모르는 경로로 인증 없는 요청이 들어와 401로 거절됐어. 인터넷 스캐너로 보이고,
+   공개 호스트 이름은 금방 알려진다고 가정해야 해. 그래서 2단계의 속도 제한(429)은 공개 노출 전에 꼭 넣어.
 2. **inbox 구현:** 어댑터, 원장 상태, API, 토큰 명령, 테스트(lease 만료, 멱등 reply, 교차 비서 차단, Host 거절, 크기·속도 제한).
 3. **실계정 검증:** OMO `send_task` → 피클 처리 → `get_result`로 답을 받아. 이걸 확인했을 때만 연동 완료로 표시해.
 - 인증과 외부 노출을 건드리니까 민감 리뷰(fable·astra) 대상이야.
