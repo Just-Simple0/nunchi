@@ -17,6 +17,7 @@ pub(super) struct Auth(Arc<Mutex<Cache>>);
 struct Cache {
     token: Token,
     credentials: Option<Credentials>,
+    last_good_bearer: String,
     loaded: Instant,
     failures: VecDeque<Instant>,
     accepted: VecDeque<Instant>,
@@ -31,14 +32,14 @@ fn full(times: &mut VecDeque<Instant>, limit: usize) -> bool {
 
 impl Cache {
     fn replace(&mut self, credentials: Option<Credentials>) {
-        let changed = match (&self.credentials, &credentials) {
-            (Some(old), Some(new)) => {
-                !bool::from(old.bearer.as_bytes().ct_eq(new.bearer.as_bytes()))
-            }
-            (None, None) => false,
-            _ => true,
-        };
-        if changed {
+        if let Some(new) = &credentials
+            && !bool::from(
+                self.last_good_bearer
+                    .as_bytes()
+                    .ct_eq(new.bearer.as_bytes()),
+            )
+        {
+            self.last_good_bearer.clone_from(&new.bearer);
             self.accepted.clear();
         }
         self.credentials = credentials;
@@ -63,6 +64,7 @@ impl Auth {
         .await???;
         Ok(Self(Arc::new(Mutex::new(Cache {
             token,
+            last_good_bearer: credentials.bearer.clone(),
             credentials: Some(credentials),
             loaded,
             failures: VecDeque::new(),
