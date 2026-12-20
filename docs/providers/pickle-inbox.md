@@ -80,15 +80,29 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   첫 수령 때만 생략할 수 있어. 만료 후나 재수령 후 옛 리스로 새 답을 보내면 409야.
   `idempotency_key`는 작업 안에서 답변마다 다른 1~256바이트 문자열을 써. 공백만 쓰면 안 돼.
   같은 키로 재시도하면 최초 응답을 그대로 주고 이벤트와 리스는 건드리지 않아.
-- POST는 `application/json`으로 보내. `text`는 UTF-8 기준 `max_reply_bytes`, 요청 본문은 여기에 4096바이트를 더한 크기까지야. 넘으면 413이야.
+- POST는 `application/json`으로 보내. 새 답변의 `text`에만 UTF-8 기준 `max_reply_bytes`를 적용해. 재시도라도 HTTP 본문이 현재 `max_reply_bytes + 4096`바이트를 넘으면 원장 조회 전에 413을 돌려줘.
 - serve 프로세스마다 최근 60초 동안 인증 실패는 전체 30회, 인증 성공은 토큰별 120회까지야. 넘으면 429야.
   부트스트랩 실패도 합산해. 실패 한도에 닿으면 Keychain 조회 전에 거절하지만 캐시로 확인되는 정상 요청은 계속 받아.
   허용하지 않은 Host는 421, Bearer 누락·불일치는 401, 데몬에 연결할 수 없으면 503이야.
+- `serve`는 Keychain 접근을 직렬화해. 정상 상태에서 Bearer 캐시는 30초에 최대 한 번 갱신하고, 동시에 온 요청은 그 결과를 함께 써.
+  동시 조회 허가 수가 소진돼서 503이 나오는 일은 없어. Keychain 읽기에 실패하면 해당 요청에 503을 돌려주고 다음 요청에서 갱신을 다시 시도해.
 - 피클이 보낸 텍스트는 신뢰할 수 없는 데이터로 저장해. OMO로 나갈 때는 기존 nonce 울타리(`fence.rs`)로 감싸.
 - 작업 본문 머리에 "nunchi를 거쳐 다른 에이전트가 맡긴 일" 표시와, 결제·발송·통화는 피클 승인 카드로 사람에게 확인받으라는 안내를 붙여.
   피클이 전화와 결제를 할 수 있어서, 위임된 텍스트가 곧 피클에게 가는 지시가 되기 때문이야.
 
 ## 5. 토큰
+**첫 공개 전 필수 절차:** 1단계 토큰은 리뷰받지 않은 저장소 밖 스크립트를 거쳤어.
+실사용 홈을 `transport = "official"`로 전환해 `claim`·`reply`를 처음 공개하기 전에 반드시 교체하고 금고에 다시 등록해.
+
+1. 데몬과 같은 홈에서 `nunchi inbox token pickle --rotate --bootstrap`을 실행해. `--bootstrap`만 쓰면 이전 토큰이 그대로 남아.
+2. 새 토큰으로 `serve`를 시작하거나 재시작해. 피클 셸에서 10분 안에 공개 호스트와 방금 받은 경로를 합쳐
+   `curl -fsS -H 'X-Nunchi-Bootstrap: 1' 'https://<호스트>/v1/bootstrap/<code>' | vault add-secret HUB_API_TOKEN`으로 등록해.
+3. 피클에서 새 금고 값으로 `Authorization: Bearer <HUB_API_TOKEN>`을 보내 `GET /v1/ping`이 200인지 확인해.
+
+**교환 실패 복구:** 피클이 교환 중 404를 받거나 등록 후 토큰 지문이 일치하지 않으면 이전에 출력한 경로를 절대 재사용하지 마.
+코드가 만료됐거나 다른 사람이 먼저 가져갔을 수 있어. 즉시 `nunchi inbox token pickle --rotate --bootstrap`을 다시 실행해.
+미사용 코드를 폐기하고 제3자가 받았을 수 있는 토큰도 교체해. 30초 캐시를 기다리지 말고 `serve`를 재시작해 즉시 반영한 뒤 새 경로로 2~3단계를 반복해.
+
 - `nunchi inbox token pickle`: 토큰이 없으면 새로 만들어 Keychain(service `nunchi`, account `inbox-pickle`)에 저장하고 한 번만 출력해.
   이미 있으면 덮어쓰지 않고 오류로 끝내며 `--rotate`를 안내해.
 - 기본 홈이 아니면 계정 끝에 `@`와 정규화한 홈 경로의 SHA-256을 붙여. 스파이크와 달리 홈마다 따로 발급해.
@@ -103,8 +117,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 - **금고 등록:** `nunchi inbox token pickle --bootstrap`은 토큰이 없으면 만들고 있으면 재사용해.
   `--rotate`를 같이 주면 교체해. 어느 쪽이든 `/v1/bootstrap/<code>`만 출력해. 경로도 비밀이니 로그에 남기지 마.
   256비트 난수 코드와 만료 시각은 별도 Keychain 계정(`bootstrap-` + 토큰 계정명)에 저장해. 다시 발급하면 이전 코드는 무효야.
-- 10분 안에 피클 셸에서 공개 호스트와 이 경로를 합쳐 `curl -fsS -H 'X-Nunchi-Bootstrap: 1' 'https://<호스트>/v1/bootstrap/<code>' | vault add-secret HUB_API_TOKEN`으로 넘겨.
-  코드 불일치·만료·헤더 누락은 404고 코드를 소비하지 않아. 맞으면 잠금 아래에서 코드를 먼저 삭제한 뒤 한 요청에만 `text/plain`, `Cache-Control: no-store`로 토큰을 돌려줘.
+- 코드 불일치·만료·헤더 누락은 404고 코드를 소비하지 않아. 맞으면 잠금 아래에서 코드를 먼저 삭제한 뒤 한 요청에만 `text/plain`, `Cache-Control: no-store`로 토큰을 돌려줘.
   회전할 때마다 금고도 갱신하고 `GET /v1/ping`으로 확인해.
 
 ## 6. check.sh 템플릿 (문서로 제공)

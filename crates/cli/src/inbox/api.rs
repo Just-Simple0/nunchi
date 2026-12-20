@@ -42,9 +42,6 @@ pub(super) async fn reply(
     headers: HeaderMap,
     Json(answer): Json<Answer>,
 ) -> Response {
-    if answer.text.len() > inbox.settings.policy.max_reply_bytes {
-        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    }
     let lease = single(&headers, HeaderName::from_static(LEASE));
     if headers.contains_key(LEASE) && !lease.is_some_and(|v| v.len() == 36) {
         return StatusCode::CONFLICT.into_response();

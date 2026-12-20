@@ -4,6 +4,9 @@ use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
+#[cfg(test)]
+mod tests;
+
 const TTL: Duration = Duration::from_secs(30);
 const WINDOW: Duration = Duration::from_secs(60);
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;

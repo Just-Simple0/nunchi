@@ -161,13 +161,7 @@ impl Queue<'_> {
                 })
             }
             Action::Reply { id, lease, answer } => {
-                if answer.text.len() > self.policy.max_reply_bytes {
-                    return Ok(Outcome::TooLarge);
-                }
                 let key = answer.idempotency_key;
-                if key.trim().is_empty() || key.len() > 256 {
-                    return Ok(Outcome::InvalidKey);
-                }
                 if let Some(state) = conn
                     .query_row(
                         "SELECT state FROM inbox_receipts WHERE task_id=?1 AND key=?2",
@@ -177,6 +171,12 @@ impl Queue<'_> {
                     .optional()?
                 {
                     return Ok(Outcome::Replied(state));
+                }
+                if answer.text.len() > self.policy.max_reply_bytes {
+                    return Ok(Outcome::TooLarge);
+                }
+                if key.trim().is_empty() || key.len() > 256 {
+                    return Ok(Outcome::InvalidKey);
                 }
                 // A headerless first holder can never write into a later generation.
                 if task.state != TaskState::Working
