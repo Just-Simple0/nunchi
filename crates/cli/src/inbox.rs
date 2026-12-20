@@ -92,7 +92,7 @@ struct Inbox {
 }
 
 async fn router(token: Token, settings: Settings, client: Client) -> anyhow::Result<Router> {
-    let limit = settings.policy.max_reply_bytes + 4096;
+    let limit = settings.policy.reply_body_limit();
     let inbox = Arc::new(Inbox {
         agent: token.agent.clone(),
         auth: Auth::new(token).await?,
