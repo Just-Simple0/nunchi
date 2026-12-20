@@ -8,6 +8,7 @@ use nunchi_providers::keychain::MemoryStore;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+mod limits;
 mod reply_size;
 
 const PUBLIC: &str = "agent.example.org";
@@ -31,22 +32,22 @@ impl Probe {
     }
 }
 
-async fn exercise(client: Client, policy: Policy, scenario: impl AsyncFnOnce(Probe)) {
+async fn test_router(client: Client, policy: Policy) -> (Router, Token, String) {
     let store = Arc::new(MemoryStore::default());
     let issuer = Token::new("alpha".into(), store.clone()).unwrap();
     let value = issuer.issue(false, false).unwrap();
     let token = Token::new("alpha".into(), store).unwrap();
-    let app = router(
-        token,
-        Settings {
-            public_host: PUBLIC.into(),
-            listen_port: 8787,
-            policy,
-        },
-        client,
-    )
-    .await
-    .unwrap();
+    let settings = Settings {
+        public_host: PUBLIC.into(),
+        listen_port: 8787,
+        policy,
+    };
+    let app = router(token, settings, client).await.unwrap();
+    (app, issuer, value)
+}
+
+async fn exercise(client: Client, policy: Policy, scenario: impl AsyncFnOnce(Probe)) {
+    let (app, issuer, value) = test_router(client, policy).await;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let probe = Probe {
         http: reqwest::Client::builder()

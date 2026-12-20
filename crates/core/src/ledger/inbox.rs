@@ -10,6 +10,8 @@ mod pickup;
 #[cfg(test)]
 mod tests;
 
+const PARTIAL_HANDLING: &str = "it may have been partly handled — check before resubmitting";
+
 pub(super) const SCHEMA: &str = "
 CREATE TABLE inbox (
     task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id),
@@ -77,11 +79,24 @@ impl Ledger {
         let changed = !due.is_empty();
         for (task, claims, max_claims) in due {
             let (event, deadline) = match task.state {
-                TaskState::Submitted => {
+                TaskState::Submitted if claims == 0 => {
                     (ProviderEvent::Failed("expired: not picked up".into()), None)
                 }
+                TaskState::Submitted => {
+                    let unit = if claims == 1 {
+                        "delivery"
+                    } else {
+                        "deliveries"
+                    };
+                    let reason = format!(
+                        "expired: not picked up again after {claims} {unit}; {PARTIAL_HANDLING}"
+                    );
+                    (ProviderEvent::Failed(reason), None)
+                }
                 TaskState::Working if claims >= max_claims => (
-                    ProviderEvent::Failed(format!("expired: lease expired {claims} times")),
+                    ProviderEvent::Failed(format!(
+                        "expired: lease expired {claims} times; {PARTIAL_HANDLING}"
+                    )),
                     None,
                 ),
                 TaskState::Working => (
