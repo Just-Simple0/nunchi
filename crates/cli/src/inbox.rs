@@ -1,3 +1,5 @@
+mod api;
+mod auth;
 mod token;
 
 #[cfg(test)]
@@ -7,25 +9,30 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::ensure;
-use axum::extract::{Request, State};
+use anyhow::Context;
+use auth::Auth;
+use axum::extract::{DefaultBodyLimit, MatchedPath, Request, State};
 use axum::http::header::{AUTHORIZATION, HOST, HeaderName};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing::get};
+use axum::{
+    Json, Router,
+    routing::{get, post},
+};
+use nunchi_core::config::Config;
 use nunchi_core::ipc::Client;
-use nunchi_providers::keychain::Keychain;
+use nunchi_providers::inbox::Settings;
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
-use tokio::time::timeout;
 
 use token::Token;
 
 const PING: &str = "/v1/ping";
 const COUNT: &str = "/v1/inbox/count";
+const BOOTSTRAP: &str = "/v1/bootstrap/{code}";
+const LEASE: &str = "x-nunchi-lease";
 
 #[derive(clap::Subcommand)]
 pub(super) enum Command {
@@ -35,39 +42,37 @@ pub(super) enum Command {
         /// Replace the existing token
         #[arg(long)]
         rotate: bool,
+        /// Print only a single-use ten-minute retrieval path
+        #[arg(long)]
+        bootstrap: bool,
     },
     /// Serve one agent's inbox on 127.0.0.1
-    Serve {
-        agent: String,
-        #[arg(long)]
-        port: u16,
-        /// Public hostname without scheme, port or path
-        #[arg(long)]
-        public_host: String,
-    },
+    Serve { agent: String },
 }
 
 pub(super) async fn run(command: Command, client: Client) -> anyhow::Result<()> {
+    let home = nunchi_core::home_dir()?;
     match command {
-        Command::Token { agent, rotate } => {
-            let token = Token::new(agent, Arc::new(Keychain))?;
-            let value = spawn_blocking(move || token.issue(rotate)).await??;
+        Command::Token {
+            agent,
+            rotate,
+            bootstrap,
+        } => {
+            let token = Token::for_home(agent, &home)?;
+            let value = spawn_blocking(move || token.issue(rotate, bootstrap)).await??;
             println!("{value}");
         }
-        Command::Serve {
-            agent,
-            port,
-            public_host,
-        } => {
-            ensure!(
-                !public_host.is_empty()
-                    && public_host
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.')),
-                "expected --public-host without scheme, port or path"
-            );
-            let token = Token::new(agent, Arc::new(Keychain))?;
-            let app = router(token, public_host, client).await?;
+        Command::Serve { agent } => {
+            let config = Config::load(&home)?;
+            let settings = Settings::parse(
+                config
+                    .agents
+                    .get(&agent)
+                    .context("missing inbox agent in config.toml")?,
+            )?;
+            let token = Token::for_home(agent, &home)?;
+            let port = settings.listen_port;
+            let app = router(token, settings, client).await?;
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
             let shutdown = super::shutdown_signal()?;
             tracing::info!(addr = %listener.local_addr()?, "nunchi inbox listening");
@@ -80,42 +85,32 @@ pub(super) async fn run(command: Command, client: Client) -> anyhow::Result<()> 
 }
 
 struct Inbox {
-    token: Token,
-    public_host: String,
+    agent: String,
+    auth: Auth,
+    settings: Settings,
     client: Client,
-    lookups: Arc<Semaphore>,
 }
 
-async fn router(token: Token, public_host: String, client: Client) -> anyhow::Result<Router> {
-    let token = spawn_blocking(move || {
-        token.load()?;
-        Ok::<_, anyhow::Error>(token)
-    })
-    .await??;
+async fn router(token: Token, settings: Settings, client: Client) -> anyhow::Result<Router> {
+    let limit = settings.policy.max_reply_bytes + 4096;
     let inbox = Arc::new(Inbox {
-        token,
-        public_host,
+        agent: token.agent.clone(),
+        auth: Auth::new(token).await?,
+        settings,
         client,
-        lookups: Arc::new(Semaphore::new(4)),
     });
     Ok(Router::new()
         .route(PING, get(async || Json(json!({"ok": true}))))
-        .route(COUNT, get(count))
+        .route(COUNT, get(api::count))
+        .route("/v1/inbox", get(api::list))
+        .route("/v1/tasks/{id}", get(api::task))
+        .route("/v1/tasks/{id}/claim", post(api::claim))
+        .route("/v1/tasks/{id}/reply", post(api::reply))
+        .route(BOOTSTRAP, get(api::bootstrap))
         .fallback(async || StatusCode::NOT_FOUND)
+        .layer(DefaultBodyLimit::max(limit))
         .layer(from_fn_with_state(inbox.clone(), guard))
         .with_state(inbox))
-}
-
-async fn count(State(inbox): State<Arc<Inbox>>) -> Response {
-    let query = inbox.client.submitted_count(&inbox.token.agent);
-    match timeout(Duration::from_secs(5), query).await {
-        Ok(Ok(n)) => Json(json!({"count": n})).into_response(),
-        _ => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "daemon unavailable"})),
-        )
-            .into_response(),
-    }
 }
 
 fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {
@@ -139,49 +134,26 @@ fn allowed(host: &str, public: &str) -> bool {
     })
 }
 
-impl Inbox {
-    async fn authenticate(self: Arc<Self>, headers: &HeaderMap) -> Result<(), StatusCode> {
-        let candidate = single(headers, AUTHORIZATION)
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .filter(|v| v.len() == 43)
-            .ok_or(StatusCode::UNAUTHORIZED)?
-            .to_owned();
-        // Re-read on each call so rotation takes effect without restarting. Bound
-        // the number of security processes even if a client disconnects mid-read.
-        let permit = self
-            .lookups
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-        match spawn_blocking(move || {
-            let _permit = permit;
-            self.token.matches(&candidate)
-        })
-        .await
-        {
-            Ok(Ok(true)) => Ok(()),
-            Ok(Ok(false)) => Err(StatusCode::UNAUTHORIZED),
-            _ => Err(StatusCode::SERVICE_UNAVAILABLE),
-        }
-    }
-}
-
 async fn guard(State(inbox): State<Arc<Inbox>>, request: Request, next: Next) -> Response {
-    let path = match request.uri().path() {
-        PING => PING,
-        COUNT => COUNT,
-        _ => "<unknown>",
-    };
+    let route = request.extensions().get::<MatchedPath>().cloned();
+    let path = route.as_ref().map_or("<unknown>", MatchedPath::as_str);
     let method = request.method().clone();
     let headers = request.headers();
-    let auth = if !single(headers, HOST).is_some_and(|host| allowed(host, &inbox.public_host)) {
+    let auth = if !single(headers, HOST)
+        .is_some_and(|host| allowed(&host.to_ascii_lowercase(), &inbox.settings.public_host))
+    {
         Err(StatusCode::MISDIRECTED_REQUEST)
+    } else if path == BOOTSTRAP {
+        Ok(())
     } else {
-        inbox.authenticate(headers).await
+        inbox
+            .auth
+            .bearer(single(headers, AUTHORIZATION).and_then(|v| v.strip_prefix("Bearer ")))
+            .await
     };
     let response = match auth {
         Err(status) => status.into_response(),
-        Ok(()) if method != Method::GET && path != "<unknown>" => {
+        Ok(()) if method == Method::HEAD && route.is_some() => {
             StatusCode::METHOD_NOT_ALLOWED.into_response()
         }
         Ok(()) => next.run(request).await,
@@ -202,7 +174,7 @@ async fn guard(State(inbox): State<Arc<Inbox>>, request: Request, next: Next) ->
         method,
         path,
         status = response.status().as_u16(),
-        auth = auth.is_ok(),
+        auth = auth.is_ok() && (path != BOOTSTRAP || response.status().is_success()),
         "inbox request"
     );
     response

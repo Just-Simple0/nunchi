@@ -115,13 +115,27 @@ impl NunchiMcp {
                 return Ok(CallToolResult::error(vec![ContentBlock::text(text)]));
             }
         };
-        let text = match wait_for(args.wait_secs) {
+        let mut text = match wait_for(args.wait_secs) {
             None => render::task(&task, &fence),
             Some(slice) => match self.client.wait(&task.id, slice).await {
                 Ok(task) => render::task(&task, &fence),
                 Err(err) => wait_failed(&task, &err, &fence),
             },
         };
+        // A failed metadata lookup must never turn an accepted submission into a retry.
+        match self.client.agents().await {
+            Ok(agents) => {
+                if let Some(note) = agents
+                    .iter()
+                    .find(|a| a.id == task.agent)
+                    .and_then(render::pickup_note)
+                {
+                    text.push_str("\nnote: ");
+                    text.push_str(&note);
+                }
+            }
+            Err(_) => text.push_str("\nnote: check-in schedule unavailable; do not resubmit."),
+        }
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 

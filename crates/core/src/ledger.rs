@@ -2,6 +2,7 @@
 //! with trigram full-text search so Korean substrings match.
 
 mod approvals;
+mod inbox;
 mod routes;
 mod state;
 
@@ -19,7 +20,7 @@ use crate::provider::ProviderEvent;
 use crate::{Error, Result};
 
 /// Applied in order; `PRAGMA user_version` counts the ones already applied.
-const MIGRATIONS: [&str; 2] = [SCHEMA_V1, SCHEMA_V2];
+const MIGRATIONS: [&str; 3] = [SCHEMA_V1, SCHEMA_V2, inbox::SCHEMA];
 
 const SCHEMA_V1: &str = "
 CREATE TABLE tasks (
@@ -112,6 +113,16 @@ impl Ledger {
     /// and the insert share one write transaction, taken before the check so no other
     /// writer can commit a block in between.
     pub fn create_task_on(&self, agent: &str, transport: Transport, prompt: &str) -> Result<Task> {
+        self.submit(agent, (transport, None), prompt)
+    }
+
+    pub(crate) fn submit(
+        &self,
+        agent: &str,
+        route: (Transport, Option<crate::inbox::Policy>),
+        prompt: &str,
+    ) -> Result<Task> {
+        let (transport, policy) = route;
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(block) = routes::stored_block(&tx, agent, transport)? {
@@ -122,6 +133,15 @@ impl Ledger {
             });
         }
         let task = insert_task(&tx, agent, prompt)?;
+        if let Some(policy) = policy {
+            tx.execute(
+                "INSERT INTO inbox(task_id,deadline) VALUES(?1,?2)",
+                params![
+                    task.id,
+                    task.created_ms + i64::from(policy.expire_secs) * 1000
+                ],
+            )?;
+        }
         tx.commit()?;
         Ok(task)
     }
@@ -134,27 +154,33 @@ impl Ledger {
         let tx = conn.transaction()?;
         let current =
             load_task(&tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
-        let now = now_ms();
-        insert_event(&tx, task_id, event.kind(), &event.text(), now)?;
+        let task = Self::append(&tx, current, event, now_ms())?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    fn append(tx: &Connection, current: Task, event: &ProviderEvent, now: i64) -> Result<Task> {
+        insert_event(tx, &current.id, event.kind(), &event.text(), now)?;
         let task = if current.state.is_terminal() {
             current
         } else {
             let resumes = match event {
                 ProviderEvent::Approval(request) => {
-                    approvals::upsert(&tx, &current, request, now)?;
+                    approvals::upsert(tx, &current, request, now)?;
                     false
                 }
                 ProviderEvent::ApprovalResolved { key, outcome } => {
-                    approvals::resolve(&tx, &current, key, *outcome, now)?
+                    approvals::resolve(tx, &current, key, *outcome, now)?
                 }
                 ProviderEvent::Delivered
+                | ProviderEvent::LeaseExpired
                 | ProviderEvent::Progress(_)
                 | ProviderEvent::Reply(_)
                 | ProviderEvent::Failed(_) => false,
             };
             let next = apply(current, event, now, resumes);
             if next.state.is_terminal() {
-                approvals::close_pending(&tx, &next.id, now)?;
+                approvals::close_pending(tx, &next.id, now)?;
             }
             tx.execute(
                 "UPDATE tasks SET state = ?2, result = ?3, error = ?4, updated_ms = ?5 WHERE id = ?1",
@@ -162,23 +188,11 @@ impl Ledger {
             )?;
             next
         };
-        tx.commit()?;
         Ok(task)
     }
 
     pub fn task(&self, id: &str) -> Result<Option<Task>> {
         load_task(&self.lock(), id)
-    }
-
-    pub(crate) fn submitted_count(&self, agent: &str) -> Result<u64> {
-        Ok(self.lock().query_row(
-            "SELECT COUNT(*) FROM tasks WHERE agent = ?1 AND state = ?2",
-            params![agent, TaskState::Submitted],
-            |row| {
-                let n: i64 = row.get(0)?;
-                u64::try_from(n).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, n))
-            },
-        )?)
     }
 
     /// Runs `call` on the blocking pool so SQLite never stalls the async runtime.
@@ -198,7 +212,10 @@ impl Ledger {
     pub(crate) fn fail_interrupted_tasks(&self) -> Result<()> {
         let ids = {
             let conn = self.lock();
-            let mut stmt = conn.prepare("SELECT id FROM tasks WHERE state NOT IN (?1, ?2)")?;
+            let mut stmt = conn.prepare(
+                "SELECT id FROM tasks WHERE state NOT IN (?1, ?2)
+                AND NOT EXISTS (SELECT 1 FROM inbox WHERE task_id=tasks.id)",
+            )?;
             stmt.query_map([TaskState::Completed, TaskState::Failed], |row| {
                 row.get::<_, String>(0)
             })?
@@ -295,6 +312,7 @@ fn migrate(conn: &Connection) -> Result<()> {
 /// `resumes` is true when an approval this task waited on closed and none is left pending.
 fn apply(mut task: Task, event: &ProviderEvent, now: i64, resumes: bool) -> Task {
     match event {
+        ProviderEvent::LeaseExpired => task.state = TaskState::Submitted,
         ProviderEvent::Delivered | ProviderEvent::Progress(_) => {
             if task.state == TaskState::Submitted {
                 task.state = TaskState::Working;

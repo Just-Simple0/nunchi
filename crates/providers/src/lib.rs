@@ -1,3 +1,4 @@
+pub mod inbox;
 pub mod pickle;
 pub use pickle::keychain;
 
@@ -19,6 +20,14 @@ pub fn build(config: &Config, home: &Path) -> Result<Vec<Arc<dyn Provider>>> {
     for (id, agent) in &config.agents {
         match (id.as_str(), agent.transport) {
             ("echo", Transport::Local) => {}
+            ("pickle", Transport::Official) => providers.push(Arc::new(inbox::Inbox {
+                id: id.clone(),
+                policy: inbox::Settings::parse(agent)?.policy,
+                check_in: Some(nunchi_core::model::CheckIn {
+                    minimum_minutes: 5,
+                    quota_reset_hour: 4,
+                }),
+            })),
             ("pickle", Transport::Private) => providers.push(Arc::new(pickle::Pickle::new(
                 pickle::Settings::parse(&agent.extra)?,
                 Arc::new(pickle::keychain::Keychain),

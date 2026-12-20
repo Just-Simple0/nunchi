@@ -1,35 +1,124 @@
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, ensure};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use nunchi_providers::keychain::SecretStore;
+use nunchi_providers::keychain::{Keychain, SecretStore};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 pub(super) struct Token {
     pub agent: String,
     store: Arc<dyn SecretStore>,
+    suffix: String,
+    lock: Option<PathBuf>,
+}
+
+fn random() -> anyhow::Result<String> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|err| anyhow::anyhow!("no randomness: {err}"))?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 impl Token {
     pub fn new(agent: String, store: Arc<dyn SecretStore>) -> anyhow::Result<Self> {
-        ensure!(!agent.is_empty() && agent.len() <= 255, "invalid agent id");
-        Ok(Self { agent, store })
+        ensure!(
+            !agent.is_empty()
+                && agent.len() <= 255
+                && agent
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)),
+            "invalid agent id"
+        );
+        Ok(Self {
+            agent,
+            store,
+            suffix: String::new(),
+            lock: None,
+        })
+    }
+
+    pub fn for_home(agent: String, home: &Path) -> anyhow::Result<Self> {
+        let mut token = Self::new(agent, Arc::new(Keychain))?;
+        std::fs::create_dir_all(home)?;
+        let home = home.canonicalize()?;
+        let default = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".nunchi"));
+        if default.and_then(|d| d.canonicalize().ok()).as_deref() != Some(&home) {
+            token.suffix = format!("@{:x}", Sha256::digest(home.as_os_str().as_encoded_bytes()));
+        }
+        token.lock = Some(home.join("inbox.lock"));
+        Ok(token)
+    }
+
+    // Serialize rotation and consumption across processes. No secrets in the lock file.
+    fn exclusive(&self) -> anyhow::Result<Option<File>> {
+        let Some(path) = &self.lock else {
+            return Ok(None);
+        };
+        let file = File::options().create(true).append(true).open(path)?;
+        file.lock()?;
+        Ok(Some(file))
     }
 
     fn account(&self) -> String {
-        format!("inbox-{}", self.agent)
+        format!("inbox-{}{}", self.agent, self.suffix)
     }
 
-    pub fn issue(&self, rotate: bool) -> anyhow::Result<String> {
+    fn bootstrap_account(&self) -> String {
+        format!("bootstrap-{}", self.account())
+    }
+
+    pub fn issue(&self, rotate: bool, bootstrap: bool) -> anyhow::Result<String> {
+        let _lock = self.exclusive()?;
+        if rotate {
+            self.store.delete(&self.bootstrap_account())?;
+        }
+        if !bootstrap {
+            return self.issue_token(rotate);
+        }
+        if rotate || self.store.get(&self.account())?.is_none() {
+            self.issue_token(rotate)?;
+        } else {
+            self.load()?;
+        }
+        let code = random()?;
+        let expires = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() + 600;
+        let item = format!("{expires}:{code}");
+        let account = self.bootstrap_account();
+        self.store.set(&account, &item)?;
+        ensure!(
+            self.store.get(&account)?.as_ref() == Some(&item),
+            "Keychain did not keep the bootstrap code"
+        );
+        Ok(format!("/v1/bootstrap/{code}"))
+    }
+
+    pub fn consume(&self, candidate: &str) -> anyhow::Result<Option<String>> {
+        let _lock = self.exclusive()?;
+        let account = self.bootstrap_account();
+        let Some(item) = self.store.get(&account)? else {
+            return Ok(None);
+        };
+        let (expiry, code) = item.split_once(':').context("invalid bootstrap record")?;
+        if !bool::from(code.as_bytes().ct_eq(candidate.as_bytes()))
+            || SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() >= expiry.parse::<u64>()?
+        {
+            return Ok(None);
+        }
+        let value = self.load()?;
+        Ok(self.store.delete(&account)?.then_some(value))
+    }
+
+    fn issue_token(&self, rotate: bool) -> anyhow::Result<String> {
         let account = self.account();
         ensure!(
             rotate || self.store.get(&account)?.is_none(),
             "inbox token already exists; use --rotate to replace it"
         );
-        let mut bytes = [0; 32];
-        getrandom::fill(&mut bytes).map_err(|err| anyhow::anyhow!("no randomness: {err}"))?;
-        let value = URL_SAFE_NO_PAD.encode(bytes);
+        let value = random()?;
         if rotate {
             self.store.set(&account, &value)?;
         } else {
@@ -70,17 +159,31 @@ mod tests {
     use nunchi_providers::keychain::MemoryStore;
 
     #[test]
+    fn expired_code_is_not_consumed_and_rotation_revokes_it() {
+        let store = Arc::new(MemoryStore::default());
+        let token = Token::new("alpha".into(), store.clone()).unwrap();
+        let path = token.issue(false, true).unwrap();
+        let code = path.strip_prefix("/v1/bootstrap/").unwrap();
+        let account = token.bootstrap_account();
+        store.set(&account, &format!("0:{code}")).unwrap();
+        assert!(token.consume(code).unwrap().is_none());
+        assert!(store.get(&account).unwrap().is_some());
+        token.issue(true, false).unwrap();
+        assert!(store.get(&account).unwrap().is_none());
+    }
+
+    #[test]
     fn only_explicit_rotation_replaces_the_stored_token() {
         let store = Arc::new(MemoryStore::default());
         let token = Token::new("alpha".into(), store.clone()).unwrap();
         assert!(token.load().is_err());
-        let first = token.issue(false).unwrap();
+        let first = token.issue(false, false).unwrap();
         assert_eq!(URL_SAFE_NO_PAD.decode(&first).unwrap().len(), 32);
-        let err = token.issue(false).unwrap_err();
+        let err = token.issue(false, false).unwrap_err();
         assert!(err.to_string().contains("--rotate"));
         assert!(store.get("inbox-alpha").unwrap().as_ref() == Some(&first));
 
-        let second = token.issue(true).unwrap();
+        let second = token.issue(true, false).unwrap();
         assert!(first != second);
         assert!(store.get("inbox-alpha").unwrap().as_ref() == Some(&second));
     }
