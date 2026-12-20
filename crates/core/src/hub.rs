@@ -40,6 +40,15 @@ impl Hub {
             }
         }
         ledger.fail_interrupted_tasks()?;
+        let pickup_limits = by_id
+            .iter()
+            .filter_map(|(id, provider)| {
+                provider
+                    .inbox()
+                    .map(|policy| (id.clone(), policy.expire_secs))
+            })
+            .collect();
+        let ledger = ledger.with_pickup_limits(pickup_limits)?;
         ledger.sweep()?;
         let (changed, _) = watch::channel(0);
         Ok(Self {

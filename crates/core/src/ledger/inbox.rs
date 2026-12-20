@@ -6,6 +6,7 @@ use crate::model::TaskState;
 use crate::provider::ProviderEvent;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+mod pickup;
 #[cfg(test)]
 mod tests;
 
@@ -32,7 +33,7 @@ impl Ledger {
     pub(crate) fn sweep(&self) -> Result<bool> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = expire(&tx, now_ms())?;
+        let changed = self.expire(&tx, now_ms())?;
         tx.commit()?;
         Ok(changed)
     }
@@ -46,7 +47,7 @@ impl Ledger {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
-        let expired = expire(&tx, now)?;
+        let expired = self.expire(&tx, now)?;
         let before = tx.total_changes();
         let result = Queue {
             conn: &tx,
@@ -58,41 +59,48 @@ impl Ledger {
         tx.commit()?;
         Ok((result, changed))
     }
-}
 
-fn expire(conn: &Connection, now: i64) -> Result<bool> {
-    let mut stmt = conn.prepare(&format!(
-        "SELECT {TASK_COLUMNS},claims,max_claims FROM inbox JOIN tasks ON id=task_id WHERE deadline<=?1"
-    ))?;
-    let due = stmt
-        .query_map([now], |row| {
-            Ok((
-                task_from_row(row)?,
-                row.get::<_, u32>(8)?,
-                row.get::<_, u32>(9)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let changed = !due.is_empty();
-    for (task, claims, max_claims) in due {
-        conn.execute(
-            "UPDATE inbox SET deadline=NULL,lease=NULL WHERE task_id=?1",
-            [&task.id],
-        )?;
-        let event = match task.state {
-            TaskState::Submitted => ProviderEvent::Failed("expired: not picked up".into()),
-            TaskState::Working if claims >= max_claims => {
-                ProviderEvent::Failed(format!("expired: lease expired {claims} times"))
-            }
-            TaskState::Working => ProviderEvent::LeaseExpired,
-            TaskState::InputRequired
-            | TaskState::AwaitingApproval
-            | TaskState::Completed
-            | TaskState::Failed => continue,
-        };
-        Ledger::append(conn, task, &event, now)?;
+    fn expire(&self, conn: &Connection, now: i64) -> Result<bool> {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {TASK_COLUMNS},claims,max_claims FROM inbox
+             JOIN tasks ON id=task_id WHERE deadline<=?1"
+        ))?;
+        let due = stmt
+            .query_map([now], |row| {
+                Ok((
+                    task_from_row(row)?,
+                    row.get::<_, u32>(8)?,
+                    row.get::<_, u32>(9)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let changed = !due.is_empty();
+        for (task, claims, max_claims) in due {
+            let (event, deadline) = match task.state {
+                TaskState::Submitted => {
+                    (ProviderEvent::Failed("expired: not picked up".into()), None)
+                }
+                TaskState::Working if claims >= max_claims => (
+                    ProviderEvent::Failed(format!("expired: lease expired {claims} times")),
+                    None,
+                ),
+                TaskState::Working => (
+                    ProviderEvent::LeaseExpired,
+                    Some(pickup::deadline(&self.pickup_limits, &task.agent, now)),
+                ),
+                TaskState::InputRequired
+                | TaskState::AwaitingApproval
+                | TaskState::Completed
+                | TaskState::Failed => continue,
+            };
+            conn.execute(
+                "UPDATE inbox SET deadline=?2,lease=NULL WHERE task_id=?1",
+                params![task.id, deadline],
+            )?;
+            Ledger::append(conn, task, &event, now)?;
+        }
+        Ok(changed)
     }
-    Ok(changed)
 }
 
 struct Queue<'a> {

@@ -8,6 +8,7 @@ mod migration_tests;
 mod routes;
 mod state;
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -90,6 +91,7 @@ const MIN_FTS_CHARS: usize = 3;
 
 pub struct Ledger {
     conn: Mutex<Connection>,
+    pickup_limits: BTreeMap<String, u32>,
 }
 
 impl Ledger {
@@ -100,6 +102,7 @@ impl Ledger {
         migrate(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            pickup_limits: BTreeMap::new(),
         })
     }
 

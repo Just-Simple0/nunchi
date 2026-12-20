@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 use nunchi_core::config::AgentConfig;
-use nunchi_core::inbox::Policy;
+use nunchi_core::inbox::{DEFAULT_EXPIRE_SECS, Policy};
 use nunchi_core::model::{Capabilities, Delivery, Transport};
 use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError};
 use nunchi_core::{Error, Result};
@@ -54,7 +54,7 @@ impl Settings {
         let policy = Policy {
             max_claims: opts.max_claims.unwrap_or(3),
             lease_secs: opts.lease_secs.unwrap_or(600),
-            expire_secs: opts.expire_secs.unwrap_or(86400),
+            expire_secs: opts.expire_secs.unwrap_or(DEFAULT_EXPIRE_SECS),
             max_reply_bytes: opts.max_reply_bytes.unwrap_or(65536),
         };
         if policy.max_claims == 0 {

@@ -2,6 +2,8 @@
 use crate::model::TaskState;
 use serde::{Deserialize, Serialize};
 
+pub const DEFAULT_EXPIRE_SECS: u32 = 86400;
+
 #[derive(Clone, Copy)]
 pub struct Policy {
     pub max_claims: u32,

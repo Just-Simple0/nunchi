@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinSet;
@@ -17,7 +18,7 @@ use crate::inbox::{Action, Outcome};
 use crate::model::{AgentInfo, Approval, Event, HistoryQuery, Route, Task};
 use crate::{Error, MAX_REPLY_BYTES, Result};
 
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 /// Longest single `wait`, so a client cannot hold a connection open forever.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
 const MAX_REQUEST_BYTES: usize = 1 << 20;
@@ -189,12 +190,15 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
             "request must end with a newline".into()
         })
     } else {
-        match serde_json::from_slice::<Envelope<Request>>(&line) {
-            Ok(envelope) if envelope.v == PROTOCOL_VERSION => dispatch(hub, envelope.body).await,
-            Ok(envelope) => Reply::Error(format!(
+        match serde_json::from_slice::<Envelope<&RawValue>>(&line) {
+            Ok(envelope) if envelope.v != PROTOCOL_VERSION => Reply::Error(format!(
                 "unsupported protocol version {} (daemon speaks {PROTOCOL_VERSION})",
                 envelope.v
             )),
+            Ok(envelope) => match serde_json::from_str(envelope.body.get()) {
+                Ok(request) => dispatch(hub, request).await,
+                Err(err) => Reply::Error(format!("malformed request: {err}")),
+            },
             Err(err) => Reply::Error(format!("malformed request: {err}")),
         }
     };
@@ -365,14 +369,14 @@ impl Client {
         BufReader::new(read.take(const { MAX_REPLY_BYTES as u64 }))
             .read_line(&mut line)
             .await?;
-        let envelope: Envelope<Reply> = serde_json::from_str(&line).map_err(protocol_error)?;
+        let envelope: Envelope<&RawValue> = serde_json::from_str(&line).map_err(protocol_error)?;
         if envelope.v != PROTOCOL_VERSION {
             return Err(Error::Protocol(format!(
                 "daemon speaks protocol {}, this client speaks {PROTOCOL_VERSION}",
                 envelope.v
             )));
         }
-        match envelope.body {
+        match serde_json::from_str(envelope.body.get()).map_err(protocol_error)? {
             Reply::Error(message) => Err(Error::Remote(message)),
             reply => Ok(reply),
         }
