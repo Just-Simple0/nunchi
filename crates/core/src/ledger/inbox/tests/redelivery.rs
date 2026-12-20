@@ -81,7 +81,12 @@ fn requeued_tasks_expire_once_unless_reclaimed_before_the_new_deadline() {
     drop(conn);
     let failed = ledger.task(&idle).unwrap().unwrap();
     assert_eq!(failed.state, TaskState::Failed);
-    assert_eq!(failed.error.as_deref(), Some("expired: not picked up"));
+    assert_eq!(
+        failed.error.as_deref(),
+        Some(
+            "expired: not picked up again after 1 delivery; it may have been partly handled — check before resubmitting"
+        )
+    );
     assert_eq!(
         ledger.task(&reclaimed).unwrap().unwrap().state,
         TaskState::Working
@@ -103,6 +108,13 @@ fn requeued_tasks_expire_once_unless_reclaimed_before_the_new_deadline() {
     assert_eq!(
         ledger.task(&reclaimed).unwrap().unwrap().state,
         TaskState::Submitted
+    );
+    assert!(ledger.expire(&ledger.lock(), renewed + 7000).unwrap());
+    assert_eq!(
+        ledger.task(&reclaimed).unwrap().unwrap().error.as_deref(),
+        Some(
+            "expired: not picked up again after 2 deliveries; it may have been partly handled — check before resubmitting"
+        )
     );
 }
 
@@ -204,7 +216,9 @@ fn claim_count_and_cap_survive_reopen_and_last_expiry_fails_once() {
             Outcome::Missing
         ));
         let task = ledger.task(&id).unwrap().unwrap();
-        let reason = format!("expired: lease expired {limit} times");
+        let reason = format!(
+            "expired: lease expired {limit} times; it may have been partly handled — check before resubmitting"
+        );
         assert_eq!(task.state, TaskState::Failed);
         assert_eq!(task.error.as_ref(), Some(&reason));
         let events = ledger

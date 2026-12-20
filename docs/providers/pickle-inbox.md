@@ -59,9 +59,11 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 | `working` 유지 | `final=false`면 `progress`를 남기고 지금부터 `lease_secs` 동안 lease를 갱신해 |
 | `submitted`로 복귀 | `claims < max_claims`일 때 리스가 만료되면 `lease_expired`를 남기고 그 시점부터 `expire_secs` 동안 다시 수령을 기다려 |
 | `completed` | `final=true`면 `reply`를 남기고 `wait`와 `get_result`에 결과를 돌려줘 |
-| `failed` | 최초 수령 기한이나 재수령 기한까지 가져가지 않으면 `expired: not picked up`으로 실패해 |
-| `failed` | 마지막 수령의 리스까지 만료되면 `expired: lease expired N times`를 기록하고 재수령을 막아 |
+| `failed` | 한 번도 수령하지 않고 기한이 지나면 `expired: not picked up` |
+| `failed` | N회 수령 후 재수령 기한이 지나면 `expired: not picked up again after N deliveries; it may have been partly handled — check before resubmitting` (1회는 `1 delivery`) |
+| `failed` | 마지막 리스까지 만료되면 `expired: lease expired N times; it may have been partly handled — check before resubmitting` |
 
+- 한 번이라도 수령한 작업은 일부 처리가 끝났을 수 있어. 다시 맡기기 전에 통화·발송·예약·결제 내역을 확인해.
 - 재수령 기한은 데몬이 리스 만료를 처리한 시각에 해당 비서의 현재 `expire_secs`를 더해서 정해. inbox 설정을 없앴다면 기본값 86400초를 써.
   정해진 기한은 원장에 저장해 재시작해도 늘어나지 않아. 기한 전에 다시 수령하면 새 리스 만료 시각으로 바꿔.
 - `max_claims`는 첫 수령을 포함한 총 수령 상한이야. 양의 정수로 지정해. 기본값 3이면 두 번까지 다시 가져갈 수 있어.
@@ -91,9 +93,13 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   `idempotency_key`는 작업 안에서 답변마다 다른 1~256바이트 문자열을 써. 공백만 쓰면 안 돼.
   같은 리스로 같은 키를 재시도하면 최초 응답을 그대로 주고 이벤트와 리스는 건드리지 않아.
   다른 회차의 키를 쓰면 409야. 헤더를 생략한 요청은 첫 회차로 봐. 승인 대기 중 리스를 갱신할 때도 매번 새 키로 `final=false`를 보내.
-- POST는 `application/json`으로 보내. 원장은 새 답변의 `text`를 JSON 디코딩한 뒤 UTF-8 바이트 수가 `max_reply_bytes`를 넘으면 413을 돌려줘.
-  따옴표·역슬래시·제어 문자 이스케이프를 고려해 HTTP 본문 전체는 `6 × max_reply_bytes + 4096`바이트까지 받아.
+- POST는 `application/json`으로 보내. `claim`은 `{}`만 받고 공백을 포함해 1 KiB(1024바이트)를 넘으면 413이야.
+  `reply`는 원장에서 새 답변의 `text`를 JSON 디코딩한 뒤 UTF-8 바이트 수가 `max_reply_bytes`를 넘으면 413을 돌려줘.
+  따옴표·역슬래시·제어 문자 이스케이프를 고려해 `reply` HTTP 본문 전체는 `6 × max_reply_bytes + 4096`바이트까지 받아.
   이 본문 상한을 넘으면 재시도라도 원장 조회 전에 413을 돌려줘.
+- Bearer 인증에 성공한 요청은 `serve` 프로세스당 모든 경로를 합쳐 8개까지 동시에 처리해. 자리가 없으면 대기 없이 503을 돌려줘.
+  인증 후 본문 읽기부터 응답 생성까지 10초를 넘기면 408이야. 데몬에 이미 전달된 작업은 처리됐을 수 있으니
+  `claim`은 작업 상태를 먼저 확인하고 `reply`는 같은 리스와 멱등 키로 재시도해. 일회용 교환에는 이 제한을 적용하지 않아.
 - serve 프로세스마다 최근 60초 동안 인증 실패는 전체 30회, 인증 성공은 토큰별 120회까지야. 넘으면 429야.
   부트스트랩 실패도 합산해. 실패 한도는 인증에 실패한 요청에만 적용해. 정상 토큰에는 토큰별 한도만 적용해.
   허용하지 않은 Host는 421, 한도 안에서 Bearer 누락·불일치는 401, 데몬에 연결할 수 없으면 503이야.

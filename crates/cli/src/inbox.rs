@@ -25,6 +25,7 @@ use nunchi_core::ipc::Client;
 use nunchi_providers::inbox::Settings;
 use serde_json::json;
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
 
 use token::Token;
@@ -33,6 +34,9 @@ const PING: &str = "/v1/ping";
 const COUNT: &str = "/v1/inbox/count";
 const BOOTSTRAP: &str = "/v1/bootstrap/{code}";
 const LEASE: &str = "x-nunchi-lease";
+const MAX_IN_FLIGHT: usize = 8;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const CLAIM_BODY_LIMIT: usize = 1024;
 
 #[derive(clap::Subcommand)]
 pub(super) enum Command {
@@ -87,15 +91,17 @@ pub(super) async fn run(command: Command, client: Client) -> anyhow::Result<()> 
 struct Inbox {
     agent: String,
     auth: Auth,
+    slots: Semaphore,
     settings: Settings,
     client: Client,
 }
 
 async fn router(token: Token, settings: Settings, client: Client) -> anyhow::Result<Router> {
-    let limit = settings.policy.reply_body_limit();
+    let reply_limit = settings.policy.reply_body_limit();
     let inbox = Arc::new(Inbox {
         agent: token.agent.clone(),
         auth: Auth::new(token).await?,
+        slots: Semaphore::new(MAX_IN_FLIGHT),
         settings,
         client,
     });
@@ -104,11 +110,16 @@ async fn router(token: Token, settings: Settings, client: Client) -> anyhow::Res
         .route(COUNT, get(api::count))
         .route("/v1/inbox", get(api::list))
         .route("/v1/tasks/{id}", get(api::task))
-        .route("/v1/tasks/{id}/claim", post(api::claim))
-        .route("/v1/tasks/{id}/reply", post(api::reply))
+        .route(
+            "/v1/tasks/{id}/claim",
+            post(api::claim).layer(DefaultBodyLimit::max(CLAIM_BODY_LIMIT)),
+        )
+        .route(
+            "/v1/tasks/{id}/reply",
+            post(api::reply).layer(DefaultBodyLimit::max(reply_limit)),
+        )
         .route(BOOTSTRAP, get(api::bootstrap))
         .fallback(async || StatusCode::NOT_FOUND)
-        .layer(DefaultBodyLimit::max(limit))
         .layer(from_fn_with_state(inbox.clone(), guard))
         .with_state(inbox))
 }
@@ -156,7 +167,13 @@ async fn guard(State(inbox): State<Arc<Inbox>>, request: Request, next: Next) ->
         Ok(()) if method == Method::HEAD && route.is_some() => {
             StatusCode::METHOD_NOT_ALLOWED.into_response()
         }
-        Ok(()) => next.run(request).await,
+        Ok(()) if path == BOOTSTRAP => next.run(request).await,
+        Ok(()) => match inbox.slots.try_acquire() {
+            Ok(_permit) => tokio::time::timeout(REQUEST_TIMEOUT, next.run(request))
+                .await
+                .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response()),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        },
     };
     let method = match method {
         Method::GET
