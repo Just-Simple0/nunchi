@@ -37,6 +37,9 @@ pub enum Request {
         timeout_ms: u64,
     },
     History(HistoryQuery),
+    SubmittedCount {
+        agent: String,
+    },
     /// Lists approvals; there is deliberately no request that answers one.
     Approvals {
         all: bool,
@@ -56,6 +59,7 @@ pub enum Reply {
     Agents(Vec<AgentInfo>),
     Task(Task),
     History(Vec<Event>),
+    SubmittedCount(u64),
     Approvals(Vec<Approval>),
     Routes(Vec<Route>),
     Route(Route),
@@ -194,6 +198,7 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
         let message = match reply {
             Reply::History(_) => Error::HistoryTooLarge.to_string(),
             Reply::Task(_)
+            | Reply::SubmittedCount(_)
             | Reply::Agents(_)
             | Reply::Approvals(_)
             | Reply::Routes(_)
@@ -232,6 +237,9 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             hub.wait(&task_id, timeout).await.map(Reply::Task)
         }
         Request::History(query) => hub.history(&query).await.map(Reply::History),
+        Request::SubmittedCount { agent } => {
+            hub.submitted_count(agent).await.map(Reply::SubmittedCount)
+        }
         Request::Approvals { all } => hub.approvals(!all).await.map(Reply::Approvals),
         Request::Routes {} => hub.routes().await.map(Reply::Routes),
         Request::EnableRoute { agent, changed_ms } => {
@@ -280,6 +288,20 @@ impl Client {
             timeout_ms,
         })
         .await
+    }
+
+    /// Counts tasks still awaiting pickup, not historical submission events.
+    ///
+    /// # Errors
+    /// Returns the daemon or IPC error if the count is unavailable.
+    pub async fn submitted_count(&self, agent: &str) -> Result<u64> {
+        let request = Request::SubmittedCount {
+            agent: agent.to_owned(),
+        };
+        match self.call(&request).await? {
+            Reply::SubmittedCount(count) => Ok(count),
+            other => Err(unexpected(&other)),
+        }
     }
 
     pub async fn history(&self, query: HistoryQuery) -> Result<Vec<Event>> {

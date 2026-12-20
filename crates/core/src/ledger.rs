@@ -170,6 +170,17 @@ impl Ledger {
         load_task(&self.lock(), id)
     }
 
+    pub(crate) fn submitted_count(&self, agent: &str) -> Result<u64> {
+        Ok(self.lock().query_row(
+            "SELECT COUNT(*) FROM tasks WHERE agent = ?1 AND state = ?2",
+            params![agent, TaskState::Submitted],
+            |row| {
+                let n: i64 = row.get(0)?;
+                u64::try_from(n).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, n))
+            },
+        )?)
+    }
+
     /// Runs `call` on the blocking pool so SQLite never stalls the async runtime.
     pub(crate) async fn blocking<T, F>(self: &Arc<Self>, call: F) -> Result<T>
     where

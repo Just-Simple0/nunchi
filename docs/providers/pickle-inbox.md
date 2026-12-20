@@ -95,7 +95,11 @@ print(f"nunchi inbox: {n} task(s)"); sys.exit(0 if n > 0 else 1)
 예약 작업 지시문 예: "nunchi inbox에서 작업을 하나씩 claim해서 처리하고 reply로 결과를 보내. 결제·발송·통화는 승인 카드로 나한테 확인받아."
 
 ## 7. 단계와 완료 기준
-1. **스파이크:** `GET /v1/ping`(토큰 필수)과 `GET /v1/inbox/count`를 만들어. Funnel로 열고, 피클이 (a) 일반 셸에서 ping을,
+1. **스파이크:** 2절의 설정 대신 `nunchi inbox serve <agent> --port <port> --public-host <host>`로 띄워.
+   먼저 5절의 토큰을 발급해. `GET /v1/ping`과 `GET /v1/inbox/count` 모두 인증이 필요해(실패 401).
+   Host는 `127.0.0.1`·`localhost`·`[::1]`(포트 선택) 또는 지정한 공개 호스트(`:443` 선택)만 허용해. 나머지는 421이야.
+   count는 해당 비서의 `submitted` 건수만 세고 데몬에 연결할 수 없으면 503을 돌려줘.
+   사람이 Funnel로 열고, 피클이 (a) 일반 셸에서 ping을,
    (b) `check.sh`를 붙인 5분 예약 작업에서 count를 호출해. 서버 로그로 두 호출이 모두 토큰 인증을 통과했는지 봐.
    (b)가 실패하면(금고 값이 `check.sh`에 안 들어옴) 30분 주기의 깨우기 방식으로 바꾸고 이 문서를 고쳐.
 2. **inbox 구현:** 어댑터, 원장 상태, API, 토큰 명령, 테스트(lease 만료, 멱등 reply, 교차 비서 차단, Host 거절, 크기·속도 제한).
