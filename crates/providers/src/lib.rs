@@ -1,4 +1,5 @@
 pub mod pickle;
+pub use pickle::keychain;
 
 use std::path::Path;
 use std::sync::Arc;

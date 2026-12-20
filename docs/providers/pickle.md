@@ -12,8 +12,8 @@
 - 어댑터 코드는 남겨 둬. 이미 발급된 세션이 있다면 이론상 쓸 수 있지만, 지금은 세션을 만들 방법이 없어.
   `app_proof_required`(그리고 `app_proof|attest|device_check|integrity`가 들어간 코드)는 `ApiError::LoginBlocked`로 분류해.
   로그인 CLI는 이 사유를 그대로 보여 주고, refresh나 polling 중에 이 코드가 오면 kill switch가 경로를 꺼.
-- 대체 경로: Pickle 공식 원격 MCP 커넥터. Pickle이 nunchi MCP 서버에 연결해서 도구를 호출하는 방식이야.
-  Duet처럼 inbound라서 nunchi가 Pickle을 깨울 수 없어. P2 MCP 서버 다음에 만들어(`docs/plan.md` P2b).
+- 대체 경로: Pickle inbox. Pickle은 MCP 서버를 등록할 수 없어서, Pickle 예약 작업이 셸에서 nunchi REST inbox를 호출해 일을 가져가고 답을 제출해.
+  Duet처럼 inbound라서 nunchi가 Pickle을 깨울 수 없어. 설계는 `docs/providers/pickle-inbox.md`(`docs/plan.md` P2b)야.
 
 > **약관 위험:** Pickle 약관 제8조는 앱 밖에서 서비스에 접근하는 것을 금지해. 이 어댑터는 비공개 앱 API를 쓰고,
 > 위험은 본인 계정으로 감수해. 정지 신호를 받으면 바로 끄고, 다시 켤 때는 사람이 확인해.

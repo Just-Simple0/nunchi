@@ -1,3 +1,4 @@
+mod inbox;
 mod route;
 
 use std::path::Path;
@@ -32,6 +33,9 @@ enum Command {
     Daemon,
     /// Serve the MCP tools over stdio
     Mcp,
+    /// Issue a token or run a loopback inbox server
+    #[command(subcommand)]
+    Inbox(inbox::Command),
     /// List the agents the daemon can reach
     Agents,
     /// Send a task to an agent
@@ -109,6 +113,14 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let client = Client::new(nunchi_core::socket_path(&home));
     match cli.command {
         Command::Daemon => daemon(&home).await,
+        Command::Inbox(command) => {
+            tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .with_ansi(false)
+                .with_env_filter("nunchi::inbox=info")
+                .init();
+            inbox::run(command, client).await
+        }
         Command::Mcp => {
             // stdout carries the MCP protocol; logs must go to stderr.
             tracing_subscriber::fmt()
@@ -254,20 +266,23 @@ async fn daemon(home: &Path) -> anyhow::Result<()> {
     let providers = nunchi_providers::build(&Config::load(home)?, home)?;
     let ledger = Ledger::open(&nunchi_core::ledger_path(home))?;
     let hub = Arc::new(Hub::new(ledger, providers)?);
+    let shutdown = shutdown_signal()?;
+    tracing::info!(socket = %socket.display(), "nunchi daemon listening");
+    server.run(hub, shutdown).await?;
+    tracing::info!("nunchi daemon stopped");
+    Ok(())
+}
+
+fn shutdown_signal() -> anyhow::Result<impl Future<Output = ()>> {
     let mut terminate =
         signal(SignalKind::terminate()).context("installing the SIGTERM handler")?;
     let mut interrupt = signal(SignalKind::interrupt()).context("installing the SIGINT handler")?;
-    tracing::info!(socket = %socket.display(), "nunchi daemon listening");
-    server
-        .run(hub, async move {
-            tokio::select! {
-                _ = terminate.recv() => {}
-                _ = interrupt.recv() => {}
-            }
-        })
-        .await?;
-    tracing::info!("nunchi daemon stopped");
-    Ok(())
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
 }
 
 fn print_task(task: &Task) {

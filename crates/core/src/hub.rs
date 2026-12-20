@@ -156,6 +156,12 @@ impl Hub {
         }
     }
 
+    pub(crate) async fn submitted_count(&self, agent: String) -> Result<u64> {
+        self.ledger
+            .blocking(move |ledger| ledger.submitted_count(&agent))
+            .await
+    }
+
     pub async fn history(&self, query: &HistoryQuery) -> Result<Vec<Event>> {
         let query = query.clone();
         self.ledger

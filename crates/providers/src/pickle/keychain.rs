@@ -17,6 +17,8 @@ pub struct StoreError(String);
 /// async runtime.
 pub trait SecretStore: Send + Sync + 'static {
     fn get(&self, account: &str) -> Result<Option<String>, StoreError>;
+    /// Inserts without overwriting another process's concurrent first issue.
+    fn create(&self, account: &str, value: &str) -> Result<(), StoreError>;
     fn set(&self, account: &str, value: &str) -> Result<(), StoreError>;
     /// Returns whether an item existed.
     fn delete(&self, account: &str) -> Result<bool, StoreError>;
@@ -30,6 +32,16 @@ pub struct Keychain;
 pub struct MemoryStore(Mutex<HashMap<String, String>>);
 
 impl SecretStore for MemoryStore {
+    fn create(&self, account: &str, value: &str) -> Result<(), StoreError> {
+        match self.lock().entry(account.to_owned()) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(value.to_owned());
+                Ok(())
+            }
+            std::collections::hash_map::Entry::Occupied(_) => Err(StoreError("item exists".into())),
+        }
+    }
+
     fn get(&self, account: &str) -> Result<Option<String>, StoreError> {
         Ok(self.lock().get(account).cloned())
     }
@@ -92,19 +104,12 @@ mod macos {
             }
         }
 
+        fn create(&self, account: &str, value: &str) -> Result<(), StoreError> {
+            add(account, value, false)
+        }
+
         fn set(&self, account: &str, value: &str) -> Result<(), StoreError> {
-            let encoded = STANDARD.encode(value);
-            if encoded.len() > MAX_ENCODED {
-                return Err(StoreError("value too long for the keychain item".into()));
-            }
-            let line = format!(
-                "add-generic-password -U -s {SERVICE} -a {} -w {encoded}\n",
-                checked(account)?
-            );
-            match security(&["-i"], Some(&line))? {
-                (0, _) => Ok(()),
-                (code, _) => Err(StoreError(format!("security add exited with {code}"))),
-            }
+            add(account, value, true)
         }
 
         fn delete(&self, account: &str) -> Result<bool, StoreError> {
@@ -120,6 +125,22 @@ mod macos {
                 (NOT_FOUND, _) => Ok(false),
                 (code, _) => Err(StoreError(format!("security delete exited with {code}"))),
             }
+        }
+    }
+
+    fn add(account: &str, value: &str, update: bool) -> Result<(), StoreError> {
+        let encoded = STANDARD.encode(value);
+        if encoded.len() > MAX_ENCODED {
+            return Err(StoreError("value too long for the keychain item".into()));
+        }
+        let flag = if update { "-U " } else { "" };
+        let line = format!(
+            "add-generic-password {flag}-s {SERVICE} -a {} -w {encoded}\n",
+            checked(account)?
+        );
+        match security(&["-i"], Some(&line))? {
+            (0, _) => Ok(()),
+            (code, _) => Err(StoreError(format!("security add exited with {code}"))),
         }
     }
 
@@ -188,6 +209,10 @@ mod macos {
 
 #[cfg(not(target_os = "macos"))]
 impl SecretStore for Keychain {
+    fn create(&self, _: &str, _: &str) -> Result<(), StoreError> {
+        Err(unsupported())
+    }
+
     fn get(&self, _: &str) -> Result<Option<String>, StoreError> {
         Err(unsupported())
     }
