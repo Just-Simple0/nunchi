@@ -1,6 +1,6 @@
 # Pickle inbox 설계 (P2b)
 
-상태: 설계 초안, 사용자 확인 대기 · 작성 2026-12-20
+상태: 설계 확인됨(2026-12-20, lease 연장·별도 하위 명령·토큰 명령 결정) · 작성 2026-12-20
 
 ## 0. 왜 바꿨나
 - 원래 P2b는 "Pickle 공식 원격 MCP 커넥터"였어. 공식 도움말(`pickle.com/help`의 연결과 금고 5개 글, "피클은 어떤 앱인가요?")에는
@@ -25,7 +25,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 피클 셸(깨어난 뒤) ── GET inbox / claim / reply ──┘
 ```
 - **inbox HTTP 서버:** axum(이미 의존성에 있어). `127.0.0.1`에만 바인딩해. 데몬 IPC에 붙어 원장을 읽고 써.
-  데몬 안에 둘지 별도 하위 명령(`nunchi inbox serve`)으로 둘지는 구현 계획에서 정해. 기본안은 별도 하위 명령이야.
+  데몬과 별도인 하위 명령 `nunchi inbox serve`로 띄워(2026-12-20 결정).
   그래야 HTTP 장애가 데몬과 다른 프로바이더를 멈추지 않아(장애 격리).
 - **공개:** Tailscale Funnel. `tailscale funnel --bg 127.0.0.1:<port>`로 고정 주소 `https://<기기>.<tailnet>.ts.net`(443)을 써.
   Funnel 공개 포트는 443·8443·10000만 돼. 리버스 프록시 대상은 `http://127.0.0.1`만 지원해. TLS 인증서는 Tailscale이 자동 발급해.
@@ -50,7 +50,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 |---|---|
 | `submitted` | OMO가 `send_task`로 맡김. inbox에 보여 |
 | `delivered` | 피클이 `claim`. lease 시작 |
-| `submitted`로 복귀 | lease 만료(기본 600초) 안에 `reply`가 없음. 다시 가져갈 수 있어 |
+| `submitted`로 복귀 | lease 만료(기본 600초) 안에 `reply`가 없음. 다시 가져갈 수 있어. `final=false` 중간 reply는 lease를 `lease_secs`만큼 다시 늘려 |
 | `responded` / `completed` | `reply`. `final=false`면 중간 답, `final=true`면 완료 |
 | `expired`(실패로 기록) | `expire_secs` 안에 아무도 가져가지 않음 |
 - `input_required`·`awaiting_approval`은 이 경로에서 만들지 않아. 피클 쪽 승인은 피클 앱의 승인 카드에서 끝나.
@@ -71,8 +71,10 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   피클이 전화와 결제를 할 수 있어서, 위임된 텍스트가 곧 피클에게 가는 지시가 되기 때문이야.
 
 ## 5. 토큰
-- `nunchi inbox token pickle --rotate`: 새 토큰을 만들어 Keychain(service `nunchi`, account `inbox-pickle`)에 저장하고 한 번만 출력해.
-  이전 토큰은 바로 무효야. 원장·로그에는 해시도 남기지 않아.
+- `nunchi inbox token pickle`: 토큰이 없으면 새로 만들어 Keychain(service `nunchi`, account `inbox-pickle`)에 저장하고 한 번만 출력해.
+  이미 있으면 덮어쓰지 않고 오류로 끝내며 `--rotate`를 안내해.
+- `nunchi inbox token pickle --rotate`: 새 토큰으로 바꿔 저장하고 한 번만 출력해. 이전 토큰은 바로 무효야.
+- 원장·로그에는 토큰도 해시도 남기지 않아.
 - 피클 금고에는 사이트 제한 없이 저장해야 해. 피클 대화 맥락에서는 가려지지만, 스크립트가 값을 밖으로 보내는 건 막지 못해.
   그래서 토큰 권한을 이 비서의 inbox로만 좁히고, 의심되면 바로 회전해.
 
