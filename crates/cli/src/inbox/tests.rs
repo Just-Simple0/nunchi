@@ -172,6 +172,8 @@ async fn count_reads_only_this_agents_still_submitted_tasks_over_ipc() {
                 ("x".repeat(5000), 413),
                 ("답변!".into(), 413),
                 ("답변".into(), 200),
+                ("답변!".into(), 200),
+                ("x".repeat(5000), 413),
             ] {
                 let res = post("reply")
                     .json(&json!({"text":text,"final":true,"idempotency_key":"a"}))

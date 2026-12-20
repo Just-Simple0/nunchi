@@ -44,6 +44,41 @@ fn reply(id: &str, lease: Option<&str>, key: &str) -> Action {
 }
 
 #[test]
+fn replay_keeps_original_state_after_reply_limit_shrinks() {
+    let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
+    let id = ledger
+        .submit("a", (Transport::Official, Some(POLICY)), "test")
+        .unwrap()
+        .id;
+    ledger
+        .inbox("a", POLICY, Action::Claim(id.clone()))
+        .unwrap();
+    let progress = reply(&id, None, "progress");
+    assert!(matches!(
+        ledger.inbox("a", POLICY, progress.clone()).unwrap(),
+        (Outcome::Replied(TaskState::Working), true)
+    ));
+    let smaller = Policy {
+        max_reply_bytes: 5,
+        ..POLICY
+    };
+    let query = HistoryQuery {
+        limit: 10,
+        ..Default::default()
+    };
+    let before = ledger.history(&query).unwrap();
+    assert!(matches!(
+        ledger.inbox("a", smaller, progress).unwrap(),
+        (Outcome::Replied(TaskState::Working), false)
+    ));
+    assert!(matches!(
+        ledger.inbox("a", smaller, reply(&id, None, "new")).unwrap(),
+        (Outcome::TooLarge, false)
+    ));
+    assert_eq!(ledger.history(&query).unwrap(), before);
+}
+
+#[test]
 fn v2_tasks_are_preserved_but_never_exposed_as_inbox_tasks() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger.db");
