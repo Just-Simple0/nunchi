@@ -137,10 +137,11 @@ impl Ledger {
         let task = insert_task(&tx, agent, prompt)?;
         if let Some(policy) = policy {
             tx.execute(
-                "INSERT INTO inbox(task_id,deadline) VALUES(?1,?2)",
+                "INSERT INTO inbox(task_id,deadline,max_claims) VALUES(?1,?2,?3)",
                 params![
                     task.id,
-                    task.created_ms + i64::from(policy.expire_secs) * 1000
+                    task.created_ms + i64::from(policy.expire_secs) * 1000,
+                    policy.max_claims
                 ],
             )?;
         }

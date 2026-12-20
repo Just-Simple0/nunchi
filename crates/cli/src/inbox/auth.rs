@@ -30,13 +30,18 @@ fn full(times: &mut VecDeque<Instant>, limit: usize) -> bool {
 }
 
 impl Cache {
-    fn replace(&mut self, credentials: Credentials) {
-        if self.credentials.as_ref().is_some_and(|old| {
-            !bool::from(old.bearer.as_bytes().ct_eq(credentials.bearer.as_bytes()))
-        }) {
+    fn replace(&mut self, credentials: Option<Credentials>) {
+        let changed = match (&self.credentials, &credentials) {
+            (Some(old), Some(new)) => {
+                !bool::from(old.bearer.as_bytes().ct_eq(new.bearer.as_bytes()))
+            }
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
             self.accepted.clear();
         }
-        self.credentials = Some(credentials);
+        self.credentials = credentials;
     }
 
     fn reject(&mut self, status: StatusCode) -> StatusCode {
@@ -78,10 +83,10 @@ impl Auth {
                     // A failed read also spends this TTL's lookup; never fall back to stale credentials.
                     cache.loaded = loaded;
                     let credentials = cache.token.credentials().map_err(|_| {
-                        cache.credentials = None;
+                        cache.replace(None);
                         UNAVAILABLE
                     })?;
-                    cache.replace(credentials);
+                    cache.replace(Some(credentials));
                     Ok::<_, StatusCode>(cache)
                 }),
             )
@@ -128,10 +133,10 @@ impl Auth {
             deadline,
             spawn_blocking(move || match cache.token.consume(&code) {
                 Ok(Some(value)) => {
-                    cache.replace(Credentials {
+                    cache.replace(Some(Credentials {
                         bearer: value.clone(),
                         bootstrap: None,
-                    });
+                    }));
                     Ok(value)
                 }
                 Ok(None) => Err(cache.reject(StatusCode::NOT_FOUND)),
@@ -160,6 +165,11 @@ async fn authenticated_request_limit_expires_after_one_window() {
         auth.bearer(Some(&value)).await,
         Err(StatusCode::TOO_MANY_REQUESTS)
     );
-    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::advance(Duration::from_secs(30)).await;
+    assert_eq!(
+        auth.bearer(Some(&value)).await,
+        Err(StatusCode::TOO_MANY_REQUESTS)
+    );
+    tokio::time::advance(Duration::from_secs(30)).await;
     auth.bearer(Some(&value)).await.unwrap();
 }

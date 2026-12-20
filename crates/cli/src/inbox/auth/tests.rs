@@ -178,6 +178,43 @@ async fn concurrent_bearers_share_one_stale_cache_refresh() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn rotated_bearer_has_its_full_budget_after_a_failed_refresh() {
+    let store = Arc::new(CountingStore::default());
+    let issuer = Token::new("alpha".into(), store.clone()).unwrap();
+    let old = issuer.issue(false, false).unwrap();
+    let auth = Auth::new(Token::new("alpha".into(), store.clone()).unwrap())
+        .await
+        .unwrap();
+    tokio::time::advance(Duration::from_secs(29)).await;
+    for _ in 0..120 {
+        auth.bearer(Some(&old)).await.unwrap();
+    }
+    assert_eq!(
+        auth.bearer(Some(&old)).await,
+        Err(StatusCode::TOO_MANY_REQUESTS)
+    );
+    tokio::time::advance(Duration::from_secs(1)).await;
+    *store.next_error.lock().unwrap() = Some(store.create("inbox-alpha", "").unwrap_err());
+    assert_eq!(
+        auth.bearer(Some(&old)).await,
+        Err(StatusCode::SERVICE_UNAVAILABLE)
+    );
+    let new = issuer.issue(true, false).unwrap();
+    assert_eq!(
+        auth.bearer(Some(&new)).await,
+        Err(StatusCode::SERVICE_UNAVAILABLE)
+    );
+    tokio::time::advance(Duration::from_secs(30)).await;
+    for _ in 0..120 {
+        assert_eq!(auth.bearer(Some(&new)).await, Ok(()));
+    }
+    assert_eq!(
+        auth.bearer(Some(&new)).await,
+        Err(StatusCode::TOO_MANY_REQUESTS)
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn failed_refresh_returns_503_until_the_next_refresh_window() {
     let store = Arc::new(CountingStore::default());
     let issuer = Token::new("alpha".into(), store.clone()).unwrap();

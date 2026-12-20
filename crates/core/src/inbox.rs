@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy)]
 pub struct Policy {
+    pub max_claims: u32,
     pub lease_secs: u32,
     pub expire_secs: u32,
     pub max_reply_bytes: usize,
@@ -48,10 +49,12 @@ pub enum Outcome {
         id: String,
         text: String,
         state: TaskState,
+        claims: u32,
     },
     Claimed {
         lease_expires_at: i64,
         lease: String,
+        claims: u32,
     },
     Replied(TaskState),
     Missing,

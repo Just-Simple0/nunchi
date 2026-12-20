@@ -65,28 +65,68 @@ impl Inbox {
             )
                 .into_response();
         };
-        match outcome {
-            Outcome::Count(count) => Json(json!({"count":count})).into_response(),
-            Outcome::List(tasks) => Json(json!({"tasks":tasks})).into_response(),
-            Outcome::Task { id, text, state } => {
-                let text = format!(
-                    "다른 에이전트가 nunchi를 통해 위임한 작업입니다. 결제·메시지 발송·통화는 반드시 피클 승인 카드로 사용자에게 확인받으세요.\n\n{text}"
-                );
-                Json(json!({"id":id,"text":text,"state":state})).into_response()
-            }
-            Outcome::Claimed {
-                lease_expires_at,
-                lease,
-            } => (
-                [(LEASE, lease)],
-                Json(json!({"lease_expires_at":lease_expires_at})),
-            )
-                .into_response(),
-            Outcome::Replied(state) => Json(json!({"state":state})).into_response(),
-            Outcome::Missing => StatusCode::NOT_FOUND.into_response(),
-            Outcome::Conflict => StatusCode::CONFLICT.into_response(),
-            Outcome::TooLarge => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-            Outcome::InvalidKey => StatusCode::BAD_REQUEST.into_response(),
+        response(outcome)
+    }
+}
+
+fn response(outcome: Outcome) -> Response {
+    match outcome {
+        Outcome::Count(count) => Json(json!({"count":count})).into_response(),
+        Outcome::List(tasks) => Json(json!({"tasks":tasks})).into_response(),
+        Outcome::Task {
+            id,
+            text,
+            state,
+            claims,
+        } => {
+            let warning = if claims >= 2 {
+                "\n이전에 수령한 작업입니다. 통화·메시지 발송·예약·결제 내역을 먼저 확인하고 이미 처리한 일은 반복하지 마세요."
+            } else {
+                ""
+            };
+            let text = format!(
+                "다른 에이전트가 nunchi를 통해 위임한 작업입니다. 결제·메시지 발송·통화는 반드시 피클 승인 카드로 사용자에게 확인받으세요.{warning}\n\n{text}"
+            );
+            Json(json!({"id":id,"text":text,"state":state,"claims":claims})).into_response()
         }
+        Outcome::Claimed {
+            lease_expires_at,
+            lease,
+            claims,
+        } => (
+            [(LEASE, lease)],
+            Json(json!({"lease_expires_at":lease_expires_at,"claims":claims})),
+        )
+            .into_response(),
+        Outcome::Replied(state) => Json(json!({"state":state})).into_response(),
+        Outcome::Missing => StatusCode::NOT_FOUND.into_response(),
+        Outcome::Conflict => StatusCode::CONFLICT.into_response(),
+        Outcome::TooLarge => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Outcome::InvalidKey => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+#[tokio::test]
+async fn task_response_warns_only_from_second_claim() {
+    use nunchi_core::model::TaskState;
+    for claims in 0..=3 {
+        let body = response(Outcome::Task {
+            id: "task".into(),
+            text: "원문".into(),
+            state: if claims == 0 {
+                TaskState::Submitted
+            } else {
+                TaskState::Working
+            },
+            claims,
+        })
+        .into_body();
+        let bytes = axum::body::to_bytes(body, 4096).await.unwrap();
+        let task: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(task["claims"], claims);
+        let (header, prompt) = task["text"].as_str().unwrap().split_once("\n\n").unwrap();
+        assert_eq!(prompt, "원문");
+        assert!(header.contains("승인 카드"));
+        assert_eq!(header.contains("반복하지"), claims >= 2);
     }
 }
