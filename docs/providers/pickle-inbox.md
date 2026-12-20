@@ -55,11 +55,13 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 | `submitted` | OMO가 `send_task`로 맡김. inbox에 보여 |
 | `working` | `claim`하면 `delivered` 이벤트가 남고 lease가 시작돼 |
 | `working` 유지 | `final=false`면 `progress`를 남기고 지금부터 `lease_secs` 동안 lease를 갱신해 |
-| `submitted`로 복귀 | `claims < max_claims`일 때 리스가 만료되면 `lease_expired`를 남겨. 다시 가져갈 수 있어 |
+| `submitted`로 복귀 | `claims < max_claims`일 때 리스가 만료되면 `lease_expired`를 남기고 그 시점부터 `expire_secs` 동안 다시 수령을 기다려 |
 | `completed` | `final=true`면 `reply`를 남기고 `wait`와 `get_result`에 결과를 돌려줘 |
-| `failed` | 제출 후 `expire_secs` 안에 한 번도 가져가지 않으면 `expired: not picked up`으로 실패해 |
+| `failed` | 최초 수령 기한이나 재수령 기한까지 가져가지 않으면 `expired: not picked up`으로 실패해 |
 | `failed` | 마지막 수령의 리스까지 만료되면 `expired: lease expired N times`를 기록하고 재수령을 막아 |
 
+- 재수령 기한은 데몬이 리스 만료를 처리한 시각에 해당 비서의 현재 `expire_secs`를 더해서 정해. inbox 설정을 없앴다면 기본값 86400초를 써.
+  정해진 기한은 원장에 저장해 재시작해도 늘어나지 않아. 기한 전에 다시 수령하면 새 리스 만료 시각으로 바꿔.
 - `max_claims`는 첫 수령을 포함한 총 수령 상한이야. 양의 정수로 지정해. 기본값 3이면 두 번까지 다시 가져갈 수 있어.
   제출 시 상한을 확정해. 승인 카드 응답을 기다리는 동안에도 만료 전에 `final=false`로 진행 상황을 보내 리스를 연장해.
 - SQLite v3의 `inbox`에 최초 수령 기한·리스·수령 횟수와 상한을, `inbox_receipts`에 작업별 멱등 키·수령 회차·리스 ID·응답 상태를 둬.

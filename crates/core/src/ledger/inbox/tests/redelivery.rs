@@ -1,4 +1,110 @@
 use super::*;
+use std::collections::BTreeMap;
+
+#[test]
+fn startup_restores_only_missing_deadlines_from_the_last_requeue() {
+    let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
+    let task = ledger
+        .submit("a", (Transport::Official, Some(POLICY)), "test")
+        .unwrap();
+    ledger
+        .lock()
+        .execute(
+            "UPDATE inbox SET claims=1,deadline=NULL WHERE task_id=?1",
+            [&task.id],
+        )
+        .unwrap();
+    let ledger = ledger
+        .with_pickup_limits(BTreeMap::from([("a".into(), 7)]))
+        .unwrap();
+    let ledger = ledger
+        .with_pickup_limits(BTreeMap::from([("a".into(), 20)]))
+        .unwrap();
+    assert!(
+        !ledger
+            .expire(&ledger.lock(), task.updated_ms + 6999)
+            .unwrap()
+    );
+    assert!(
+        ledger
+            .expire(&ledger.lock(), task.updated_ms + 7000)
+            .unwrap()
+    );
+    assert_eq!(
+        ledger.task(&task.id).unwrap().unwrap().state,
+        TaskState::Failed
+    );
+}
+
+#[test]
+fn requeued_tasks_expire_once_unless_reclaimed_before_the_new_deadline() {
+    let policy = Policy {
+        expire_secs: 7,
+        ..POLICY
+    };
+    let ledger = Ledger::open(std::path::Path::new(":memory:"))
+        .unwrap()
+        .with_pickup_limits(BTreeMap::from([("a".into(), policy.expire_secs)]))
+        .unwrap();
+    let submit = || {
+        ledger
+            .submit("a", (Transport::Official, Some(POLICY)), "test")
+            .unwrap()
+            .id
+    };
+    let idle = submit();
+    let reclaimed = submit();
+    let conn = ledger.lock();
+    let claim = |id: &str, now| {
+        let queue = Queue {
+            conn: &conn,
+            policy,
+            now,
+        };
+        let Outcome::Claimed {
+            lease_expires_at, ..
+        } = queue.run("a", Action::Claim(id.into())).unwrap()
+        else {
+            panic!("expected claim")
+        };
+        lease_expires_at
+    };
+    let start = now_ms();
+    claim(&idle, start);
+    let requeue = claim(&reclaimed, start) + 500;
+    assert!(ledger.expire(&conn, requeue).unwrap());
+    let deadline = requeue + 7000;
+    assert!(!ledger.expire(&conn, deadline - 1).unwrap());
+    let renewed = claim(&reclaimed, deadline - 1);
+    assert!(ledger.expire(&conn, deadline).unwrap());
+    assert!(!ledger.expire(&conn, renewed - 1).unwrap());
+    drop(conn);
+    let failed = ledger.task(&idle).unwrap().unwrap();
+    assert_eq!(failed.state, TaskState::Failed);
+    assert_eq!(failed.error.as_deref(), Some("expired: not picked up"));
+    assert_eq!(
+        ledger.task(&reclaimed).unwrap().unwrap().state,
+        TaskState::Working
+    );
+    let events = ledger
+        .history(&HistoryQuery {
+            limit: 20,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.kind == EventKind::Failed)
+            .count(),
+        1
+    );
+    assert!(ledger.expire(&ledger.lock(), renewed).unwrap());
+    assert_eq!(
+        ledger.task(&reclaimed).unwrap().unwrap().state,
+        TaskState::Submitted
+    );
+}
 
 #[test]
 fn receipt_replays_only_for_the_lease_that_created_it() {
@@ -16,7 +122,11 @@ fn receipt_replays_only_for_the_lease_that_created_it() {
         (Outcome::Replied(TaskState::Working), true)
     ));
     let last = ledger.task(&id).unwrap().unwrap().updated_ms;
-    assert!(expire(&ledger.lock(), last + i64::from(POLICY.lease_secs) * 1000).unwrap());
+    assert!(
+        ledger
+            .expire(&ledger.lock(), last + i64::from(POLICY.lease_secs) * 1000)
+            .unwrap()
+    );
     let Outcome::Claimed { lease: second, .. } = run(Action::Claim(id.clone())).0 else {
         panic!()
     };
@@ -82,10 +192,10 @@ fn claim_count_and_cap_survive_reopen_and_last_expiry_fails_once() {
                 panic!("missing task")
             };
             assert_eq!(claims, expected);
-            assert!(expire(&reopened.lock(), lease_expires_at).unwrap());
+            assert!(reopened.expire(&reopened.lock(), lease_expires_at).unwrap());
         }
         let ledger = Ledger::open(&path).unwrap();
-        assert!(!expire(&ledger.lock(), i64::MAX).unwrap());
+        assert!(!ledger.expire(&ledger.lock(), i64::MAX).unwrap());
         assert!(matches!(
             ledger
                 .inbox("a", POLICY, Action::Claim(id.clone()))

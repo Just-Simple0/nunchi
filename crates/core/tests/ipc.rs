@@ -14,6 +14,9 @@ use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
+#[path = "ipc/version.rs"]
+mod version;
+
 struct Responder;
 
 async fn exercise(server: Server, ledger: Ledger, scenario: impl Future<Output = ()>) {
@@ -53,10 +56,10 @@ async fn unknown_fields_are_rejected_before_submit() {
     let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
     exercise(server, ledger, async {
         for request in [
-            r#"{"v":1,"body":{"op":"ask","agent":"responder","prompt":"x","files":["a"]}}"#,
-            r#"{"v":1,"body":{"op":"ask","agent":"responder","prompt":"x"},"files":[]}"#,
-            r#"{"v":1,"body":{"op":"agents","files":[]}}"#,
-            r#"{"v":1,"body":{"op":"history","limit":1,"files":[]}}"#,
+            r#"{"v":3,"body":{"op":"ask","agent":"responder","prompt":"x","files":["a"]}}"#,
+            r#"{"v":3,"body":{"op":"ask","agent":"responder","prompt":"x"},"files":[]}"#,
+            r#"{"v":3,"body":{"op":"agents","files":[]}}"#,
+            r#"{"v":3,"body":{"op":"history","limit":1,"files":[]}}"#,
         ] {
             let error = request_error(&socket, request).await;
             assert!(
@@ -82,7 +85,7 @@ async fn oversized_request_never_dispatches_valid_prefix() {
     let server = Server::bind(&socket).await.unwrap();
     let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
     exercise(server, ledger, async {
-        let ask = r#"{"v":1,"body":{"op":"ask","agent":"responder","prompt":"x"}}"#;
+        let ask = r#"{"v":3,"body":{"op":"ask","agent":"responder","prompt":"x"}}"#;
         let error = request_error(
             &socket,
             &format!("{ask}{}", " ".repeat((1 << 20) - ask.len())),

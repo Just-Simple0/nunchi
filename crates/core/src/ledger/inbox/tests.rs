@@ -100,8 +100,8 @@ fn v2_tasks_are_preserved_but_never_exposed_as_inbox_tasks() {
         .submit("a", (Transport::Official, Some(POLICY)), "pending")
         .unwrap();
     let deadline = unclaimed.created_ms + 86_400_000;
-    assert!(!expire(&ledger.lock(), deadline - 1).unwrap());
-    assert!(expire(&ledger.lock(), deadline).unwrap());
+    assert!(!ledger.expire(&ledger.lock(), deadline - 1).unwrap());
+    assert!(ledger.expire(&ledger.lock(), deadline).unwrap());
     let failed = ledger.task(&unclaimed.id).unwrap().unwrap();
     assert_eq!(failed.state, TaskState::Failed);
     assert_eq!(failed.error.as_deref(), Some("expired: not picked up"));
@@ -117,7 +117,7 @@ fn progress_renews_lease_and_old_holder_cannot_answer_after_reclaim() {
     let at = |offset, action| {
         let conn = ledger.lock();
         let now = task.created_ms + offset;
-        expire(&conn, now).unwrap();
+        ledger.expire(&conn, now).unwrap();
         Queue {
             conn: &conn,
             policy: POLICY,
