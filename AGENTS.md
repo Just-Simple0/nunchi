@@ -17,7 +17,7 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 - P2 MCP 서버(`nunchi mcp`, 도구 6개)를 구현했어. 2026-12-20에 OMO(omo -p)·Claude Code(claude -p)·Antigravity(agy -p)가 실제 데몬을 거쳐 send_task → echo 왕복을 끝냈어.
   Codex는 등록(`codex mcp add`)만 됐고, 모델 사용 한도에 걸려 왕복은 아직 확인하지 못했어.
 - 실제 비서 연동과 Keychain 저장은 P1부터야. 새 명령은 직접 확인한 뒤 아래 COMMANDS에 적어.
-- Pickle 비공개 경로는 2026-12-19부터 로그인이 막혔어(`app_proof_required`). 대체 경로는 P2 다음의 원격 MCP 커넥터야.
+- Pickle 비공개 경로는 2026-12-19부터 로그인이 막혔어(`app_proof_required`). 대체 경로는 P2b Pickle inbox야(Pickle은 MCP 서버 등록 불가, `docs/providers/pickle-inbox.md`).
 - 작업 상태: `TASK_STATE.md` 인덱스와 관련 항목, 그 항목의 증거 링크만 읽어.
   `.local-work/archive/`는 요청이 있을 때만 열어.
 
@@ -144,6 +144,15 @@ nunchi agents  # 데몬이 없어서 "daemon is not running"과 종료 코드 1�
 #   [agents.<id>]
 #   transport = "private"   # local | private | slack | official. 나머지 키는 어댑터가 읽어.
 # 모르는 비서, 그 비서가 지원하지 않는 transport, 오타 난 섹션은 데몬 시작 오류(종료 코드 1)야.
+
+# inbox 스파이크: config.toml은 건드리지 않아. 데몬과 같은 NUNCHI_HOME으로 별도 터미널에서 실행해.
+# Keychain(service nunchi, account inbox-<agent>)은 NUNCHI_HOME이 달라도 공유해. 테스트엔 새 비서 ID를 써.
+nunchi inbox token pickle   # 새 토큰을 한 번만 출력해. 이미 있으면 종료 코드 1이야. 출력은 로그에 남기지 마.
+# nunchi inbox token pickle --rotate  # 교체할 때만 실행해. 서버 재시작 없이 이전 토큰이 무효가 돼.
+nunchi inbox serve pickle --port 8787 --public-host device.example.ts.net  # 실제 공개 호스트로 바꿔.
+# 127.0.0.1에만 열려. 공개할 때만 사람이 별도로 `tailscale funnel --bg 127.0.0.1:8787`을 실행해.
+# GET /v1/ping과 /v1/inbox/count 모두 Bearer 토큰이 필요해(누락·불일치 401). 허용하지 않은 Host는 421이야.
+# count는 해당 비서의 submitted 건수야. 데몬이 없으면 503이야. stderr에서 경로별 status와 auth=true를 확인해.
 
 # Pickle(약관 제8조 위험, 설정했을 때만 등록돼): $NUNCHI_HOME/config.toml
 #   [agents.pickle]
