@@ -27,7 +27,7 @@ Pickle(약관 제8조)은 약관상 비공개 접근을 금지해. 위험은 본
 | P0 기반 | Cargo 워크스페이스, 데몬 골격, SQLite 원장(rusqlite+FTS5), Unix 소켓 IPC, CLI 골격, Provider trait과 transport·capability (Keychain 저장은 P1으로 이동) | `cargo build`·`cargo test` 통과, 명령을 AGENTS.md에 기록, 가짜(mock) 프로바이더로 `nunchi ask/wait/history` 왕복 | 2~3일 |
 | P1 Pickle (비공개) | 로그인(Kakao/전화번호), Keychain 저장, 전송, 응답 polling(15초 무응답이면 완료), 승인 카드, 정지 신호 kill switch | 실제 계정으로 송수신 1회 이상 성공, 원장에 기록. **2026-12-19 로그인 차단:** 새 로그인에 `app_proof_required`가 와서 전환 규칙 2를 적용했어. P1은 열린 채로 둬 | 2~3일 |
 | P2 MCP 서버 | rmcp stdio: `list_agents`, `send_task`, `get_status`, `get_result`, `get_history`, `list_approvals`. OMO에 등록 | **1차 마일스톤:** OMO에서 자연어로 피클에게 일을 맡기고 결과를 받음 | 1~2일 |
-| P2b Pickle inbox (공식 기능, inbound) | Pickle은 MCP 서버를 등록할 수 없어(2026-12-20 확인). 대신 nunchi가 REST inbox를 Tailscale Funnel로 열고, Pickle 예약 작업(`check.sh`, 최소 5분)이 셸에서 작업을 가져가고 답을 제출해. nunchi가 Pickle을 깨울 수 없어. 설계: `docs/providers/pickle-inbox.md` | OMO가 맡긴 일을 Pickle이 inbox에서 가져가 처리하고, 그 답이 원장에 기록됨 | 2~3일 |
+| P2b Pickle inbox (공식 기능, inbound) | Pickle은 MCP 서버를 등록할 수 없어(2026-12-20 확인). 대신 nunchi가 REST inbox를 Tailscale Funnel로 열고, Pickle 예약 작업(`check.sh`, 최소 5분)이 셸에서 작업을 가져가고 답을 제출해. nunchi가 Pickle을 깨울 수 없어. 설계: `docs/providers/pickle-inbox.md`. **완료(2026-12-21)**: 실계정 왕복 확인 | OMO가 맡긴 일을 Pickle이 inbox에서 가져가 처리하고, 그 답이 원장에 기록됨 | 2~3일 |
 | P3 Muse (비공개) | oheasy의 muse 구현을 참고한 어댑터 | 실제 계정으로 송수신 성공 | 2~3일 |
 | P4 Dots (공식) | dots-bridge 사이드카, 터널, OAuth, MCP Events 구독 | dot에게 맡긴 작업의 진행 상황과 최종 답이 원장에 도착 | 2~4일 |
 | P5 Duet (공식, inbound) | duet-bridge 방식의 원격 커넥터. 전송 완료와 응답 도착을 별도 상태로 둠 | 메시지를 남기고, Duet이 읽어간 뒤 답을 회수 | 2~3일 |

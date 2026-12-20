@@ -18,7 +18,8 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
   Codex는 등록(`codex mcp add`)만 됐고, 모델 사용 한도에 걸려 왕복은 아직 확인하지 못했어.
 - 실제 비서 연동과 Keychain 저장은 P1부터야. 새 명령은 직접 확인한 뒤 아래 COMMANDS에 적어.
 - Pickle 비공개 경로는 2026-12-19부터 로그인이 막혔어(`app_proof_required`). 대체 경로는 P2b Pickle inbox야(Pickle은 MCP 서버 등록 불가, `docs/providers/pickle-inbox.md`).
-- P2b 2단계 REST inbox는 로컬 CLI·HTTP·MCP 왕복까지 확인했어. 피클 실계정으로 작업을 처리하는 3단계는 아직이야.
+- P2b Pickle inbox 연동 완료(2026-12-21). OMO `send_task` → 피클(5분 예약 작업) → `get_result` 실계정 왕복을 확인했어.
+  부작용이 있는 작업을 맡기기 전에 #20의 9·14·15번을 먼저 처리해.
 - 작업 상태: `TASK_STATE.md` 인덱스와 관련 항목, 그 항목의 증거 링크만 읽어.
   `.local-work/archive/`는 요청이 있을 때만 열어.
 
@@ -161,7 +162,7 @@ nunchi inbox serve pickle              # 127.0.0.1 전용. 포트와 Host는 설
 # 실행 중 발급한 코드는 최대 30초 뒤 반영돼. 피클에 경로를 보내기 전에 발급 후 30초 정도 기다리거나
 # serve를 재시작해 즉시 반영해. 갱신 전에는 새 코드도 404가 나올 수 있어.
 # 피클 셸에서 아래 블록을 실행해. 호스트만 바꾸고 일회용 경로는 표준 입력으로 한 줄 전달해.
-# vault add-secret이 파일에서 리다이렉트한 표준 입력도 읽는다고 가정해. 3단계에서 확인해.
+# vault add-secret은 파일 리다이렉션을 읽지만 같은 이름은 덮어쓰지 않아(exists). 검증을 통과한 뒤에만 기존 항목을 지워.
 # (
 #   set +x
 #   umask 077
@@ -177,6 +178,7 @@ nunchi inbox serve pickle              # 127.0.0.1 전용. 포트와 Host는 설
 #   [ "$STATUS" = 200 ] || exit 1
 #   [ "$(wc -c < "$F" | tr -d ' ')" -eq 43 ] || exit 1
 #   [ "$(LC_ALL=C tr -cd 'A-Za-z0-9_-' < "$F" | wc -c | tr -d ' ')" -eq 43 ] || exit 1
+#   vault delete-secret HUB_API_TOKEN >/dev/null 2>&1 || true
 #   vault add-secret HUB_API_TOKEN < "$F"
 # )
 # 금고 등록 성공 후 새 HUB_API_TOKEN을 Bearer로 보내 GET /v1/ping 200을 확인해.
