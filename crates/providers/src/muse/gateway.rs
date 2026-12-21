@@ -108,6 +108,11 @@ fn upgrade_error(error: Error) -> MuseError {
     match error {
         Error::Http(response) => {
             let code = response.status().as_u16();
+            if let Some(error) =
+                super::refusal::upgrade(code, response.body().as_deref().unwrap_or_default())
+            {
+                return error;
+            }
             let kind = match code {
                 401 => "unauthorized",
                 403 => "forbidden",

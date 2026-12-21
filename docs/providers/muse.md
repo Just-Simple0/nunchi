@@ -164,3 +164,10 @@ transport = "private"
 1. 프로토콜 층: `noise`·`wire`·`gateway`와 가짜 게이트웨이 테스트 도구. core 변경 없음.
 2. 어댑터 층: `auth`·`session`(Keychain)·`chat`·`approvals`·`mod`, 설정 키, `nunchi login/logout muse`, `THIRD_PARTY_NOTICES.md`.
 3. 코디네이터: 게이트 리뷰. 인증·시크릿·외부 통신이 걸려서 민감 리뷰를 fable과 astra에 따로 받아. 실계정 검증은 사용자와 같이 하고, 그다음 PR 흐름을 진행해.
+
+## 구현 메모: 설계와 다른 점
+- 쿠키는 무반향 TTY에서만 받아. `--cookie-stdin`은 없어. 로그인 옵션 도움말은 `nunchi login muse -- --help`로 봐.
+- 운영 토큰이 테스트 게이트웨이로 가지 않도록 `base_url`과 `gateway_url`은 루프백 주소를 짝으로만 받아.
+- VM ID가 없으면 깨울 대상을 모르므로 `/api/session`을 3초 간격으로 최대 40초 동안 다시 조회해.
+- `login`·`rpc`·`refusal`·`turn`을 따로 나눴어. 승인 목록은 전송 전과 완료 직전에도 확인해.
+- 루프백에서만 확인했어. 8절의 실계정 검증은 아직이야.

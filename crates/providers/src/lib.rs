@@ -1,5 +1,4 @@
 pub mod inbox;
-#[allow(dead_code)] // Until the stage 2 provider consumes the protocol.
 mod muse;
 pub mod pickle;
 pub use pickle::keychain;
@@ -35,7 +34,11 @@ pub fn build(config: &Config, home: &Path) -> Result<Vec<Arc<dyn Provider>>> {
                 Arc::new(pickle::keychain::Keychain),
                 home,
             )?)),
-            ("echo" | "pickle", transport) => return Err(unsupported(id, transport)),
+            ("muse", Transport::Private) => providers.push(Arc::new(muse::Muse::new(
+                muse::Settings::parse(&agent.extra)?,
+                Arc::new(keychain::Keychain),
+            ))),
+            ("echo" | "pickle" | "muse", transport) => return Err(unsupported(id, transport)),
             _ => {
                 return Err(Error::Config(format!(
                     "unknown agent `{id}` in config.toml"
@@ -61,6 +64,7 @@ pub enum LoginError {
 pub async fn login(agent: &str, args: &[String], home: &Path) -> Result<(), LoginError> {
     match agent {
         "pickle" => pickle::login::login(args, home).await,
+        "muse" => muse::login::login(args, home).await,
         _ => Err(LoginError::Unsupported(agent.to_owned())),
     }
 }
@@ -68,6 +72,7 @@ pub async fn login(agent: &str, args: &[String], home: &Path) -> Result<(), Logi
 pub async fn logout(agent: &str, home: &Path) -> Result<(), LoginError> {
     match agent {
         "pickle" => pickle::login::logout(home).await,
+        "muse" => muse::login::logout(home).await,
         _ => Err(LoginError::Unsupported(agent.to_owned())),
     }
 }
@@ -119,6 +124,25 @@ mod tests {
             ids("[agents.echo]\ntransport = \"local\"").unwrap(),
             ["echo"]
         );
+    }
+
+    #[test]
+    fn muse_requires_private_transport_and_isolated_loopback_endpoints() {
+        let base = "[agents.muse]\ntransport = 'private'\n";
+        assert_eq!(ids(base).unwrap(), ["echo", "muse"]);
+        assert!(ids("[agents.muse]\ntransport='official'").is_err());
+        for extra in [
+            "base_url='http://127.0.0.1'",
+            "gateway_url='ws://localhost'",
+            "base_url='http://localhost'\ngateway_url='ws://example.com'",
+            "base_url='http://example.com'\ngateway_url='ws://localhost'",
+            "base_url='http://localhost'\ngateway_url='wss://localhost'",
+            "unknown=42",
+            "strict_pin=0",
+            "quiet_secs=0",
+        ] {
+            assert!(ids(&format!("{base}{extra}")).is_err(), "{extra}");
+        }
     }
 
     #[test]

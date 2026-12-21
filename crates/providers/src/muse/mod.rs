@@ -2,15 +2,84 @@
 //! MIT License, Copyright (c) 2026 fivetaku. See THIRD_PARTY_NOTICES.md.
 //! Private protocol; see docs/providers/muse.md for terms-of-service risks.
 
+#[cfg(test)]
+mod adapter_tests;
+mod approvals;
+mod auth;
+mod chat;
 mod gateway;
+pub(super) mod login;
 mod noise;
+mod refusal;
+mod rpc;
+mod session;
+mod settings;
 #[cfg(test)]
 pub(crate) mod testing;
 #[cfg(test)]
 mod tests;
+mod turn;
 mod wire;
 
+use crate::keychain::SecretStore;
+use crate::pickle::{Latch, serial};
+use async_trait::async_trait;
+use nunchi_core::model::{Capabilities, Delivery, Transport};
+use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError};
+use session::Session;
+pub(super) use settings::Settings;
+use std::sync::Arc;
+use tokio::sync::Mutex;
 use wire::ServiceType;
+
+pub(super) struct Muse {
+    queue: Mutex<Session>,
+    latch: Latch,
+}
+
+impl Muse {
+    pub fn new(settings: Settings, store: Arc<dyn SecretStore>) -> Self {
+        Self {
+            queue: Mutex::new(Session::new(settings, store)),
+            latch: Latch::default(),
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for Muse {
+    fn id(&self) -> &str {
+        "muse"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            delivery: Delivery::Poll,
+            transport: Transport::Private,
+            wakeable: true,
+            files: false,
+            approvals: true,
+        }
+    }
+
+    async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        let mut session = serial(&self.queue, &sink).await?;
+        if let Some(reason) = self.latch.reason() {
+            return Err(ProviderError::Blocked {
+                reason: format!("not sent: {reason}"),
+            });
+        }
+        let outcome = turn::run(&mut session, &task.prompt, &sink).await;
+        if let Err(ProviderError::Blocked { reason }) = &outcome {
+            self.latch.raise(reason);
+        }
+        outcome
+    }
+
+    fn route_enabled(&self) {
+        self.latch.clear();
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 #[error("{kind}: {message}")]
@@ -20,6 +89,10 @@ pub(super) struct MuseError {
 }
 
 impl MuseError {
+    fn login() -> Self {
+        Self::new("login_required", "run `nunchi login muse`")
+    }
+
     fn new(kind: &'static str, message: &str) -> Self {
         Self {
             kind,
@@ -52,11 +125,6 @@ mod routes {
         service: ServiceType::Sentinel,
         verb: "GET",
         path: "/approvals",
-    };
-    pub const HEALTHZ: Route = Route {
-        service: ServiceType::Daemon,
-        verb: "GET",
-        path: "/healthz",
     };
 }
 

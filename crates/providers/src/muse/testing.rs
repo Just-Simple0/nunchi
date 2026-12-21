@@ -33,6 +33,23 @@ pub enum Outcome {
 }
 
 impl FakeGateway {
+    pub fn rotate(&mut self) {
+        self.keys = snow::Builder::new(PATTERN.parse().unwrap())
+            .generate_keypair()
+            .unwrap();
+        self.public = self.keys.public.as_slice().try_into().unwrap();
+    }
+
+    pub async fn unauthorized(&self) {
+        let (tcp, _) = self.listener.accept().await.unwrap();
+        let refusal = accept_hdr_async(tcp, |_: &Request, _| {
+            let mut error = ErrorResponse::new(None);
+            *error.status_mut() = StatusCode::UNAUTHORIZED;
+            Err(error)
+        });
+        assert!(refusal.await.is_err());
+    }
+
     pub async fn bind() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let keys = snow::Builder::new(PATTERN.parse().unwrap())

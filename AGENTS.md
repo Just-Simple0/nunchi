@@ -36,7 +36,7 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 ```
 nunchi/
 ├── crates/core/       # SQLite 원장, Hub, Provider trait, Unix 소켓 IPC
-├── crates/providers/  # echo, inbox(공식 수신형), pickle/(비공개 API 어댑터·로그인·Keychain)
+├── crates/providers/  # echo, inbox(공식 수신형), pickle/·muse/(비공개 어댑터·로그인·Keychain)
 ├── crates/cli/        # `nunchi daemon`·`nunchi mcp`·`nunchi inbox` 진입점과 CLI 클라이언트
 ├── crates/mcp/        # MCP 서버 (OMO·Claude Code·Codex·Antigravity용), 신뢰 불가 데이터 울타리(fence.rs)
 ├── sidecars/          # P4 예정: 외부 브리지 프로세스 (예: dots-bridge)
@@ -212,4 +212,18 @@ nunchi logout pickle          # revoke 뒤 Keychain 항목을 지워. 세션이 
 nunchi login echo             # 로그인이 없는 비서는 "unsupported"와 종료 코드 1이야.
 # 확인: 루프백 가짜 서버(base_url)로 phone 로그인 → ask --wait pickle → 토큰 회전 → logout을 돌려 봤어.
 # 실제 Pickle 계정 검증은 아직이야(docs/providers/pickle.md 8절).
+
+# Muse(약관 위반·계정 제한 위험, 본인 계정 전용): $NUNCHI_HOME/config.toml
+#   [agents.muse]
+#   transport = "private"
+#   # 선택: user_agent, poll_interval_secs(20), quiet_secs(30), max_wait_secs(1800),
+#   #       card_ttl_secs(21600), approvals_interval_secs(15), strict_pin(false)
+#   # 테스트용 base_url·gateway_url은 http·ws 루프백으로 둘 다 지정해. 모르는 키는 시작 오류야.
+nunchi login muse -- --help
+nunchi login muse   # 브라우저 개발자도구의 Cookie 한 줄을 TTY에 붙여 넣어. 입력은 보이지 않아.
+                    # --user-agent '브라우저 UA'로 설정값이나 기본 macOS Chrome UA를 바꿀 수 있어.
+                    # 파이프와 --cookie-stdin은 받지 않아. 브라우저 쿠키를 자동으로 읽지 않아.
+                    # 검증 뒤 hatch_sess·UA·origin만 Keychain(nunchi/muse-session)에 둬.
+nunchi logout muse  # 로컬 항목만 지워. 서버 revoke는 지원하지 않아. 브라우저에서도 로그아웃해.
+# 승인은 Muse 앱·웹에서 직접 해. 파일은 주소만 표시해. 실계정 검증은 아직이야(docs/providers/muse.md 8절).
 ```

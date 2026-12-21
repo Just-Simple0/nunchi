@@ -58,23 +58,10 @@ pub(crate) fn lock_path(home: &Path) -> PathBuf {
     home.join("pickle-session.lock")
 }
 
-/// `pickle-session` for the production backend, `pickle-session@<host>:<port>` for any
-/// other (loopback test) backend.
-fn account(api: &Api) -> String {
-    let base = api.base();
-    if base.as_str().trim_end_matches('/') == PRODUCTION {
-        return ACCOUNT.to_owned();
-    }
-    let host = base.host_str().unwrap_or_default();
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let port = base.port_or_known_default().unwrap_or_default();
-    format!("{ACCOUNT}@{host}:{port}")
-}
-
 impl Session {
     pub(crate) fn new(api: Api, store: Arc<dyn SecretStore>, home: &Path) -> Self {
         let origin = api.base().origin().ascii_serialization();
-        let account = account(&api);
+        let account = super::keychain::account(ACCOUNT, api.base(), PRODUCTION);
         Self {
             api,
             store,

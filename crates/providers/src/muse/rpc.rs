@@ -1,0 +1,81 @@
+//! Ported from oheasy `rust/src/muse_cli.rs` (rpc) at 4017930.
+//! MIT License, Copyright (c) 2026 fivetaku. See THIRD_PARTY_NOTICES.md.
+
+use std::time::Duration;
+
+use nunchi_core::provider::{EventSink, ProviderError};
+use serde_json::Value;
+use tokio::time::{sleep, timeout};
+
+use super::gateway::Gateway;
+use super::session::{Session, Tokens};
+use super::{MuseError, Route, refusal};
+
+pub struct Rpc<'a> {
+    gateway: Gateway,
+    tokens: &'a Tokens,
+}
+
+impl Session {
+    pub async fn rpc(&mut self, sink: &EventSink) -> Result<Rpc<'_>, ProviderError> {
+        let (gateway, tokens) = self.connect(sink).await?;
+        Ok(Rpc { gateway, tokens })
+    }
+}
+
+impl Rpc<'_> {
+    pub async fn call(
+        &mut self,
+        route: Route,
+        query: &str,
+        body: &[u8],
+    ) -> Result<Value, MuseError> {
+        let path = format!("{}{query}", route.path);
+        timeout(Duration::from_secs(40), async {
+            let mut woke = false;
+            loop {
+                let (status, _, bytes) = self
+                    .gateway
+                    .request(
+                        route.service,
+                        route.verb,
+                        &path,
+                        &[],
+                        body,
+                        Duration::from_secs(40),
+                    )
+                    .await?;
+                let status =
+                    u16::try_from(status).map_err(|_| MuseError::new("protocol", "bad status"))?;
+                let mut value = match refusal::response(status, &bytes) {
+                    Ok(value) => value,
+                    Err(error) if error.kind == "vm_unavailable" && matches!(status, 502 | 503) => {
+                        if !woke {
+                            self.tokens.auth.wake(&self.tokens.access).await?;
+                            woke = true;
+                        }
+                        sleep(Duration::from_secs(3)).await;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                if status != 200 {
+                    return Err(MuseError::new("protocol", "unexpected RPC status"));
+                }
+                self.redact(&mut value);
+                return Ok(value);
+            }
+        })
+        .await
+        .map_err(|_| MuseError::new("timeout", "RPC timeout"))?
+    }
+
+    fn redact(&self, value: &mut Value) {
+        match value {
+            Value::String(s) => *s = self.tokens.redact(s),
+            Value::Array(items) => items.iter_mut().for_each(|v| self.redact(v)),
+            Value::Object(map) => map.values_mut().for_each(|v| self.redact(v)),
+            Value::Null | Value::Number(_) | Value::Bool(_) => {}
+        }
+    }
+}
