@@ -9,7 +9,7 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::inbox::{Action, Outcome};
-use crate::ledger::{Ledger, PendingBlock, now_ms};
+use crate::ledger::{BlockSignal, Ledger, PendingBlock, now_ms};
 use crate::model::{
     AgentInfo, Approval, BlockSource, Event, HistoryQuery, Route, RouteBlock, Task, Transport,
 };
@@ -30,7 +30,7 @@ pub struct Hub {
 
 /// Blocks by agent and transport whose `disable_route` the ledger refused. Their submissions are rejected
 /// until a confirmed `enable_route` clears them or the daemon restarts.
-pub(crate) type UnrecordedBlocks = Arc<Mutex<BTreeMap<(String, &'static str), PendingBlock>>>;
+pub(crate) type UnrecordedBlocks = Arc<Mutex<block::MemoryRoutes>>;
 
 impl Hub {
     pub fn new(ledger: Ledger, providers: Vec<Arc<dyn Provider>>) -> Result<Self> {
@@ -89,7 +89,7 @@ impl Hub {
             .blocking(move |ledger| {
                 // Shutdown waits for this guard, so it must live until the insert finishes.
                 let _admission = admission;
-                if let Some(pending) = lock(&blocks).get(&(id.clone(), transport.as_str())) {
+                if let Some(pending) = lock(&blocks).active.get(&(id.clone(), transport.as_str())) {
                     return Err(Error::RouteDisabled {
                         agent: id,
                         transport,
@@ -246,19 +246,21 @@ impl Hub {
         self.ledger
             .blocking(move |ledger| {
                 let mut blocks = lock(&blocks);
-                let durable = match blocks.get(&key) {
+                let durable = match blocks.active.get(&key) {
                     Some(pending) if pending.changed_ms != changed_ms => {
                         return Err(Error::RouteNotConfirmed(key.0));
                     }
                     Some(pending) => pending.covered,
                     None => Some(changed_ms),
                 };
-                if let Some(version) = durable
-                    && !ledger.enable_route(&key.0, transport, version)?
-                {
-                    return Err(Error::RouteNotConfirmed(key.0));
+                if let Some(version) = durable {
+                    if !ledger.enable_confirmed(&key.0, transport, (version, changed_ms))? {
+                        return Err(Error::RouteNotConfirmed(key.0));
+                    }
+                } else {
+                    blocks.cleared.insert(key.clone(), changed_ms);
                 }
-                blocks.remove(&key);
+                blocks.active.remove(&key);
                 Ok(())
             })
             .await?;
@@ -283,6 +285,7 @@ impl Hub {
                     .into_iter()
                     .map(|(agent, transport)| {
                         let disabled = unrecorded
+                            .active
                             .get(&(agent.clone(), transport.as_str()))
                             .map(|pending| pending.render(BlockSource::Memory))
                             .or_else(|| stored_block(ledger, &agent, transport));

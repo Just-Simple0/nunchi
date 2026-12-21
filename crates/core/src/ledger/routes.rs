@@ -1,18 +1,13 @@
 //! Kill-switch state: which agent transports a block signal turned off.
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-use std::sync::Mutex;
 
 use super::{Ledger, now_ms};
 use crate::Result;
 use crate::model::{BlockSource, RouteBlock, Transport};
 
-// Ledger and fallback blocks share confirmation IDs, even across a same-ms re-enable.
 fn block_ms(after: i64) -> i64 {
-    static LAST: Mutex<i64> = Mutex::new(0);
-    let mut last = LAST.lock().unwrap_or_else(|err| err.into_inner());
-    *last = now_ms().max(*last + 1).max(after.saturating_add(1));
-    *last
+    now_ms().max(after.saturating_add(1))
 }
 
 mod reasons;
@@ -27,35 +22,77 @@ pub(crate) struct PendingBlock {
     pub covered: Option<i64>,
 }
 
-impl PendingBlock {
-    pub fn signal(previous: Option<&Self>, reason: &str) -> Self {
-        let Some(previous) = previous else {
-            return Self {
-                reasons: Reasons::single(reason),
-                changed_ms: block_ms(0),
+pub(crate) struct BlockSignal<'a> {
+    pub memory: Option<&'a PendingBlock>,
+    pub cleared_ms: i64,
+    pub reason: &'a str,
+}
+
+enum StoredRoute {
+    Enabled(i64),
+    Disabled(PendingBlock),
+}
+
+impl BlockSignal<'_> {
+    fn resolve(&self, stored: Option<StoredRoute>) -> PendingBlock {
+        let mut floor = self.cleared_ms;
+        let mut block = self.memory.cloned();
+        let mut changed = false;
+        match stored {
+            Some(StoredRoute::Enabled(ms)) => {
+                floor = floor.max(ms);
+                if let Some(memory) = &mut block {
+                    memory.covered = None;
+                }
+            }
+            Some(StoredRoute::Disabled(mut disk)) => {
+                disk.covered = Some(disk.changed_ms);
+                if let Some(memory) = &mut block {
+                    if memory.covered != disk.covered {
+                        floor = floor.max(disk.changed_ms);
+                        changed = memory.reasons.extend(&disk.reasons);
+                        memory.covered = disk.covered;
+                    }
+                } else {
+                    block = Some(disk);
+                }
+            }
+            None => {}
+        }
+        let Some(mut block) = block else {
+            return PendingBlock {
+                reasons: Reasons::single(self.reason),
+                changed_ms: block_ms(floor),
                 covered: None,
             };
         };
-        let mut next = previous.clone();
-        if next.reasons.insert(reason) {
-            next.changed_ms = block_ms(previous.changed_ms);
+        if block.reasons.insert(self.reason) || changed || block.changed_ms <= floor {
+            block.changed_ms = block_ms(floor.max(block.changed_ms));
         }
-        next
+        block
     }
 
-    pub fn include(&mut self, mut stored: Self) {
-        if self.covered == Some(stored.changed_ms) {
-            return;
-        }
-        self.covered = Some(stored.changed_ms);
-        self.changed_ms = if stored.reasons.extend(&self.reasons) {
-            block_ms(stored.changed_ms.max(self.changed_ms))
-        } else {
-            stored.changed_ms
+    pub fn fallback(
+        &self,
+        ledger: Option<&Ledger>,
+        agent: &str,
+        transport: Transport,
+    ) -> PendingBlock {
+        let Some(ledger) = ledger else {
+            return self.resolve(None);
         };
-        self.reasons = stored.reasons;
+        // BEGIN IMMEDIATE can fail even when the previous version is readable.
+        match stored_route(&ledger.lock(), agent, transport) {
+            Ok(row) => self.resolve(row),
+            Err(err) => {
+                tracing::error!(%agent, %transport, %err, "could not read previous route version");
+                self.resolve(None)
+            }
+        }
     }
+}
 
+impl PendingBlock {
     pub fn render(&self, source: BlockSource) -> RouteBlock {
         RouteBlock {
             reason: self.reasons.render(),
@@ -81,28 +118,28 @@ impl Ledger {
     }
 
     pub fn disable_route(&self, agent: &str, transport: Transport, reason: &str) -> Result<()> {
-        self.persist_block(agent, transport, &mut PendingBlock::signal(None, reason))
+        let signal = BlockSignal {
+            memory: None,
+            cleared_ms: 0,
+            reason,
+        };
+        self.persist_block(agent, transport, &signal)
     }
 
     pub(crate) fn persist_block(
         &self,
         agent: &str,
         transport: Transport,
-        pending: &mut PendingBlock,
+        signal: &BlockSignal<'_>,
     ) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(stored) = stored_block(&tx, agent, transport)? {
-            pending.include(stored);
-        }
+        let pending = signal.resolve(stored_route(&tx, agent, transport)?);
         tx.execute(
             "INSERT INTO routes (agent, transport, enabled, reason, changed_ms)
              VALUES (?1, ?2, 0, ?3, ?4)
              ON CONFLICT (agent, transport) DO UPDATE SET
-                enabled = 0, reason = excluded.reason,
-                changed_ms = CASE WHEN routes.enabled = 1
-                    THEN MAX(routes.changed_ms + 1, excluded.changed_ms)
-                    ELSE excluded.changed_ms END",
+                enabled = 0, reason = excluded.reason, changed_ms = excluded.changed_ms",
             params![
                 agent,
                 transport,
@@ -117,10 +154,20 @@ impl Ledger {
     /// Re-enables the route only if it is still the block the person confirmed,
     /// identified by its `changed_ms`. Returns whether it was re-enabled.
     pub fn enable_route(&self, agent: &str, transport: Transport, changed_ms: i64) -> Result<bool> {
+        self.enable_confirmed(agent, transport, (changed_ms, changed_ms))
+    }
+
+    pub(crate) fn enable_confirmed(
+        &self,
+        agent: &str,
+        transport: Transport,
+        (disk_ms, confirmed_ms): (i64, i64),
+    ) -> Result<bool> {
+        let enabled_ms = block_ms(disk_ms.max(confirmed_ms));
         let updated = self.lock().execute(
-            "UPDATE routes SET enabled = 1, changed_ms = MAX(changed_ms, ?4)
+            "UPDATE routes SET enabled = 1, changed_ms = ?4
              WHERE agent = ?1 AND transport = ?2 AND enabled = 0 AND changed_ms = ?3",
-            params![agent, transport, changed_ms, now_ms()],
+            params![agent, transport, disk_ms, enabled_ms],
         )?;
         Ok(updated == 1)
     }
@@ -131,17 +178,32 @@ pub(super) fn stored_block(
     agent: &str,
     transport: Transport,
 ) -> Result<Option<PendingBlock>> {
+    Ok(match stored_route(conn, agent, transport)? {
+        Some(StoredRoute::Disabled(block)) => Some(block),
+        Some(StoredRoute::Enabled(_)) | None => None,
+    })
+}
+
+fn stored_route(
+    conn: &Connection,
+    agent: &str,
+    transport: Transport,
+) -> Result<Option<StoredRoute>> {
     Ok(conn
         .query_row(
-            "SELECT reason, changed_ms FROM routes
-             WHERE agent = ?1 AND transport = ?2 AND enabled = 0",
+            "SELECT reason, changed_ms, enabled FROM routes
+             WHERE agent = ?1 AND transport = ?2",
             params![agent, transport],
             |row| {
-                Ok(PendingBlock {
+                let changed_ms = row.get(1)?;
+                if row.get::<_, bool>(2)? {
+                    return Ok(StoredRoute::Enabled(changed_ms));
+                }
+                Ok(StoredRoute::Disabled(PendingBlock {
                     reasons: Reasons::decode(&row.get::<_, String>(0)?),
-                    changed_ms: row.get(1)?,
+                    changed_ms,
                     covered: None,
-                })
+                }))
             },
         )
         .optional()?)

@@ -1,5 +1,24 @@
 use super::*;
 
+type RouteKey = (String, &'static str);
+
+#[derive(Default)]
+pub(crate) struct MemoryRoutes {
+    pub(super) active: BTreeMap<RouteKey, PendingBlock>,
+    // A memory-only confirmation leaves no newer row to fence the next block.
+    pub(super) cleared: BTreeMap<RouteKey, i64>,
+}
+
+impl MemoryRoutes {
+    fn signal<'a>(&'a self, key: &RouteKey, reason: &'a str) -> BlockSignal<'a> {
+        BlockSignal {
+            memory: self.active.get(key),
+            cleared_ms: self.cleared.get(key).copied().unwrap_or_default(),
+            reason,
+        }
+    }
+}
+
 impl Hub {
     pub(super) fn state(&self, agent: &str, transport: Transport) -> StateStore {
         StateStore {
@@ -34,10 +53,10 @@ impl StateStore {
         self.ledger
             .blocking(move |ledger| {
                 let pending = lock(&blocks);
-                Ok(
-                    !pending.contains_key(&(agent.to_string(), transport.as_str()))
-                        && ledger.pending_block(&agent, transport)?.is_none(),
-                )
+                Ok(!pending
+                    .active
+                    .contains_key(&(agent.to_string(), transport.as_str()))
+                    && ledger.pending_block(&agent, transport)?.is_none())
             })
             .await
     }
@@ -53,16 +72,14 @@ impl StateStore {
             .blocking(move |ledger| {
                 // Serialize the fallback decision with other reports for this daemon.
                 let mut blocks = lock(&blocks);
-                let mut pending=PendingBlock::signal(blocks.get(&key),&recorded);
-                if let Err(err) = ledger.persist_block(&agent, transport, &mut pending) {
+                let signal = blocks.signal(&key, &recorded);
+                if let Err(err) = ledger.persist_block(&agent, transport, &signal) {
                     tracing::error!(agent = %agent, %err, "could not persist route block; blocking in memory");
-                    // BEGIN IMMEDIATE can fail before reading a still-readable disk block.
-                    if let Ok(Some(stored))=ledger.pending_block(&agent,transport) {
-                        pending.include(stored);
-                    }
-                    blocks.insert(key,pending);
+                    let pending = signal.fallback(Some(ledger), &agent, transport);
+                    blocks.active.insert(key, pending);
                 } else {
-                    blocks.remove(&key);
+                    blocks.active.remove(&key);
+                    blocks.cleared.remove(&key);
                 }
                 Ok(())
             })
@@ -74,8 +91,10 @@ impl StateStore {
             );
             let mut blocks = lock(&self.unrecorded_blocks);
             let key = (self.agent.to_string(), transport.as_str());
-            let pending = PendingBlock::signal(blocks.get(&key), &reason);
-            blocks.insert(key, pending);
+            let pending = blocks
+                .signal(&key, &reason)
+                .fallback(None, &self.agent, transport);
+            blocks.active.insert(key, pending);
         }
     }
 }

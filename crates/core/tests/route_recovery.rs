@@ -12,6 +12,9 @@ use nunchi_core::{
     socket_path,
 };
 
+#[path = "route_recovery/route_clock.rs"]
+mod route_clock;
+
 struct Private;
 
 #[tokio::test]

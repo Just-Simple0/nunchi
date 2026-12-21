@@ -6,7 +6,7 @@ mod inbox;
 #[cfg(test)]
 mod migration_tests;
 mod routes;
-pub(crate) use routes::{PendingBlock, display_text};
+pub(crate) use routes::{BlockSignal, PendingBlock, display_text};
 mod state;
 
 use std::collections::BTreeMap;
