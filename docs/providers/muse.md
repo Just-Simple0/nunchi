@@ -162,6 +162,11 @@ transport = "private"
   MCP `send_task` → `get_result`도 한 번 돌려 봐. 그때 함께 확인할 것: 정지나 경고 응답의 실제 모양,
   `reply_to_message_id` 짝짓기, hatch 토큰 실제 수명, VM 깨우기(`/api/hatch/vm/wake`) 응답 형식과 본문 구조, 승인 목록의 모양.
   승인을 확인할 때는 부작용이 없는 작업만 써. 열린 승인이 있는 동안 일반 채팅을 승인 응답으로 해석하지 않는지 실계정에서 확인해.
+- **실계정 송수신 확인(2026-12-22, `bb62715`):** 운영 홈에서 사용자가 `nunchi login muse`로 쿠키를 넣었어.
+  `nunchi ask --wait muse`가 약 65초 만에 completed, 답 `확인`을 받았고, OMO MCP `send_task` → `get_result`도 약 63초 만에 completed였어.
+  원장에는 두 작업 모두 submitted → delivered → reply가 남았고, 경로는 계속 enabled였어. 증거는 `.omo/evidence/p3-muse-live.txt`야.
+  아직 확인하지 못한 것: 정지·경고 응답의 실제 모양, `reply_to_message_id` 짝짓기, hatch 토큰 실제 수명, wake 응답 모양, 승인 목록 모양,
+  열린 승인 중 채팅 해석. 이 항목들이 확인되기 전까지 6절의 fail-closed 분류와 5절의 "열린 승인이 있으면 보내지 않음" 규칙을 유지해.
 
 ## 9. 대체 경로 (이번 범위 아님)
 - **공식: 커스텀 커넥터(MCP).** Muse는 사용자가 커스텀 커넥터를 붙일 수 있어(Meta 도움말 "How Muse works with Connectors").
@@ -185,4 +190,4 @@ transport = "private"
   커서는 `cursor:sha256:<VM ID의 SHA-256 소문자 hex>`별로 유지해. 새 키가 없으면 기존 `pin:<vm_id>`·`cursor:<vm_id>`를 읽어 옮겨.
   VM을 알 수 없는 옛 `cursor`는 가져오지 않고 첫 조회 기준점에서 시작해. 경고 알림은 경로 차단을 원장에 기록한 뒤에만 커서를 옮겨.
 - 첫 조회 응답에 이미 정지·경고 알림이 있으면, 저장된 커서와 그 알림 사이의 이벤트는 검사하지도 기록하지도 않아. 경로를 다시 켜는 건 그 seq까지의 알림을 사람이 앱에서 확인했다는 뜻이야(후속 이슈 #32).
-- 루프백에서만 확인했어. 8절의 실계정 검증은 아직이야.
+- 루프백 테스트에 더해 2026-12-22 실계정 송수신(CLI·MCP)을 확인했어(8절). 8절의 미확인 항목은 남아 있어.
