@@ -121,7 +121,8 @@ async fn blocked_send_disables_route_until_confirmed_enable() {
     );
 
     assert!(matches!(
-        hub.enable_route("suspending", block.changed_ms - 1).await,
+        hub.enable_route("suspending", block.changed_ms - 1, block.confirm.clone())
+            .await,
         Err(Error::RouteNotConfirmed(agent)) if agent == "suspending"
     ));
     assert!(
@@ -129,7 +130,7 @@ async fn blocked_send_disables_route_until_confirmed_enable() {
         "no hook without a confirmed enable"
     );
     let enabled = hub
-        .enable_route("suspending", block.changed_ms)
+        .enable_route("suspending", block.changed_ms, block.confirm.clone())
         .await
         .unwrap();
     assert_eq!(enabled.disabled, None);
@@ -138,7 +139,8 @@ async fn blocked_send_disables_route_until_confirmed_enable() {
         "the adapter hears of the enable"
     );
     assert!(matches!(
-        hub.enable_route("suspending", block.changed_ms).await,
+        hub.enable_route("suspending", block.changed_ms, block.confirm)
+            .await,
         Err(Error::RouteNotConfirmed(_))
     ));
     assert_eq!(
@@ -197,11 +199,12 @@ async fn block_the_ledger_refuses_still_rejects_the_agent() {
     );
 
     assert!(matches!(
-        hub.enable_route("suspending", block.changed_ms + 1).await,
+        hub.enable_route("suspending", block.changed_ms + 1, block.confirm.clone())
+            .await,
         Err(Error::RouteNotConfirmed(_))
     ));
     let enabled = hub
-        .enable_route("suspending", block.changed_ms)
+        .enable_route("suspending", block.changed_ms, block.confirm)
         .await
         .unwrap();
     assert_eq!(enabled.disabled, None);

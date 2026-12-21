@@ -57,11 +57,12 @@ async fn two_admitted_provider_tasks_with_same_prefix_require_fresh_confirmation
     }
     assert!(blocks[1].reason.ends_with("(+1 more)"));
     assert!(matches!(
-        hub.enable_route("agent", blocks[0].changed_ms).await,
+        hub.enable_route("agent", blocks[0].changed_ms, blocks[0].confirm.clone())
+            .await,
         Err(Error::RouteNotConfirmed(_))
     ));
     assert!(
-        hub.enable_route("agent", blocks[1].changed_ms)
+        hub.enable_route("agent", blocks[1].changed_ms, blocks[1].confirm.clone())
             .await
             .unwrap()
             .disabled
@@ -97,7 +98,12 @@ async fn ipc_separator_collision_rejects_stale_confirmation() {
             .disabled
             .unwrap();
         assert!(b.changed_ms > a.changed_ms);
-        assert!(client.enable_route("agent", a.changed_ms).await.is_err());
+        assert!(
+            client
+                .enable_route("agent", a.changed_ms, a.confirm)
+                .await
+                .is_err()
+        );
         assert_eq!(
             client
                 .disable_route("agent", "account; warning")
@@ -108,7 +114,7 @@ async fn ipc_separator_collision_rejects_stale_confirmation() {
         );
         assert!(
             client
-                .enable_route("agent", b.changed_ms)
+                .enable_route("agent", b.changed_ms, b.confirm)
                 .await
                 .unwrap()
                 .disabled

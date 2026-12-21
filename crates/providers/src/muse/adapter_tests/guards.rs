@@ -48,7 +48,7 @@ async fn refusal_latches_even_for_racing_tasks_and_never_echoes_body() {
         assert_eq!(rig.count("/api/auth/check"), 1);
         rig.backend.lock().unwrap().fail = None;
         rig.hub
-            .enable_route("muse", block.changed_ms)
+            .enable_route("muse", block.changed_ms, block.confirm)
             .await
             .unwrap();
         assert_eq!(rig.run(normal).await.state, TaskState::Completed);
@@ -76,7 +76,7 @@ async fn warning_push_after_partial_blocks_once_and_stays_behind_cursor() {
     assert_eq!(done.state, TaskState::Failed);
     assert!(!format!("{:?}", rig.events().await).contains("test-cookie"));
     rig.hub
-        .enable_route("muse", block.changed_ms)
+        .enable_route("muse", block.changed_ms, block.confirm)
         .await
         .unwrap();
     let done = rig.run(|path,b|match path {

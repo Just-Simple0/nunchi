@@ -58,7 +58,12 @@ async fn elided_login_signal_is_idempotent_even_on_memory_recovery() {
             let seen = client.routes().await.unwrap().remove(0).disabled.unwrap();
             assert!(seen.changed_ms > old.changed_ms);
             assert!(seen.reason.ends_with("(+4 more)"), "{}", seen.reason);
-            assert!(client.enable_route("muse", old.changed_ms).await.is_err());
+            assert!(
+                client
+                    .enable_route("muse", old.changed_ms, old.confirm)
+                    .await
+                    .is_err()
+            );
             if memory {
                 assert_eq!(seen.source, BlockSource::Memory);
                 db.execute_batch("DROP TRIGGER refuse").unwrap();
@@ -70,7 +75,7 @@ async fn elided_login_signal_is_idempotent_even_on_memory_recovery() {
             assert_eq!(saved.changed_ms, seen.changed_ms);
             assert!(
                 client
-                    .enable_route("muse", seen.changed_ms)
+                    .enable_route("muse", seen.changed_ms, seen.confirm)
                     .await
                     .unwrap()
                     .disabled

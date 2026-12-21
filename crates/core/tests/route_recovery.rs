@@ -145,7 +145,8 @@ async fn memory_overlay_rejects_disk_confirmation_and_clears_only_covered_reason
             assert_eq!(memory.source, BlockSource::Memory);
             assert_eq!(memory.reason, "A; B");
             assert!(matches!(
-                hub.enable_route("private", first.changed_ms).await,
+                hub.enable_route("private", first.changed_ms, first.confirm)
+                    .await,
                 Err(Error::RouteNotConfirmed(_))
             ));
             assert!(matches!(
@@ -164,7 +165,7 @@ async fn memory_overlay_rejects_disk_confirmation_and_clears_only_covered_reason
                 assert_eq!(saved.reason, "A; B; C");
                 assert!(
                     client
-                        .enable_route("private", memory.changed_ms)
+                        .enable_route("private", memory.changed_ms, memory.confirm)
                         .await
                         .is_err()
                 );
@@ -174,7 +175,7 @@ async fn memory_overlay_rejects_disk_confirmation_and_clears_only_covered_reason
             };
             assert_eq!(
                 client
-                    .enable_route("private", current.changed_ms)
+                    .enable_route("private", current.changed_ms, current.confirm)
                     .await
                     .unwrap()
                     .disabled,

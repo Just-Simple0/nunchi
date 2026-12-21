@@ -91,7 +91,7 @@ async fn login_block_survives_restart_and_rejects_cached_daemon() {
         .unwrap();
     assert_eq!(block.reason, "forbidden: HTTP 403");
     restarted
-        .enable_route("muse", block.changed_ms)
+        .enable_route("muse", block.changed_ms, block.confirm)
         .await
         .unwrap();
     rig.backend.lock().unwrap().fail = None;

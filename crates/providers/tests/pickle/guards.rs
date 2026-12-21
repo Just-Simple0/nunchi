@@ -57,7 +57,7 @@ async fn latched_block_stops_tasks_that_raced_the_kill_switch_until_enabled() {
 
     let block = rig.hub.routes().await.unwrap()[0].disabled.clone().unwrap();
     rig.hub
-        .enable_route("pickle", block.changed_ms)
+        .enable_route("pickle", block.changed_ms, block.confirm)
         .await
         .unwrap();
     {
@@ -294,7 +294,7 @@ async fn suspension_notice_in_the_room_disables_the_route_once() {
 
     // The notice is behind the stored cursor, so it does not block the route again.
     rig.hub
-        .enable_route("pickle", block.changed_ms)
+        .enable_route("pickle", block.changed_ms, block.confirm)
         .await
         .unwrap();
     rig.backend

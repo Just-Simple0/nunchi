@@ -93,10 +93,24 @@ impl BlockSignal<'_> {
 }
 
 impl PendingBlock {
-    pub fn render(&self, source: BlockSource) -> RouteBlock {
+    pub fn matches(&self, transport: Transport, changed_ms: i64, confirm: &str) -> bool {
+        self.changed_ms == changed_ms
+            && self
+                .reasons
+                .confirmation(transport, self.reasons.render().1)
+                == confirm
+    }
+
+    pub fn reason(&self) -> String {
+        self.reasons.render().0
+    }
+
+    pub fn render(&self, source: BlockSource, transport: Transport) -> RouteBlock {
+        let (reason, omitted) = self.reasons.render();
         RouteBlock {
-            reason: self.reasons.render(),
+            reason,
             changed_ms: self.changed_ms,
+            confirm: Some(self.reasons.confirmation(transport, omitted)),
             source,
         }
     }
@@ -106,7 +120,7 @@ impl Ledger {
     pub fn route_block(&self, agent: &str, transport: Transport) -> Result<Option<RouteBlock>> {
         Ok(self
             .pending_block(agent, transport)?
-            .map(|block| block.render(BlockSource::Ledger)))
+            .map(|block| block.render(BlockSource::Ledger, transport)))
     }
 
     pub(crate) fn pending_block(
@@ -163,14 +177,42 @@ impl Ledger {
         transport: Transport,
         (disk_ms, confirmed_ms): (i64, i64),
     ) -> Result<bool> {
-        let enabled_ms = block_ms(disk_ms.max(confirmed_ms));
-        let updated = self.lock().execute(
-            "UPDATE routes SET enabled = 1, changed_ms = ?4
-             WHERE agent = ?1 AND transport = ?2 AND enabled = 0 AND changed_ms = ?3",
-            params![agent, transport, disk_ms, enabled_ms],
-        )?;
-        Ok(updated == 1)
+        enable_row(&self.lock(), (agent, transport), (disk_ms, confirmed_ms))
     }
+
+    pub(crate) fn enable_reviewed(
+        &self,
+        agent: &str,
+        transport: Transport,
+        (changed_ms, confirm): (i64, &str),
+    ) -> Result<bool> {
+        // Keep the identity check and update atomic even with another ledger writer.
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(block) = stored_block(&tx, agent, transport)? else {
+            return Ok(false);
+        };
+        if !block.matches(transport, changed_ms, confirm) {
+            return Ok(false);
+        }
+        let updated = enable_row(&tx, (agent, transport), (changed_ms, changed_ms))?;
+        tx.commit()?;
+        Ok(updated)
+    }
+}
+
+fn enable_row(
+    conn: &Connection,
+    (agent, transport): (&str, Transport),
+    (disk_ms, confirmed_ms): (i64, i64),
+) -> Result<bool> {
+    let enabled_ms = block_ms(disk_ms.max(confirmed_ms));
+    let updated = conn.execute(
+        "UPDATE routes SET enabled = 1, changed_ms = ?4
+         WHERE agent = ?1 AND transport = ?2 AND enabled = 0 AND changed_ms = ?3",
+        params![agent, transport, disk_ms, enabled_ms],
+    )?;
+    Ok(updated == 1)
 }
 
 pub(super) fn stored_block(

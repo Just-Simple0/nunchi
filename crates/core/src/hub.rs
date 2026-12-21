@@ -93,7 +93,7 @@ impl Hub {
                     return Err(Error::RouteDisabled {
                         agent: id,
                         transport,
-                        reason: pending.render(BlockSource::Memory).reason,
+                        reason: pending.reason(),
                     });
                 }
                 ledger.submit(&id, (transport, inbox), &text)
@@ -235,32 +235,37 @@ impl Hub {
         self.effective_routes(current).await
     }
 
-    /// Turns the agent's active route back on. `changed_ms` must match the block
-    /// the person was shown, so a newer block is never cleared unseen. Returns the
-    /// route's state afterwards, which stays disabled while another block remains.
-    pub async fn enable_route(&self, agent: &str, changed_ms: i64) -> Result<Route> {
+    /// A restart can reuse a lost memory block's timestamp. Check the identity
+    /// returned before the person confirmed, never one fetched on their behalf.
+    pub async fn enable_route(
+        &self,
+        agent: &str,
+        changed_ms: i64,
+        confirm: Option<String>,
+    ) -> Result<Route> {
         let provider = self.provider(agent)?;
+        let confirm = confirm.ok_or_else(|| Error::RouteNotConfirmed(agent.to_owned()))?;
         let transport = provider.capabilities().transport;
         let key = (agent.to_owned(), transport.as_str());
         let blocks = Arc::clone(&self.unrecorded_blocks);
         self.ledger
             .blocking(move |ledger| {
                 let mut blocks = lock(&blocks);
-                let durable = match blocks.active.get(&key) {
-                    Some(pending) if pending.changed_ms != changed_ms => {
+                if let Some(pending) = blocks.active.get(&key) {
+                    if !pending.matches(transport, changed_ms, &confirm) {
                         return Err(Error::RouteNotConfirmed(key.0));
                     }
-                    Some(pending) => pending.covered,
-                    None => Some(changed_ms),
-                };
-                if let Some(version) = durable {
-                    if !ledger.enable_confirmed(&key.0, transport, (version, changed_ms))? {
-                        return Err(Error::RouteNotConfirmed(key.0));
+                    if let Some(version) = pending.covered {
+                        if !ledger.enable_confirmed(&key.0, transport, (version, changed_ms))? {
+                            return Err(Error::RouteNotConfirmed(key.0));
+                        }
+                    } else {
+                        blocks.cleared.insert(key.clone(), changed_ms);
                     }
-                } else {
-                    blocks.cleared.insert(key.clone(), changed_ms);
+                    blocks.active.remove(&key);
+                } else if !ledger.enable_reviewed(&key.0, transport, (changed_ms, &confirm))? {
+                    return Err(Error::RouteNotConfirmed(key.0));
                 }
-                blocks.active.remove(&key);
                 Ok(())
             })
             .await?;
@@ -287,7 +292,7 @@ impl Hub {
                         let disabled = unrecorded
                             .active
                             .get(&(agent.clone(), transport.as_str()))
-                            .map(|pending| pending.render(BlockSource::Memory))
+                            .map(|pending| pending.render(BlockSource::Memory, transport))
                             .or_else(|| stored_block(ledger, &agent, transport));
                         Route {
                             agent,
@@ -314,6 +319,7 @@ fn stored_block(ledger: &Ledger, agent: &str, transport: Transport) -> Option<Ro
         Some(RouteBlock {
             reason: format!("route state could not be read: {err}"),
             changed_ms: now_ms(),
+            confirm: None,
             source: BlockSource::Unreadable,
         })
     })

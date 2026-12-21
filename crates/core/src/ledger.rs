@@ -135,7 +135,7 @@ impl Ledger {
             return Err(Error::RouteDisabled {
                 agent: agent.to_owned(),
                 transport,
-                reason: block.render(crate::model::BlockSource::Ledger).reason,
+                reason: block.reason(),
             });
         }
         let task = insert_task(&tx, agent, prompt)?;

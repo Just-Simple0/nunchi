@@ -55,11 +55,12 @@ async fn identical_promotion_keeps_confirmation_after_future_enable() {
         assert_eq!(saved.changed_ms, memory.changed_ms);
         assert!(memory.changed_ms > enabled);
         assert!(matches!(
-            hub.enable_route("private", FUTURE).await,
+            hub.enable_route("private", FUTURE, memory.confirm.clone())
+                .await,
             Err(Error::RouteNotConfirmed(_))
         ));
         let route = hub
-            .enable_route("private", memory.changed_ms)
+            .enable_route("private", memory.changed_ms, memory.confirm)
             .await
             .unwrap();
         assert_eq!(route.disabled, None);
@@ -71,11 +72,14 @@ async fn identical_promotion_keeps_confirmation_after_future_enable() {
         .unwrap();
         let first = report().await;
         assert_eq!(first.source, BlockSource::Memory);
-        hub.enable_route("private", first.changed_ms).await.unwrap();
+        hub.enable_route("private", first.changed_ms, first.confirm.clone())
+            .await
+            .unwrap();
         let next = report().await;
         assert!(next.changed_ms > first.changed_ms);
         assert!(matches!(
-            hub.enable_route("private", first.changed_ms).await,
+            hub.enable_route("private", first.changed_ms, first.confirm)
+                .await,
             Err(Error::RouteNotConfirmed(_))
         ));
         stop.send(()).unwrap();

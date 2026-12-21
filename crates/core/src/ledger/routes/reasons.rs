@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::model::Transport;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -83,7 +84,24 @@ impl Reasons {
         self.reasons.len() + self.hidden.len()
     }
 
-    pub fn render(&self) -> String {
+    pub fn confirmation(&self, transport: Transport, omitted: usize) -> String {
+        let mut digests: Vec<_> = self
+            .reasons
+            .iter()
+            .map(|r| &r.digest)
+            .chain(&self.hidden)
+            .collect();
+        digests.sort_unstable();
+        // Include even the digests whose text no longer fits in storage.
+        let mut identity = format!("{transport}:{omitted}");
+        for digest in digests {
+            identity.push(':');
+            identity.push_str(digest);
+        }
+        format!("{:x}", Sha256::digest(identity.as_bytes()))
+    }
+
+    pub fn render(&self) -> (String, usize) {
         let mut visible: Vec<_> = self.reasons.iter().map(|r| display_text(&r.text)).collect();
         loop {
             let omitted = self.len() - visible.len();
@@ -95,7 +113,7 @@ impl Reasons {
             let text = visible.join("; ");
             let limit = DISPLAY_BYTES - marker.len();
             if text.len() <= limit || visible.len() <= 1 {
-                return bounded(&text, limit) + &marker;
+                return (bounded(&text, limit) + &marker, omitted);
             }
             visible.pop();
         }

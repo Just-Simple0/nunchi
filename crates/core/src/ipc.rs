@@ -61,6 +61,8 @@ pub enum Request {
     EnableRoute {
         agent: String,
         changed_ms: i64,
+        #[serde(default)]
+        confirm: Option<String>,
     },
 }
 
@@ -254,9 +256,14 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
         Request::DisableRoute { agent, reason } => {
             hub.disable_route(agent, reason).await.map(Reply::Route)
         }
-        Request::EnableRoute { agent, changed_ms } => {
-            hub.enable_route(&agent, changed_ms).await.map(Reply::Route)
-        }
+        Request::EnableRoute {
+            agent,
+            changed_ms,
+            confirm,
+        } => hub
+            .enable_route(&agent, changed_ms, confirm)
+            .await
+            .map(Reply::Route),
     };
     reply.unwrap_or_else(|err| Reply::Error(err.to_string()))
 }
@@ -345,10 +352,16 @@ impl Client {
         }
     }
 
-    pub async fn enable_route(&self, agent: &str, changed_ms: i64) -> Result<Route> {
+    pub async fn enable_route(
+        &self,
+        agent: &str,
+        changed_ms: i64,
+        confirm: Option<String>,
+    ) -> Result<Route> {
         let request = Request::EnableRoute {
             agent: agent.to_owned(),
             changed_ms,
+            confirm,
         };
         match self.call(&request).await? {
             Reply::Route(route) => Ok(route),

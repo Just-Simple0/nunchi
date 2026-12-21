@@ -104,7 +104,12 @@ async fn distinct_signals_invalidate_confirmation_in_ledger_and_memory() {
                 .unwrap();
             assert_eq!(combined.reason, "suspended; different");
             assert!(combined.changed_ms > first.changed_ms);
-            assert!(client.enable_route("demo", first.changed_ms).await.is_err());
+            assert!(
+                client
+                    .enable_route("demo", first.changed_ms, first.confirm.clone())
+                    .await
+                    .is_err()
+            );
             assert_eq!(provider.0.load(Ordering::SeqCst), 0);
             if memory {
                 db.execute_batch("DROP TRIGGER reject_block").unwrap();
@@ -120,13 +125,13 @@ async fn distinct_signals_invalidate_confirmation_in_ledger_and_memory() {
             assert_eq!(saved.source, BlockSource::Ledger);
             assert!(
                 client
-                    .enable_route("demo", first.changed_ms - 1)
+                    .enable_route("demo", first.changed_ms - 1, first.confirm.clone())
                     .await
                     .is_err()
             );
             assert_eq!(
                 client
-                    .enable_route("demo", saved.changed_ms)
+                    .enable_route("demo", saved.changed_ms, saved.confirm)
                     .await
                     .unwrap()
                     .disabled,
@@ -141,7 +146,12 @@ async fn distinct_signals_invalidate_confirmation_in_ledger_and_memory() {
                 .unwrap();
             assert_eq!(next.reason, "next");
             assert!(next.changed_ms > first.changed_ms);
-            assert!(client.enable_route("demo", first.changed_ms).await.is_err());
+            assert!(
+                client
+                    .enable_route("demo", first.changed_ms, first.confirm)
+                    .await
+                    .is_err()
+            );
             stop.send(()).unwrap();
         };
         let running = server.run(hub, async { shutdown.await.unwrap() });
@@ -195,7 +205,7 @@ async fn disable_then_confirmed_enable_clears_block_and_calls_hook_once() {
         assert_eq!(block.reason, "warning");
         assert!(
             client
-                .enable_route("demo", block.changed_ms - 1)
+                .enable_route("demo", block.changed_ms - 1, block.confirm.clone())
                 .await
                 .is_err()
         );
@@ -211,13 +221,13 @@ async fn disable_then_confirmed_enable_clears_block_and_calls_hook_once() {
         let confirmed = client.routes().await.unwrap().remove(0).disabled.unwrap();
         assert_eq!(confirmed, block);
         let route = client
-            .enable_route("demo", confirmed.changed_ms)
+            .enable_route("demo", confirmed.changed_ms, confirmed.confirm.clone())
             .await
             .unwrap();
         assert_eq!(route.disabled, None);
         assert!(
             client
-                .enable_route("demo", confirmed.changed_ms)
+                .enable_route("demo", confirmed.changed_ms, confirmed.confirm)
                 .await
                 .is_err()
         );
@@ -225,6 +235,59 @@ async fn disable_then_confirmed_enable_clears_block_and_calls_hook_once() {
         let task = client.ask("demo", "after").await.unwrap();
         let done = client.wait(&task.id, Duration::from_secs(2)).await.unwrap();
         assert_eq!(done.result.as_deref(), Some("after"));
+        stop.send(()).unwrap();
+    };
+    let running = server.run(hub, async { shutdown.await.unwrap() });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (result, ()) = tokio::join!(running, scenario);
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[test]
+fn enable_route_request_without_confirm_deserializes_as_none() {
+    let request = r#"{"op":"enable_route","agent":"demo","changed_ms":1}"#;
+    assert!(matches!(
+        serde_json::from_str::<Request>(request).unwrap(),
+        Request::EnableRoute { confirm: None, .. }
+    ));
+}
+
+#[tokio::test]
+async fn enable_requires_the_displayed_confirm_and_never_defaults_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = socket_path(dir.path());
+    let server = Server::bind(&socket).await.unwrap();
+    let client = Client::new(socket);
+    let provider = Arc::new(Demo(AtomicUsize::new(0)));
+    let ledger = Ledger::open(&ledger_path(dir.path())).unwrap();
+    let hub = Arc::new(Hub::new(ledger, vec![provider.clone()]).unwrap());
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let scenario = async {
+        let block = client
+            .disable_route("demo", "warning")
+            .await
+            .unwrap()
+            .disabled
+            .unwrap();
+        for confirm in [Some("other".to_owned()), None] {
+            let err = client
+                .enable_route("demo", block.changed_ms, confirm)
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("no disabled route matching"));
+            let still = client.routes().await.unwrap().remove(0).disabled;
+            assert_eq!(still.as_ref(), Some(&block));
+        }
+        assert_eq!(provider.0.load(Ordering::SeqCst), 0);
+        let route = client
+            .enable_route("demo", block.changed_ms, block.confirm)
+            .await
+            .unwrap();
+        assert_eq!(route.disabled, None);
+        assert_eq!(provider.0.load(Ordering::SeqCst), 1);
         stop.send(()).unwrap();
     };
     let running = server.run(hub, async { shutdown.await.unwrap() });
