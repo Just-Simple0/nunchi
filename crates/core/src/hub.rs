@@ -9,7 +9,7 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::inbox::{Action, Outcome};
-use crate::ledger::{Ledger, block_ms, now_ms};
+use crate::ledger::{Ledger, PendingBlock, now_ms};
 use crate::model::{
     AgentInfo, Approval, BlockSource, Event, HistoryQuery, Route, RouteBlock, Task, Transport,
 };
@@ -30,7 +30,7 @@ pub struct Hub {
 
 /// Blocks by agent and transport whose `disable_route` the ledger refused. Their submissions are rejected
 /// until a confirmed `enable_route` clears them or the daemon restarts.
-pub(crate) type UnrecordedBlocks = Arc<Mutex<BTreeMap<(String, &'static str), RouteBlock>>>;
+pub(crate) type UnrecordedBlocks = Arc<Mutex<BTreeMap<(String, &'static str), PendingBlock>>>;
 
 impl Hub {
     pub fn new(ledger: Ledger, providers: Vec<Arc<dyn Provider>>) -> Result<Self> {
@@ -82,22 +82,20 @@ impl Hub {
         let provider = self.provider(agent)?;
         let transport = provider.capabilities().transport;
         let inbox = provider.inbox();
-        let unrecorded = lock(&self.unrecorded_blocks)
-            .get(&(agent.to_owned(), transport.as_str()))
-            .cloned();
-        if let Some(block) = unrecorded {
-            return Err(Error::RouteDisabled {
-                agent: agent.to_owned(),
-                transport,
-                reason: block.reason,
-            });
-        }
+        let blocks = Arc::clone(&self.unrecorded_blocks);
         let (id, text) = (agent.to_owned(), prompt.to_owned());
         let task = self
             .ledger
             .blocking(move |ledger| {
                 // Shutdown waits for this guard, so it must live until the insert finishes.
                 let _admission = admission;
+                if let Some(pending) = lock(&blocks).get(&(id.clone(), transport.as_str())) {
+                    return Err(Error::RouteDisabled {
+                        agent: id,
+                        transport,
+                        reason: pending.block.reason.clone(),
+                    });
+                }
                 ledger.submit(&id, (transport, inbox), &text)
             })
             .await?;
@@ -243,27 +241,27 @@ impl Hub {
     pub async fn enable_route(&self, agent: &str, changed_ms: i64) -> Result<Route> {
         let provider = self.provider(agent)?;
         let transport = provider.capabilities().transport;
-        let cleared_in_memory = {
-            let mut blocks = lock(&self.unrecorded_blocks);
-            let key = (agent.to_owned(), transport.as_str());
-            let confirmed = blocks
-                .get(&key)
-                .is_some_and(|block| block.changed_ms == changed_ms);
-            if confirmed {
+        let key = (agent.to_owned(), transport.as_str());
+        let blocks = Arc::clone(&self.unrecorded_blocks);
+        self.ledger
+            .blocking(move |ledger| {
+                let mut blocks = lock(&blocks);
+                let durable = match blocks.get(&key) {
+                    Some(pending) if pending.block.changed_ms != changed_ms => {
+                        return Err(Error::RouteNotConfirmed(key.0));
+                    }
+                    Some(pending) => pending.covered,
+                    None => Some(changed_ms),
+                };
+                if let Some(version) = durable
+                    && !ledger.enable_route(&key.0, transport, version)?
+                {
+                    return Err(Error::RouteNotConfirmed(key.0));
+                }
                 blocks.remove(&key);
-            }
-            confirmed
-        };
-        if !cleared_in_memory {
-            let id = agent.to_owned();
-            let enabled = self
-                .ledger
-                .blocking(move |ledger| ledger.enable_route(&id, transport, changed_ms))
-                .await?;
-            if !enabled {
-                return Err(Error::RouteNotConfirmed(agent.to_owned()));
-            }
-        }
+                Ok(())
+            })
+            .await?;
         tracing::warn!(agent, %transport, "route block cleared after confirmation");
         let route = self
             .effective_routes(vec![(agent.to_owned(), transport)])
@@ -277,15 +275,16 @@ impl Hub {
 
     /// An in-memory block wins over the ledger; a ledger that cannot be read counts as blocked.
     async fn effective_routes(&self, current: Vec<(String, Transport)>) -> Result<Vec<Route>> {
-        let unrecorded = lock(&self.unrecorded_blocks).clone();
+        let blocks = Arc::clone(&self.unrecorded_blocks);
         self.ledger
             .blocking(move |ledger| {
+                let unrecorded = lock(&blocks);
                 Ok(current
                     .into_iter()
                     .map(|(agent, transport)| {
                         let disabled = unrecorded
                             .get(&(agent.clone(), transport.as_str()))
-                            .cloned()
+                            .map(|pending| pending.block.clone())
                             .or_else(|| stored_block(ledger, &agent, transport));
                         Route {
                             agent,

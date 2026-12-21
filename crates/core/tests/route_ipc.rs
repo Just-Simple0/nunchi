@@ -59,7 +59,7 @@ async fn round2_offline_block_waits_for_lock_and_survives_start() {
 struct Demo(AtomicUsize);
 
 #[tokio::test]
-async fn repeated_disable_keeps_first_confirmation_in_ledger_and_memory() {
+async fn distinct_signals_invalidate_confirmation_in_ledger_and_memory() {
     for memory in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
@@ -94,16 +94,30 @@ async fn repeated_disable_keeps_first_confirmation_in_ledger_and_memory() {
                 }
             );
             assert_eq!(first.reason, "suspended");
-            let repeated = client.disable_route("demo", "different").await.unwrap();
+            let repeated = client.disable_route("demo", "suspended").await.unwrap();
             assert_eq!(repeated.disabled.as_ref(), Some(&first));
+            let combined = client
+                .disable_route("demo", "different")
+                .await
+                .unwrap()
+                .disabled
+                .unwrap();
+            assert_eq!(combined.reason, "suspended; different");
+            assert!(combined.changed_ms > first.changed_ms);
+            assert!(client.enable_route("demo", first.changed_ms).await.is_err());
+            assert_eq!(provider.0.load(Ordering::SeqCst), 0);
             if memory {
                 db.execute_batch("DROP TRIGGER reject_block").unwrap();
-                let repeated = client
-                    .disable_route("demo", "after recovery")
-                    .await
-                    .unwrap();
-                assert_eq!(repeated.disabled.as_ref(), Some(&first));
             }
+            let saved = client
+                .disable_route("demo", "suspended")
+                .await
+                .unwrap()
+                .disabled
+                .unwrap();
+            assert_eq!(saved.reason, combined.reason);
+            assert_eq!(saved.changed_ms, combined.changed_ms);
+            assert_eq!(saved.source, BlockSource::Ledger);
             assert!(
                 client
                     .enable_route("demo", first.changed_ms - 1)
@@ -112,7 +126,7 @@ async fn repeated_disable_keeps_first_confirmation_in_ledger_and_memory() {
             );
             assert_eq!(
                 client
-                    .enable_route("demo", first.changed_ms)
+                    .enable_route("demo", saved.changed_ms)
                     .await
                     .unwrap()
                     .disabled,
@@ -138,35 +152,6 @@ async fn repeated_disable_keeps_first_confirmation_in_ledger_and_memory() {
         .await
         .unwrap();
     }
-}
-
-#[test]
-fn direct_disable_is_idempotent_until_the_original_block_is_confirmed() {
-    let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
-    let block = || {
-        ledger
-            .route_block("demo", Transport::Private)
-            .unwrap()
-            .unwrap()
-    };
-    ledger
-        .disable_route("demo", Transport::Private, "original")
-        .unwrap();
-    let first = block();
-    ledger
-        .disable_route("demo", Transport::Private, "later")
-        .unwrap();
-    assert_eq!(block(), first);
-    assert!(
-        ledger
-            .enable_route("demo", Transport::Private, first.changed_ms)
-            .unwrap()
-    );
-    ledger
-        .disable_route("demo", Transport::Private, "new")
-        .unwrap();
-    assert_eq!(block().reason, "new");
-    assert!(block().changed_ms > first.changed_ms);
 }
 
 #[async_trait]

@@ -33,8 +33,11 @@ impl StateStore {
         let blocks = Arc::clone(&self.unrecorded_blocks);
         self.ledger
             .blocking(move |ledger| {
-                Ok(ledger.route_block(&agent, transport)?.is_none()
-                    && !lock(&blocks).contains_key(&(agent.to_string(), transport.as_str())))
+                let pending = lock(&blocks);
+                Ok(
+                    !pending.contains_key(&(agent.to_string(), transport.as_str()))
+                        && ledger.route_block(&agent, transport)?.is_none(),
+                )
             })
             .await
     }
@@ -50,19 +53,16 @@ impl StateStore {
             .blocking(move |ledger| {
                 // Serialize the fallback decision with other reports for this daemon.
                 let mut blocks = lock(&blocks);
-                if blocks.contains_key(&key) {
-                    return Ok(());
-                }
-                if let Err(err) = ledger.disable_route(&agent, transport, &recorded) {
+                let mut pending=PendingBlock::signal(blocks.get(&key),&recorded);
+                if let Err(err) = ledger.persist_block(&agent, transport, &mut pending) {
                     tracing::error!(agent = %agent, %err, "could not persist route block; blocking in memory");
-                    blocks.insert(
-                        key,
-                        RouteBlock {
-                            reason: recorded,
-                            changed_ms: block_ms(),
-                            source: BlockSource::Memory,
-                        },
-                    );
+                    // BEGIN IMMEDIATE can fail before reading a still-readable disk block.
+                    if pending.covered.is_none() && let Ok(Some(stored))=ledger.route_block(&agent,transport) {
+                        pending.include(stored);
+                    }
+                    blocks.insert(key,pending);
+                } else {
+                    blocks.remove(&key);
                 }
                 Ok(())
             })
@@ -72,13 +72,10 @@ impl StateStore {
                 agent = %self.agent, %err,
                 "could not record the route block; rejecting this agent's tasks until restart"
             );
-            lock(&self.unrecorded_blocks)
-                .entry((self.agent.to_string(), transport.as_str()))
-                .or_insert_with(|| RouteBlock {
-                    reason,
-                    changed_ms: block_ms(),
-                    source: BlockSource::Memory,
-                });
+            let mut blocks = lock(&self.unrecorded_blocks);
+            let key = (self.agent.to_string(), transport.as_str());
+            let pending = PendingBlock::signal(blocks.get(&key), &reason);
+            blocks.insert(key, pending);
         }
     }
 }
