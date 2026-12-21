@@ -28,6 +28,8 @@ pub struct FakeGateway {
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
+    /// The client went away before the handshake finished (e.g. its max_wait fired).
+    Hangup,
     BeforeMsg3,
     Connected,
 }
@@ -77,24 +79,30 @@ impl FakeGateway {
             self.refuse(StatusCode::BAD_GATEWAY).await;
         }
         let (tcp, _) = self.listener.accept().await.unwrap();
-        let mut ws = accept_hdr_async(tcp, |req: &Request, response| {
+        let Ok(mut ws) = accept_hdr_async(tcp, |req: &Request, response| {
             assert_eq!(req.uri().path(), "/v1/noise");
             assert_eq!(req.headers()["origin"], "https://muse.ai");
             assert!(req.headers().contains_key("user-agent"));
             Ok(response)
         })
         .await
-        .unwrap();
+        else {
+            return Outcome::Hangup;
+        };
         let mut responder = snow::Builder::new(PATTERN.parse().unwrap())
             .local_private_key(&self.keys.private)
             .unwrap()
             .build_responder()
             .unwrap();
         let mut buf = vec![0; MAX_MSG];
-        let first = binary(&mut ws).await.unwrap();
+        let Some(first) = binary(&mut ws).await else {
+            return Outcome::Hangup;
+        };
         assert_eq!(responder.read_message(&first, &mut buf).unwrap(), 0);
         let n = responder.write_message(b"att", &mut buf).unwrap();
-        ws.send(Message::binary(buf[..n].to_vec())).await.unwrap();
+        if ws.send(Message::binary(buf[..n].to_vec())).await.is_err() {
+            return Outcome::Hangup;
+        }
         let Some(third) = binary(&mut ws).await else {
             return Outcome::BeforeMsg3;
         };
@@ -103,7 +111,9 @@ impl FakeGateway {
             ws,
             noise: responder.into_transport_mode().unwrap(),
         };
-        let kick = binary(&mut peer.ws).await.unwrap();
+        let Some(kick) = binary(&mut peer.ws).await else {
+            return Outcome::Hangup;
+        };
         assert_eq!(peer.noise.read_message(&kick, &mut buf).unwrap(), 0);
         let mut groups = Reassembler::default();
         while let Some(cipher) = binary(&mut peer.ws).await {
@@ -117,9 +127,14 @@ impl FakeGateway {
             let Some(FrameKind::Request(request)) = frame.kind else {
                 panic!("expected RPC request");
             };
-            peer.send(0, FrameKind::Reset(Reset::default())).await;
+            // A client that gave up (e.g. max_wait) may hang up mid-reply; end the session.
+            if !peer.send(0, FrameKind::Reset(Reset::default())).await {
+                break;
+            }
             for kind in handler(outer.service(), request) {
-                peer.send(frame.stream_id, kind).await;
+                if !peer.send(frame.stream_id, kind).await {
+                    return Outcome::Connected;
+                }
             }
         }
         Outcome::Connected
@@ -140,7 +155,8 @@ struct Peer {
 }
 
 impl Peer {
-    async fn send(&mut self, stream_id: i64, kind: FrameKind) {
+    /// Returns false once the client has closed the connection.
+    async fn send(&mut self, stream_id: i64, kind: FrameKind) -> bool {
         let frame = ServiceFrame {
             stream_id,
             kind: Some(kind),
@@ -155,10 +171,15 @@ impl Peer {
                 .noise
                 .write_message(&chunk.encode_to_vec(), &mut buf)
                 .unwrap();
-            self.ws
+            if self
+                .ws
                 .send(Message::binary(buf[..n].to_vec()))
                 .await
-                .unwrap();
+                .is_err()
+            {
+                return false;
+            }
         }
+        true
     }
 }
