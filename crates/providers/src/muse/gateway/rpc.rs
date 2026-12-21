@@ -115,7 +115,7 @@ impl Connection {
                 }
                 Some(FrameKind::BodyChunk(chunk)) => {
                     let Some(head) = response.as_mut() else {
-                        continue;
+                        return Err(MuseError::new("protocol", "unexpected RPC frame"));
                     };
                     if head.body.len().saturating_add(chunk.data.len()) > max_response {
                         return Err(MuseError::new("protocol", "RPC body exceeds route limit"));

@@ -229,6 +229,34 @@ async fn each_vm_resumes_its_own_cursor_after_switch() {
 }
 
 #[tokio::test]
+async fn non_object_rpc_success_is_scanned_for_stop_signals() {
+    let rig = Rig::new("").await;
+    let done = rig
+        .run(|path, body| match path {
+            "/approvals" => (200, json!([{"checkpoint":"required"}])),
+            _ => normal(path, body),
+        })
+        .await;
+    assert!(done.error.unwrap().contains("checkpoint"));
+    let block = rig.hub.routes().await.unwrap()[0].disabled.clone().unwrap();
+    assert!(block.reason.contains("checkpoint"), "{block:?}");
+    for body in ["[1,2]", "7", "\"hello\"", "null", "true"] {
+        assert_eq!(
+            refusal::response(200, body.as_bytes()).unwrap_err().kind,
+            "protocol",
+            "{body}"
+        );
+    }
+    assert_eq!(
+        refusal::response(200, br#"["account suspended"]"#)
+            .unwrap_err()
+            .kind,
+        "blocked"
+    );
+    assert!(refusal::response(200, br#"{"message":"warning"}"#).is_ok());
+}
+
+#[tokio::test]
 async fn inactive_stop_keys_are_not_signals_but_string_values_are() {
     let rig = Rig::new("").await;
     rig.backend.lock().unwrap().session_reply =

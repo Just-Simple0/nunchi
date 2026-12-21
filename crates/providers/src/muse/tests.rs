@@ -191,6 +191,37 @@ async fn pinned_rpc_reassembles_transport_and_body_chunks() {
 }
 
 #[tokio::test]
+async fn body_chunk_before_response_head_is_a_protocol_error() {
+    let fake = FakeGateway::bind().await;
+    let server = fake.serve(0, |_, _| {
+        vec![
+            FrameKind::BodyChunk(BodyChunk {
+                data: b"early".to_vec(),
+                end_body: false,
+            }),
+            FrameKind::Response(ApplicationResponse {
+                status: 200,
+                end_body: true,
+                ..Default::default()
+            }),
+        ]
+    });
+    let client = async {
+        let (mut gw, _) = Gateway::open(endpoint(&fake.base), Some(fake.public), |_| async {
+            panic!("unexpected wake")
+        })
+        .await
+        .unwrap();
+        let route = APPROVALS;
+        gw.request(route.service, route.verb, route.path, &[], &[], LIMIT)
+            .await
+            .unwrap_err()
+            .kind
+    };
+    assert_eq!(paired(client, server).await.0, "protocol");
+}
+
+#[tokio::test]
 async fn pin_mismatch_closes_before_msg3() {
     let fake = FakeGateway::bind().await;
     let mut wrong = fake.public;

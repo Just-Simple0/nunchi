@@ -108,6 +108,13 @@ fn classify_response(status: u16, bytes: &[u8], auth: bool) -> Result<Value, Mus
         {
             return Err(MuseError::new("blocked", word));
         }
+        if !v.is_object() {
+            // The envelope check above saw nothing, so scan the whole value.
+            return Err(match signal(&v) {
+                Some(word) => MuseError::new("blocked", word),
+                None => MuseError::new("protocol", "unexpected response shape"),
+            });
+        }
         return Ok(v);
     }
     if let Some(block) = upgrade(status, bytes) {
