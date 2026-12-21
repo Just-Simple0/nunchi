@@ -14,6 +14,82 @@ use nunchi_core::{
 
 struct Private;
 
+#[tokio::test]
+async fn recovery_unions_hidden_digests_and_retries_identical_signal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = ledger_path(dir.path());
+    let ledger = Ledger::open(&path).unwrap();
+    let disk = Ledger::open(&path).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let hub = Arc::new(Hub::new(ledger, vec![Arc::new(Private)]).unwrap());
+    let socket = socket_path(dir.path());
+    let server = Server::bind(&socket).await.unwrap();
+    let client = Client::new(socket);
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let scenario = async {
+        for n in 0..35 {
+            disk.disable_route("private", Transport::Private, &format!("r{n}"))
+                .unwrap();
+        }
+        db.execute_batch(
+            "CREATE TRIGGER reject BEFORE INSERT ON routes BEGIN SELECT RAISE(ABORT,'full'); END;",
+        )
+        .unwrap();
+        let memory = client
+            .disable_route("private", "r35")
+            .await
+            .unwrap()
+            .disabled
+            .unwrap();
+        assert_eq!(memory.source, BlockSource::Memory);
+        assert!(memory.reason.ends_with("(+4 more)"));
+        assert_eq!(
+            client
+                .disable_route("private", "r34")
+                .await
+                .unwrap()
+                .disabled
+                .unwrap(),
+            memory
+        );
+        db.execute_batch("DROP TRIGGER reject").unwrap();
+        disk.disable_route("private", Transport::Private, "r36")
+            .unwrap();
+        let before = disk
+            .route_block("private", Transport::Private)
+            .unwrap()
+            .unwrap();
+        let saved = client
+            .disable_route("private", "r35")
+            .await
+            .unwrap()
+            .disabled
+            .unwrap();
+        assert_eq!(saved.source, BlockSource::Ledger);
+        assert!(saved.changed_ms > before.changed_ms);
+        assert!(saved.reason.ends_with("(+5 more)"));
+        for reason in ["r34", "r35", "r36"] {
+            assert_eq!(
+                client
+                    .disable_route("private", reason)
+                    .await
+                    .unwrap()
+                    .disabled
+                    .unwrap(),
+                saved
+            );
+        }
+        stop.send(()).unwrap();
+    };
+    let running = server.run(hub, async { shutdown.await.unwrap() });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let (result, ()) = tokio::join!(running, scenario);
+        result.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
 #[async_trait]
 impl Provider for Private {
     fn id(&self) -> &str {

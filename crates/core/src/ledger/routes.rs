@@ -15,102 +15,68 @@ fn block_ms(after: i64) -> i64 {
     *last
 }
 
-const MAX_REASON_BYTES: usize = 512;
+mod reasons;
+use reasons::Reasons;
+pub(crate) use reasons::display_text;
 
-fn summary(text: &str) -> (&str, u64) {
-    if let Some((visible, count)) = text.rsplit_once("; (+")
-        && let Some(count) = count.strip_suffix(" more)").and_then(|n| n.parse().ok())
-    {
-        return (visible, count);
-    }
-    (text, 0)
-}
-
-fn combine(older: &str, newer: &str) -> String {
-    let (visible, mut omitted) = summary(older);
-    let (extra, overflow) = summary(newer);
-    let mut reasons: Vec<_> = visible.split("; ").filter(|s| !s.is_empty()).collect();
-    for reason in extra.split("; ").filter(|s| !s.is_empty()) {
-        if reasons.contains(&reason) {
-            continue;
-        }
-        if omitted == 0 {
-            reasons.push(reason);
-        } else {
-            omitted = omitted.saturating_add(1);
-        }
-    }
-    omitted = omitted.saturating_add(overflow);
-    loop {
-        let marker = if omitted == 0 {
-            String::new()
-        } else {
-            format!("; (+{omitted} more)")
-        };
-        let mut text = reasons.join("; ");
-        let limit = MAX_REASON_BYTES - marker.len();
-        if text.len() <= limit || reasons.len() <= 1 {
-            if text.len() > limit {
-                let mut end = limit - '…'.len_utf8();
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                text.truncate(end);
-                text.push('…');
-            }
-            text.push_str(&marker);
-            return text;
-        }
-        reasons.pop();
-        omitted = omitted.saturating_add(1);
-    }
-}
-
-/// The durable version included in the in-memory view is the only one that
-/// confirming this view may clear. An unrelated disk block stays in force.
 #[derive(Clone)]
 pub(crate) struct PendingBlock {
-    pub block: RouteBlock,
+    reasons: Reasons,
+    pub changed_ms: i64,
+    // Only this exact disk version is covered by a confirmation of the memory view.
     pub covered: Option<i64>,
 }
 
 impl PendingBlock {
     pub fn signal(previous: Option<&Self>, reason: &str) -> Self {
-        let mut next = previous.cloned().unwrap_or_else(|| Self {
-            block: RouteBlock {
-                reason: String::new(),
-                changed_ms: 0,
-                source: BlockSource::Memory,
-            },
-            covered: None,
-        });
-        // A provider signal is one item, never an already formatted list or count.
-        let signal = reason.replace("; ", "； ");
-        let combined = combine(&next.block.reason, &signal);
-        if combined != next.block.reason || previous.is_none() {
-            next.block.changed_ms = block_ms(next.block.changed_ms);
-            next.block.reason = combined;
+        let Some(previous) = previous else {
+            return Self {
+                reasons: Reasons::single(reason),
+                changed_ms: block_ms(0),
+                covered: None,
+            };
+        };
+        let mut next = previous.clone();
+        if next.reasons.insert(reason) {
+            next.changed_ms = block_ms(previous.changed_ms);
         }
         next
     }
 
-    pub(crate) fn include(&mut self, stored: RouteBlock) {
+    pub fn include(&mut self, mut stored: Self) {
         if self.covered == Some(stored.changed_ms) {
             return;
         }
-        let combined = combine(&stored.reason, &self.block.reason);
-        self.block.changed_ms = if combined == stored.reason {
-            stored.changed_ms
-        } else {
-            block_ms(stored.changed_ms.max(self.block.changed_ms))
-        };
-        self.block.reason = combined;
         self.covered = Some(stored.changed_ms);
+        self.changed_ms = if stored.reasons.extend(&self.reasons) {
+            block_ms(stored.changed_ms.max(self.changed_ms))
+        } else {
+            stored.changed_ms
+        };
+        self.reasons = stored.reasons;
+    }
+
+    pub fn render(&self, source: BlockSource) -> RouteBlock {
+        RouteBlock {
+            reason: self.reasons.render(),
+            changed_ms: self.changed_ms,
+            source,
+        }
     }
 }
 
 impl Ledger {
     pub fn route_block(&self, agent: &str, transport: Transport) -> Result<Option<RouteBlock>> {
+        Ok(self
+            .pending_block(agent, transport)?
+            .map(|block| block.render(BlockSource::Ledger)))
+    }
+
+    pub(crate) fn pending_block(
+        &self,
+        agent: &str,
+        transport: Transport,
+    ) -> Result<Option<PendingBlock>> {
         stored_block(&self.lock(), agent, transport)
     }
 
@@ -140,8 +106,8 @@ impl Ledger {
             params![
                 agent,
                 transport,
-                pending.block.reason,
-                pending.block.changed_ms
+                serde_json::to_string(&pending.reasons).map_err(std::io::Error::other)?,
+                pending.changed_ms
             ],
         )?;
         tx.commit()?;
@@ -164,17 +130,17 @@ pub(super) fn stored_block(
     conn: &Connection,
     agent: &str,
     transport: Transport,
-) -> Result<Option<RouteBlock>> {
+) -> Result<Option<PendingBlock>> {
     Ok(conn
         .query_row(
             "SELECT reason, changed_ms FROM routes
              WHERE agent = ?1 AND transport = ?2 AND enabled = 0",
             params![agent, transport],
             |row| {
-                Ok(RouteBlock {
-                    reason: row.get(0)?,
+                Ok(PendingBlock {
+                    reasons: Reasons::decode(&row.get::<_, String>(0)?),
                     changed_ms: row.get(1)?,
-                    source: BlockSource::Ledger,
+                    covered: None,
                 })
             },
         )

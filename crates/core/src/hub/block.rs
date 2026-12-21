@@ -36,7 +36,7 @@ impl StateStore {
                 let pending = lock(&blocks);
                 Ok(
                     !pending.contains_key(&(agent.to_string(), transport.as_str()))
-                        && ledger.route_block(&agent, transport)?.is_none(),
+                        && ledger.pending_block(&agent, transport)?.is_none(),
                 )
             })
             .await
@@ -44,7 +44,7 @@ impl StateStore {
 
     pub(super) async fn disable_route(&self, reason: String) {
         let (agent, transport) = (self.agent.clone(), self.transport);
-        tracing::warn!(agent = %self.agent, %transport, %reason, "kill switch disabled the route");
+        tracing::warn!(agent = %self.agent, %transport, reason = %crate::ledger::display_text(&reason), "kill switch disabled the route");
         let blocks = Arc::clone(&self.unrecorded_blocks);
         let key = (agent.to_string(), transport.as_str());
         let recorded = reason.clone();
@@ -57,7 +57,7 @@ impl StateStore {
                 if let Err(err) = ledger.persist_block(&agent, transport, &mut pending) {
                     tracing::error!(agent = %agent, %err, "could not persist route block; blocking in memory");
                     // BEGIN IMMEDIATE can fail before reading a still-readable disk block.
-                    if pending.covered.is_none() && let Ok(Some(stored))=ledger.route_block(&agent,transport) {
+                    if let Ok(Some(stored))=ledger.pending_block(&agent,transport) {
                         pending.include(stored);
                     }
                     blocks.insert(key,pending);

@@ -93,7 +93,7 @@ impl Hub {
                     return Err(Error::RouteDisabled {
                         agent: id,
                         transport,
-                        reason: pending.block.reason.clone(),
+                        reason: pending.render(BlockSource::Memory).reason,
                     });
                 }
                 ledger.submit(&id, (transport, inbox), &text)
@@ -247,7 +247,7 @@ impl Hub {
             .blocking(move |ledger| {
                 let mut blocks = lock(&blocks);
                 let durable = match blocks.get(&key) {
-                    Some(pending) if pending.block.changed_ms != changed_ms => {
+                    Some(pending) if pending.changed_ms != changed_ms => {
                         return Err(Error::RouteNotConfirmed(key.0));
                     }
                     Some(pending) => pending.covered,
@@ -284,7 +284,7 @@ impl Hub {
                     .map(|(agent, transport)| {
                         let disabled = unrecorded
                             .get(&(agent.clone(), transport.as_str()))
-                            .map(|pending| pending.block.clone())
+                            .map(|pending| pending.render(BlockSource::Memory))
                             .or_else(|| stored_block(ledger, &agent, transport));
                         Route {
                             agent,
@@ -362,12 +362,12 @@ impl Recorder {
     async fn record_outcome(&self, outcome: Result<Result<(), ProviderError>, JoinError>) {
         let reason = match outcome {
             Ok(Ok(())) => return,
-            Ok(Err(err)) => {
-                if let ProviderError::Blocked { reason } = &err {
-                    self.state.disable_route(reason.clone()).await;
-                }
-                err.to_string()
+            Ok(Err(ProviderError::Blocked { reason })) => {
+                let display = crate::ledger::display_text(&reason);
+                self.state.disable_route(reason).await;
+                ProviderError::Blocked { reason: display }.to_string()
             }
+            Ok(Err(err)) => err.to_string(),
             Err(err) if err.is_panic() => "agent adapter panicked".to_owned(),
             Err(_) => "agent adapter was cancelled".to_owned(),
         };

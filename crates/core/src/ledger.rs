@@ -6,7 +6,7 @@ mod inbox;
 #[cfg(test)]
 mod migration_tests;
 mod routes;
-pub(crate) use routes::PendingBlock;
+pub(crate) use routes::{PendingBlock, display_text};
 mod state;
 
 use std::collections::BTreeMap;
@@ -135,7 +135,7 @@ impl Ledger {
             return Err(Error::RouteDisabled {
                 agent: agent.to_owned(),
                 transport,
-                reason: block.reason,
+                reason: block.render(crate::model::BlockSource::Ledger).reason,
             });
         }
         let task = insert_task(&tx, agent, prompt)?;
