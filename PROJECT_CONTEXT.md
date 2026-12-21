@@ -30,7 +30,7 @@ OMO, Claude Code, Codex 같은 에이전트 하네스나 사람이 하나의 인
 | 서비스 | 역할 | 1차 경로 | 대체 경로 | 비고 |
 |---|---|---|---|---|
 | Pickle | 예약, 구매, 전화, 메일 대행 | 비공개 앱 API (oheasy 참고), polling | Slack | 약관 제8조가 앱 외 접근 금지 |
-| Meta Muse | 개인 에이전트 | 브라우저 로그인 세션 (oheasy 참고) | Slack 또는 공식 Connector(MCP) | 전면 금지 조항은 확인되지 않음 |
+| Meta Muse | 개인 에이전트 | 브라우저 로그인 세션 (oheasy 참고) | Slack 또는 공식 Connector(MCP) | Muse 약관이 Meta 약관을 따르고, Meta 약관은 무허가 자동 접근과 역분석을 금지해(`docs/providers/muse.md`) |
 | Grok Bot (xAI) | 상시 실행 에이전트 앱 | 데스크톱 앱 연동 (oheasy 참고) | Slack 또는 커스텀 MCP 커넥터 | **MVP 제외**(검증 계정 없음). AUP가 무단 자동 접근 금지 |
 | OpenAI Dots | 상시 실행 클라우드 에이전트 | MCP Events(webhook) + OAuth, 공개 HTTPS 필요 | Slack(공식 지원) | dots-bridge(Python) 사이드카로 시작 |
 | Claude Duet | Anthropic 클라우드 비서 | 원격 MCP 커넥터 (Cloudflare Worker) | - | 외부에서 깨울 수 없음. 점검 주기 몇 시간 |

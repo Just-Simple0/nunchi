@@ -1,9 +1,9 @@
 # Task state
 
 ## Snapshot
-- Date: `2026-12-20`
-- Base ref: `main` (`0c4c1d3`)
-- Current branch: `feat/p2b-inbox-stage2`
+- Date: `2026-12-22`
+- Base ref: `main` (`f95ec2c`)
+- Current branch: `feat/p3-muse`
 
 ## Active items
 
@@ -14,7 +14,8 @@
 | P1 Pickle (비공개) | 소유자 | blocked | 2026-12-19 새 로그인에 `401 app_proof_required`가 와서 세션을 만들 수 없어(전환 규칙 2). P2 다음에 P2b Pickle inbox로 대체(`docs/providers/pickle-inbox.md`) | `docs/providers/pickle.md` 현재 상태 |
 | P2 MCP 서버 → OMO 연결 | 소유자 | done (#11 병합) | Codex 왕복 재확인(한도 해제 뒤) | `.omo/evidence/p2-mcp-clients-qa.txt`, `crates/mcp` |
 | P2b Pickle REST inbox | 소유자 | done (#17·#23 병합, 2026-12-21 실계정 왕복 확인) | 부작용 있는 작업 전에 #20 9·14·15번, 나머지 #19·#20 | `docs/providers/pickle-inbox.md` 7절 |
-| P3~P8 | 소유자 | todo | Muse → Dots → Duet → Slack 경로 → 대시보드 → 보안·배포 | `docs/plan.md` |
+| P3 Muse (비공개) | 소유자 | in_progress | 설계 확인 완료(2026-12-22, 비공개 경로·쿠키 붙여넣기만). 워커가 프로토콜 층 → 어댑터 층 구현 후 실계정 검증 | `docs/providers/muse.md` |
+| P4~P8 | 소유자 | todo | Dots → Duet → Slack 경로 → 대시보드 → 보안·배포 | `docs/plan.md` |
 
 단계와 완료 기준: `docs/plan.md`
 
