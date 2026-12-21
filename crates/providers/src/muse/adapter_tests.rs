@@ -28,6 +28,7 @@ mod chat;
 mod guards;
 mod limits;
 mod migration;
+mod ordering;
 mod regressions;
 mod round2;
 mod round3;
