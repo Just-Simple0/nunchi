@@ -74,7 +74,38 @@ fn card() -> Value {
 }
 
 #[tokio::test]
-async fn old_approval_never_blocks_send_and_new_cards_resolve_once() {
+async fn pending_approval_is_recorded_without_posting() {
+    let rig = Rig::new("").await;
+    let mut posts = 0;
+    let done = rig
+        .run(|path, b| {
+            posts += usize::from(path == "/chat/stream");
+            match path {
+                "/approvals" => (200, json!({"pending":[card()]})),
+                _ => normal(path, b),
+            }
+        })
+        .await;
+    assert_eq!(posts, 0);
+    assert_eq!(done.state, TaskState::Failed);
+    assert_eq!(
+        done.error.as_deref(),
+        Some("pending approval: answer it in the Muse app")
+    );
+    let rows = rig.hub.approvals(false).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].task_id, done.id);
+    assert_eq!(rows[0].state, ApprovalState::Closed);
+    assert_eq!(rows[0].options, ["허용", "거부"]);
+    assert!(
+        rig.events()
+            .await
+            .contains(&(EventKind::Progress, "열린 승인 1건: 앱에서 확인".into()))
+    );
+}
+
+#[tokio::test]
+async fn expired_approval_allows_send_and_new_cards_resolve_once() {
     for (end, state) in [
         (json!([]), ApprovalState::Answered),
         (
@@ -95,7 +126,6 @@ async fn old_approval_never_blocks_send_and_new_cards_resolve_once() {
                 }
                 polls += 1;
                 let mut items = vec![
-                    json!({"status":"pending","approval_id":"old"}),
                     json!({"status":"pending","approval_id":"past","request_expires_at_ms":1000}),
                 ];
                 if (2..=5).contains(&polls) {
@@ -116,7 +146,6 @@ async fn old_approval_never_blocks_send_and_new_cards_resolve_once() {
         assert_eq!(row.question, "뮤즈 질문\naction\nwhy");
         assert_eq!(row.options, ["허용", "거부"]);
         let events = rig.events().await;
-        assert!(events.contains(&(EventKind::Progress, "열린 승인 1건: 앱에서 확인".into())));
         assert_eq!(
             events
                 .iter()

@@ -226,6 +226,9 @@ nunchi login muse   # 브라우저 개발자도구의 Cookie 한 줄을 TTY에 �
                     # 검증 뒤 hatch_sess·UA·origin만 Keychain(nunchi/muse-session)에 둬.
                     # 로그인 차단 신호는 데몬이 기록해. 소켓이 없고 daemon.lock을 잡은 경우에만 CLI가 직접 기록해.
                     # "not persisted"면 데몬 메모리에만 차단됐으니 재시작 전에 계정을 확인해.
+                    # IPC 오류는 최대 10초간 재시도해. "block was not recorded"면 데몬을 멈추고 표시된 차단 사유를 확인해.
 nunchi logout muse  # 로컬 항목만 지워. 서버 revoke는 지원하지 않아. 브라우저에서도 로그아웃해.
-# 승인은 Muse 앱·웹에서 직접 해. 파일은 주소만 표시해. 실계정 검증은 아직이야(docs/providers/muse.md 8절).
+# 열린 승인이 있으면 전송하지 않고 실패해. nunchi approvals --all에서 기록을 보고 Muse 앱·웹에서 직접 답해.
+# 전송 중 502/503은 자동 재전송하지 않아. 다시 맡기기 전에 앱을 확인해.
+# 파일은 주소만 표시해. 실계정 검증은 아직이야(docs/providers/muse.md 8절).
 ```

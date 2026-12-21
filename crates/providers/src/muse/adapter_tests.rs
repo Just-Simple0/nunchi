@@ -31,6 +31,7 @@ mod round2;
 mod round3;
 mod round4;
 mod round5;
+mod safety;
 
 #[derive(Default)]
 struct Backend {
@@ -88,10 +89,13 @@ async fn answer(
             json!({"vm_id":"other-vm"})
         }
         ("GET", "/api/session") if backend.vm_missing => json!({"status":"unavailable"}),
-        ("GET", "/api/session") if backend.session_reply.is_some() => {
-            backend.session_reply.take().unwrap()
+        ("GET", "/api/session") => backend
+            .session_reply
+            .take()
+            .unwrap_or_else(|| json!({"vm_id":"test-vm","vmName":"server"})),
+        ("POST", "/api/hatch/token") if body.contains("wss://vm-test-") => {
+            json!({"token":"test-hatch-3"})
         }
-        ("GET", "/api/session") => json!({"vm_id":"test-vm","vmName":"server"}),
         ("POST", "/api/hatch/token") => {
             if let Some(action) = backend.on_hatch.take() {
                 action();
@@ -129,11 +133,8 @@ struct Rig {
 }
 
 fn hub(muse: &Arc<Muse>) -> Hub {
-    Hub::new(
-        Ledger::open(Path::new(":memory:")).unwrap(),
-        vec![muse.clone()],
-    )
-    .unwrap()
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    Hub::new(ledger, vec![muse.clone()]).unwrap()
 }
 
 impl Rig {

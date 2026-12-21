@@ -7,7 +7,9 @@ pub(super) use connection::check_route;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nunchi_core::provider::{ProviderError, StateStore};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
 use super::auth::{self, Access, Auth};
@@ -34,6 +36,26 @@ pub struct Tokens {
     hatch: String,
     expires: Instant,
     stored: Stored,
+}
+
+impl Tokens {
+    pub async fn vm_state(
+        &self,
+        state: &StateStore,
+        prefix: &str,
+    ) -> Result<(String, Option<String>), ProviderError> {
+        let vm = &self.access.vm;
+        // ':' cannot occur in legacy VM ids, including hex-looking ones.
+        let key = format!("{prefix}:sha256:{:x}", Sha256::digest(vm.as_bytes()));
+        let mut value = state.get(&key).await?;
+        if value.is_none() {
+            value = state.get(&format!("{prefix}:{vm}")).await?;
+            if let Some(old) = &value {
+                state.set(&key, old).await?;
+            }
+        }
+        Ok((key, value))
+    }
 }
 
 /// Bound to a single turn, not the session cache. Dropped on cancellation too.
@@ -112,12 +134,15 @@ impl Session {
                 let source = nunchi_core::ipc::block_login(&self.home, "muse", &reason)
                     .await
                     .map_err(|_| {
-                        MuseError::new("store", "cannot confirm route block; stop the daemon")
+                        MuseError::new(
+                            "store",
+                            &format!("{reason}; block was not recorded; stop the daemon"),
+                        )
                     })?;
                 if source != nunchi_core::model::BlockSource::Ledger {
                     return Err(MuseError::new(
                         "store",
-                        "Muse blocked in daemon memory only; not persisted",
+                        &format!("{reason}; Muse blocked in daemon memory only; not persisted"),
                     ));
                 }
             }

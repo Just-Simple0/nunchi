@@ -128,9 +128,19 @@ pub struct StateStore {
     pub(crate) agent: Arc<str>,
     pub(crate) transport: crate::model::Transport,
     pub(crate) unrecorded_blocks: crate::hub::UnrecordedBlocks,
+    pub(crate) block_cursor: Arc<std::sync::OnceLock<(String, String)>>,
 }
 
 impl StateStore {
+    /// Return a block immediately. The hub acknowledges the notice only after
+    /// persisting the block, outside the adapter's cancellable polling future.
+    pub fn block_at(&self, reason: &str, key: &str, cursor: String) -> ProviderError {
+        self.block_cursor.get_or_init(|| (key.to_owned(), cursor));
+        ProviderError::Blocked {
+            reason: reason.into(),
+        }
+    }
+
     pub async fn get(&self, key: &str) -> Result<Option<String>, ProviderError> {
         let (agent, key) = (Arc::clone(&self.agent), key.to_owned());
         self.ledger

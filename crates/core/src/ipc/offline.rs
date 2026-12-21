@@ -21,6 +21,7 @@ pub(super) fn daemon_lock(socket: &Path) -> Result<Option<File>> {
 
 /// A missing socket alone does not prove the daemon has stopped writing.
 pub async fn block_login(home: &Path, agent: &str, reason: &str) -> Result<BlockSource> {
+    crate::hub::Hub::validate_block(agent, reason)?;
     let client = Client::new(socket_path(home));
     let report = async {
         loop {
@@ -32,6 +33,12 @@ pub async fn block_login(home: &Path, agent: &str, reason: &str) -> Result<Block
                         .ok_or_else(|| Error::Protocol("route was not disabled".into()));
                 }
                 Err(Error::DaemonUnavailable(_)) => {}
+                // A connected peer can be stopping or predate DisableRoute.
+                // Retry IPC, never open a second writer on that evidence.
+                Err(Error::Remote(_) | Error::Protocol(_) | Error::Io(_)) => {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
                 Err(err) => return Err(err),
             }
             let (home, agent, reason) = (home.to_owned(), agent.to_owned(), reason.to_owned());

@@ -67,7 +67,7 @@ pub fn upgrade(status: u16, bytes: &[u8]) -> Option<MuseError> {
 }
 
 pub fn auth_response(status: u16, bytes: &[u8]) -> Result<Value, MuseError> {
-    let value = response(status, bytes)?;
+    let value = classify_response(status, bytes, true)?;
     // Authentication has no chat content. A challenge can appear anywhere,
     // even on a 200 without the expected token or VM fields.
     if let Some(word) = signal(&value) {
@@ -77,8 +77,16 @@ pub fn auth_response(status: u16, bytes: &[u8]) -> Result<Value, MuseError> {
 }
 
 pub fn response(status: u16, bytes: &[u8]) -> Result<Value, MuseError> {
+    classify_response(status, bytes, false)
+}
+
+fn classify_response(status: u16, bytes: &[u8], auth: bool) -> Result<Value, MuseError> {
     let json = serde_json::from_slice::<Value>(bytes).ok();
     let success = (200..300).contains(&status);
+    if auth && success && json.is_none() {
+        let reason = matched(&String::from_utf8_lossy(bytes)).unwrap_or("non-JSON auth response");
+        return Err(MuseError::new("forbidden", reason));
+    }
     if success
         && json
             .as_ref()

@@ -204,7 +204,11 @@ fn display_elision_does_not_change_identity_before_storage_cap() {
     assert_eq!(signal(&ledger, "blocked: 계정 경고 신호 23"), before);
     assert!(
         ledger
-            .enable_route("agent", Transport::Private, before.changed_ms)
+            .enable_reviewed(
+                "agent",
+                Transport::Private,
+                (before.changed_ms, before.confirm.as_deref().unwrap())
+            )
             .unwrap()
     );
 }
@@ -222,7 +226,20 @@ fn different_full_reasons_invalidate_confirmation_even_when_display_collides() {
         assert!(second.changed_ms > first.changed_ms);
         assert!(
             !ledger
-                .enable_route("agent", Transport::Private, first.changed_ms)
+                .enable_reviewed(
+                    "agent",
+                    Transport::Private,
+                    (first.changed_ms, first.confirm.as_deref().unwrap())
+                )
+                .unwrap()
+        );
+        assert!(
+            !ledger
+                .enable_reviewed(
+                    "agent",
+                    Transport::Private,
+                    (second.changed_ms, first.confirm.as_deref().unwrap())
+                )
                 .unwrap()
         );
         assert!(matches!(
@@ -232,7 +249,11 @@ fn different_full_reasons_invalidate_confirmation_even_when_display_collides() {
         assert_eq!(signal(&ledger, &a), second);
         assert!(
             ledger
-                .enable_route("agent", Transport::Private, second.changed_ms)
+                .enable_reviewed(
+                    "agent",
+                    Transport::Private,
+                    (second.changed_ms, second.confirm.as_deref().unwrap())
+                )
                 .unwrap()
         );
     }

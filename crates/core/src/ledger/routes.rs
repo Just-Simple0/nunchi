@@ -165,12 +165,6 @@ impl Ledger {
         Ok(())
     }
 
-    /// Re-enables the route only if it is still the block the person confirmed,
-    /// identified by its `changed_ms`. Returns whether it was re-enabled.
-    pub fn enable_route(&self, agent: &str, transport: Transport, changed_ms: i64) -> Result<bool> {
-        self.enable_confirmed(agent, transport, (changed_ms, changed_ms))
-    }
-
     pub(crate) fn enable_confirmed(
         &self,
         agent: &str,
@@ -180,7 +174,9 @@ impl Ledger {
         enable_row(&self.lock(), (agent, transport), (disk_ms, confirmed_ms))
     }
 
-    pub(crate) fn enable_reviewed(
+    /// Re-enable only the exact persisted block reviewed by the person.
+    /// A running daemon must use Hub::enable_route to include in-memory blocks.
+    pub fn enable_reviewed(
         &self,
         agent: &str,
         transport: Transport,

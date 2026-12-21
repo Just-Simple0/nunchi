@@ -51,7 +51,8 @@ oheasy `skills/oheasy/references/protocol.md`에는 Pickle만 나와. Muse 프�
     `base_url`이 루프백이면 `muse-session@127.0.0.1:<port>`를 써서 운영 항목에 닿지 않게 해.
     값 안의 `origin`이 현재 백엔드와 다르면 보내지 않고 "different backend" 오류를 내.
   - `access_token`과 hatch 토큰은 메모리에만 둬. 만료되면 쿠키로 다시 발급받아.
-  - 서버 Noise 정적키 핀은 공개키라 비밀이 아니야. 원장 provider_state의 `pin:<vm_id>`에 둬.
+  - 서버 Noise 정적키 핀은 공개키라 비밀이 아니야. 원장 provider_state의 `pin:sha256:<VM ID의 SHA-256 소문자 hex>`에 둬.
+    VM ID에 쿠키 값이나 access·hatch 토큰이 들어 있으면 `protocol: invalid VM id`로 거절해.
   - 쿠키, 토큰, 접속 URL(쿼리에 hatch 토큰이 들어감)은 로그, 오류, 원장에 남기지 않아. 오류 문구는 Pickle의 scrub 규칙을 거쳐.
 - 데몬은 IPC로 로그인 데이터를 받지 않아. 다음 연결 때 Keychain을 다시 읽어서 새 쿠키를 반영해.
 
@@ -66,8 +67,9 @@ oheasy `skills/oheasy/references/protocol.md`에는 Pickle만 나와. Muse 프�
   - 바뀐 키는 새 키로 다시 고정하고, history에 `Progress("서버 키 회전 <옛 지문 16자>→<새 지문 16자>")`를 남겨.
   - 설정 `strict_pin = true`면 바뀐 키에서 멈추고 작업을 실패로 끝내(기본 false).
   - nunchi는 승인 결정을 보내지 않아서(5절) oheasy의 "회전 뒤 10분 확인 강화"는 필요 없어.
-- 내부 RPC: `ServiceRequest{service, ServiceFrame{stream_id, ApplicationRequest}}`. 응답 본문은 최대 32 MiB, WS 메시지 하나는 65535+1024바이트까지야.
-  RPC 응답이 502/503이면 wake를 한 번 보내고 40초까지 3초 간격으로 다시 시도해. 처리되지 않은 요청이라 중복이 생기지 않아.
+- 내부 RPC: `ServiceRequest{service, ServiceFrame{stream_id, ApplicationRequest}}`. 응답 본문은 `/chat/history`와 `/approvals`에서 4 MiB, 나머지는 32 MiB, WS 메시지 하나는 65535+1024바이트까지야.
+  502/503이면 GET에만 wake를 한 번 보내고 40초까지 3초 간격으로 다시 시도해.
+  `POST /chat/stream`은 이미 처리됐을 수 있어. 한 번만 보내고 502/503이면 `vm_unavailable`로 실패해. 다시 맡기기 전에 앱에서 확인해.
 - 연결은 polling마다 새로 맺어(oheasy와 같음). 오래 유지하는 연결은 실계정에서 idle 동작을 확인한 뒤에 검토해.
 
 ## 4. 보내기와 응답 polling
@@ -76,7 +78,7 @@ oheasy `skills/oheasy/references/protocol.md`에는 Pickle만 나와. Muse 프�
   `node_id`는 무작위 8바이트 hex로 한 번 만들고 provider_state에 둬.
 - **직렬화:** 대화가 하나뿐이야. 어댑터 안의 `tokio::Mutex`로 한 번에 작업 하나만 처리하고, 나머지는 `Progress("앞 작업 대기 중")`을 남기고 기다려(Pickle과 같음).
 - 흐름
-  1. 연결 → `history(limit=1)`로 기준 seq를 읽어. 못 읽으면 보내지 않고 실패해(옛 답을 이번 답으로 오인하는 것 방지).
+  1. 연결 → 열린 승인 확인(5절) → `history(limit=1)`로 기준 seq를 읽어. 못 읽으면 보내지 않고 실패해(옛 답을 이번 답으로 오인하는 것 방지).
   2. `chat/stream` 200 → `Delivered`. 응답의 `message_id`를 기억해.
   3. `poll_interval_secs`(기본 20초, 연결이 무거움)마다 `history(limit=30)`를 읽고 기준 seq 뒤의 이벤트를 처리해.
 - 답 판정(oheasy `classify`)
@@ -90,6 +92,8 @@ oheasy `skills/oheasy/references/protocol.md`에는 Pickle만 나와. Muse 프�
   늦은 답은 Pickle처럼 다음 작업이 `[이전 작업의 늦은 답]` Progress로 남겨.
 - 파일: 답에 딸린 `sandbox://workspace/…` 주소는 답 끝에 목록으로만 적어. 내려받기(`/media/raw/workspace/…`)는 이번 범위가 아니야. 그래서 `files=false`야.
 - 응답 본문은 신뢰할 수 없는 데이터야. 제어문자를 지우고 토큰을 가린 뒤 원장에 써. MCP로 내보낼 때는 기존 울타리(fence)를 거쳐.
+- 최종 답을 포함해 이벤트 하나의 텍스트는 256 KiB까지야. 작업 중 모으는 답과 파일 목록은 구분자 포함 1 MiB, 합계 1,024개까지야.
+  승인이 열리거나 닫혀도 누적량은 초기화하지 않아. 한도를 넘으면 작업이 실패해.
 
 ## 5. 승인 카드
 - Muse는 설정에 따라 쓰기 작업 전에 승인을 물어(선택지: 한 번 허용, 이 작업 동안 허용, 이 사이트 허용, 항상 허용, 거부).
@@ -101,8 +105,9 @@ oheasy `skills/oheasy/references/protocol.md`에는 Pickle만 나와. Muse 프�
   (AGENTS.md 보안 규칙. CLI 응답은 P7 승인함과 같이 설계하고, MCP에는 앞으로도 목록 조회만 둬.)
 - 승인이 걸린 작업이 꼭 nunchi 작업이라는 보장은 없어. 앱에서 시킨 일일 수도 있어. 그래서 이렇게 기록해.
   - 작업이 진행 중일 때 새로 생긴 승인은 그 작업의 승인으로 기록해.
-  - 보내기 전에 이미 pending 승인이 있어도 Pickle과 달리 보내는 걸 막지 않아. 승인은 채팅 답으로 읽히지 않는 별도 경로라서야.
-    대신 `Progress("열린 승인 N건: 앱에서 확인")`을 남겨.
+  - 실계정으로 8절을 확인할 때까지 기존의 ‘열린 승인이 있어도 전송’ 규칙을 대체해.
+    보내기 전에 만료되지 않은 pending 승인이 있으면 그 작업에 승인 카드를 기록하고, 전송 없이 `pending approval: answer it in the Muse app`으로 실패해.
+    작업이 끝나면 원장에서는 `closed`로 바뀌어 `nunchi approvals --all`로 볼 수 있어. Muse 앱에서는 직접 답해야 해.
 - 승인이 열려 있는 동안은 `max_wait`을 세지 않고, 승인 TTL(`card_ttl_secs`, 기본 6시간)이 지나면 실패로 끝내(Pickle과 같음).
 
 ## 6. 실패 신호와 kill switch
@@ -115,9 +120,9 @@ oheasy가 분류하는 오류는 `login_required`(401), `forbidden`(403), `unaut
 | 채팅에 뮤즈가 먼저 보낸 알림(push)에 위 단어가 있음 | 정지 신호 | 위와 같아. 알림은 답으로 기록하지 않아 |
 | `401 {"type":"hatchAdmissionInvalidated","reason":"session"}`, 쿠키에 `hatch_sess` 없음 | 인증 필요(허용 목록) | 작업 실패 + `nunchi login muse` 안내. 경로는 켜 둬 |
 | 게이트웨이 `unauthorized`·`refused` | 토큰 낡음(허용 목록) | hatch 토큰을 한 번 다시 받아 재시도. 또 실패하면 인증 필요로 처리 |
-| `vm_unavailable`, 502/503/504 | 일시 장애(허용 목록) | wake 후 정해진 시간 안에서 재시도. 넘으면 작업 실패 |
+| `vm_unavailable`, 502/503/504 | 일시 장애(허용 목록) | 3절의 연결·GET 조건에서만 재시도. POST는 재전송하지 않아 |
 | 403인데 본문이 없거나 단어가 없음 | **정지 신호(fail-closed)** | 경로를 꺼. 사람이 확인해 보고 헤더나 UA 불일치였으면 `route enable` |
-| 401·403·423·429·451 중 위 목록에 없는 것, JSON이 아닌 본문 | 정지 신호(fail-closed) | 경로를 꺼 |
+| 401·403·423·429·451 중 위 목록에 없는 것, 인증 2xx인데 JSON이 아닌 본문 | 정지 신호(fail-closed) | 경로를 꺼 |
 | `tls_cert`, `strict_pin`에서 `pin_mismatch` | 보안 이상 | 경로를 끄고 사람이 확인 |
 | CAPTCHA나 추가 인증 요구(체크포인트 페이지) | 로그인 차단 | 경로를 끄고 사람이 확인 |
 | 와이어 형식 깨짐(protobuf 해석 실패, `chat_events` 없음) | 프로토콜 깨짐 | 작업 실패. 1일 안에 복구하지 못하면 사람이 전환 결정(`docs/plan.md` 규칙 3) |
@@ -153,7 +158,7 @@ transport = "private"
 - 실계정 검증(완료 조건): 사용자가 `nunchi login muse`로 쿠키를 넣고 `nunchi ask --wait muse "…"` → 원장에 답이 기록되는지 확인해.
   MCP `send_task` → `get_result`도 한 번 돌려 봐. 그때 함께 확인할 것: 정지나 경고 응답의 실제 모양,
   `reply_to_message_id` 짝짓기, hatch 토큰 실제 수명, 승인 목록의 모양.
-  승인을 확인할 때는 부작용이 없는 작업만 써.
+  승인을 확인할 때는 부작용이 없는 작업만 써. 열린 승인이 있는 동안 일반 채팅을 승인 응답으로 해석하지 않는지 실계정에서 확인해.
 
 ## 9. 대체 경로 (이번 범위 아님)
 - **공식: 커스텀 커넥터(MCP).** Muse는 사용자가 커스텀 커넥터를 붙일 수 있어(Meta 도움말 "How Muse works with Connectors").
@@ -174,5 +179,6 @@ transport = "private"
 - VM ID가 없으면 깨울 대상을 모르므로 `/api/session`을 3초 간격으로 최대 40초 동안 다시 조회해.
 - `login`·`rpc`·`refusal`·`turn`을 따로 나눴어. 승인 목록은 전송 전과 완료 직전에도 확인해.
 - 발급 후 연결과 전송 직전에 저장 세션을 다시 확인해. 작업 중 교체 전후의 인증값을 모두 가리고, VM이 바뀌면 작업을 중단해.
-  커서는 `cursor:<vm_id>`별로 유지해. VM을 알 수 없는 옛 `cursor`는 가져오지 않고 첫 조회 기준점에서 시작해.
+  커서는 `cursor:sha256:<VM ID의 SHA-256 소문자 hex>`별로 유지해. 새 키가 없으면 기존 `pin:<vm_id>`·`cursor:<vm_id>`를 읽어 옮겨.
+  VM을 알 수 없는 옛 `cursor`는 가져오지 않고 첫 조회 기준점에서 시작해. 경고 알림은 경로 차단을 원장에 기록한 뒤에만 커서를 옮겨.
 - 루프백에서만 확인했어. 8절의 실계정 검증은 아직이야.

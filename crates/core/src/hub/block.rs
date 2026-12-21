@@ -2,6 +2,22 @@ use super::*;
 
 type RouteKey = (String, &'static str);
 
+impl Hub {
+    pub(crate) fn validate_block(agent: &str, reason: &str) -> Result<()> {
+        if !(1..=64).contains(&agent.len())
+            || !agent
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            return Err(Error::Protocol("invalid agent id".into()));
+        }
+        if reason.trim().is_empty() || reason.len() > 80 || reason.chars().any(char::is_control) {
+            return Err(Error::Protocol("invalid block reason".into()));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct MemoryRoutes {
     pub(super) active: BTreeMap<RouteKey, PendingBlock>,
@@ -26,6 +42,7 @@ impl Hub {
             transport,
             ledger: Arc::clone(&self.ledger),
             unrecorded_blocks: Arc::clone(&self.unrecorded_blocks),
+            block_cursor: Default::default(),
         }
     }
 
@@ -33,9 +50,7 @@ impl Hub {
         let _admission = enter(&self.accepting)?;
         // Login can precede registration or target a different transport than the running daemon.
         let transport = Transport::Private;
-        if reason.trim().is_empty() || reason.len() > 80 || reason.chars().any(char::is_control) {
-            return Err(Error::Protocol("invalid block reason".into()));
-        }
+        Self::validate_block(&agent, &reason)?;
         self.state(&agent, transport).disable_route(reason).await;
         Ok(self
             .effective_routes(vec![(agent, transport)])
@@ -67,6 +82,7 @@ impl StateStore {
         let blocks = Arc::clone(&self.unrecorded_blocks);
         let key = (agent.to_string(), transport.as_str());
         let recorded = reason.clone();
+        let cursor = Arc::clone(&self.block_cursor);
         let result = self
             .ledger
             .blocking(move |ledger| {
@@ -80,6 +96,11 @@ impl StateStore {
                 } else {
                     blocks.active.remove(&key);
                     blocks.cleared.remove(&key);
+                    if let Some((name, value)) = cursor.get()
+                        && ledger.set_provider_state(&agent, name, value).is_err()
+                    {
+                        tracing::warn!(%agent, "block cursor was not persisted");
+                    }
                 }
                 Ok(())
             })

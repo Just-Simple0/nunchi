@@ -6,10 +6,10 @@ use nunchi_core::provider::{EventSink, ProviderError, ProviderEvent, StateStore}
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use super::budget::{ReplyBudget, emit};
 use super::routes::{CHAT_HISTORY, CHAT_STREAM};
 use super::rpc::Rpc;
 use super::{MuseError, refusal};
-use crate::pickle::{Seen, still_working};
 
 type Events = Vec<(u64, Value)>;
 
@@ -63,14 +63,14 @@ fn text(rpc: &Rpc<'_>, event: &Value) -> String {
     )
 }
 
-fn files(rpc: &Rpc<'_>, event: &Value) -> Vec<String> {
+fn files<'a>(rpc: &'a Rpc<'_>, event: &'a Value) -> impl Iterator<Item = String> + 'a {
     field(event, "resources")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter(|r| r["kind"] != "citation")
         .filter_map(|r| r["uri"].as_str())
-        .filter_map(|uri| {
+        .filter_map(move |uri| {
             let path = uri.strip_prefix("sandbox://workspace/")?;
             if path.contains('\\')
                 || path.chars().any(char::is_control)
@@ -80,7 +80,6 @@ fn files(rpc: &Rpc<'_>, event: &Value) -> Vec<String> {
             }
             Some(rpc.text(uri))
         })
-        .collect()
 }
 
 enum Message {
@@ -113,8 +112,7 @@ pub struct Chat {
     cursor_key: String,
     cursor: u64,
     sent: Option<Value>,
-    replies: Vec<Seen>,
-    files: Vec<String>,
+    budget: ReplyBudget,
     streaming: bool,
     pub changed: Instant,
 }
@@ -126,10 +124,8 @@ impl Chat {
         sink: &EventSink,
     ) -> Result<Self, ProviderError> {
         let state = sink.state();
-        let cursor_key = format!("cursor:{}", rpc.tokens.access.vm);
-        let previous = state
-            .get(&cursor_key)
-            .await?
+        let (cursor_key, previous) = rpc.tokens.vm_state(state, "cursor").await?;
+        let previous = previous
             .map(|s| s.parse::<u64>())
             .transpose()
             .map_err(|_| ProviderError::Failed("unreadable Muse cursor".into()))?;
@@ -145,13 +141,13 @@ impl Chat {
             }
             events.retain(|(seq, _)| *seq > after);
         }
-        check_pushes(&events, state, &cursor_key).await?;
+        check_pushes(&events, state, &cursor_key)?;
         let mut cursor = previous.unwrap_or(base);
         if previous.is_some() {
             for (seq, event) in events {
                 match classify(&event) {
                     Message::Complete => late(rpc, &event, sink)?,
-                    Message::Push => sink.emit(ProviderEvent::Progress(text(rpc, &event)))?,
+                    Message::Push => emit(sink, ProviderEvent::Progress(text(rpc, &event)))?,
                     Message::Streaming => break,
                     Message::User | Message::Other => {}
                 }
@@ -173,8 +169,7 @@ impl Chat {
             sent: field(&ack, "message_id")
                 .or_else(|| field(&ack["result"], "message_id"))
                 .cloned(),
-            replies: Vec::new(),
-            files: Vec::new(),
+            budget: ReplyBudget::default(),
             streaming: false,
             changed: Instant::now(),
         })
@@ -183,7 +178,7 @@ impl Chat {
     pub async fn poll(&mut self, rpc: &mut Rpc<'_>, sink: &EventSink) -> Result<(), ProviderError> {
         let mut events = history(rpc, 30).await?;
         events.retain(|(seq, _)| *seq > self.cursor);
-        check_pushes(&events, sink.state(), &self.cursor_key).await?;
+        check_pushes(&events, sink.state(), &self.cursor_key)?;
         let start = self.cursor;
         for (seq, event) in events {
             self.changed = Instant::now();
@@ -196,20 +191,19 @@ impl Chat {
                 Message::User if seq <= self.baseline => {}
                 Message::User => {
                     if self.sent.is_none() || self.sent.as_ref() != field(&event, "message_id") {
-                        sink.emit(ProviderEvent::Progress(format!(
-                            "[앱에서 보낸 글] {}",
-                            text(rpc, &event)
-                        )))?;
+                        emit(
+                            sink,
+                            ProviderEvent::Progress(format!(
+                                "[앱에서 보낸 글] {}",
+                                text(rpc, &event)
+                            )),
+                        )?;
                     }
                 }
-                Message::Push => sink.emit(ProviderEvent::Progress(text(rpc, &event)))?,
+                Message::Push => emit(sink, ProviderEvent::Progress(text(rpc, &event)))?,
                 Message::Complete if seq <= self.baseline => late(rpc, &event, sink)?,
                 Message::Complete => {
-                    let answer = text(rpc, &event);
-                    if !answer.is_empty() {
-                        self.replies.push(Seen::Reply(answer));
-                    }
-                    self.files.extend(files(rpc, &event));
+                    self.budget.append(text(rpc, &event), files(rpc, &event))?;
                 }
                 Message::Other => {}
             }
@@ -224,46 +218,28 @@ impl Chat {
     }
 
     pub fn reply(&self) -> Option<String> {
-        if self.streaming || (self.files.is_empty() && still_working(&self.replies)) {
+        if self.streaming {
             return None;
         }
-        let mut parts: Vec<_> = self
-            .replies
-            .iter()
-            .filter_map(|seen| match seen {
-                Seen::Reply(s) => Some(s.as_str()),
-                Seen::Progress | Seen::Card => None,
-            })
-            .collect();
-        let files = self.files.join("\n");
-        if !files.is_empty() {
-            parts.push(&files);
-        }
-        Some(parts.join("\n\n"))
+        self.budget.reply()
     }
 }
 
 fn late(rpc: &Rpc<'_>, event: &Value, sink: &EventSink) -> Result<(), ProviderError> {
     let mut parts = vec![text(rpc, event)];
     parts.extend(files(rpc, event));
-    sink.emit(ProviderEvent::Progress(format!(
-        "[이전 작업의 늦은 답] {}",
-        parts.join("\n")
-    )))
+    emit(
+        sink,
+        ProviderEvent::Progress(format!("[이전 작업의 늦은 답] {}", parts.join("\n"))),
+    )
 }
 
-async fn check_pushes(events: &Events, state: &StateStore, key: &str) -> Result<(), ProviderError> {
+fn check_pushes(events: &Events, state: &StateStore, key: &str) -> Result<(), ProviderError> {
     for (seq, event) in events {
         if matches!(classify(event), Message::Push)
             && let Some(word) = refusal::signal(event)
         {
-            // Never let a failed cursor write hide the block from the hub.
-            if state.set(key, &seq.to_string()).await.is_err() {
-                tracing::warn!("Muse block cursor was not persisted");
-            }
-            return Err(ProviderError::Blocked {
-                reason: word.into(),
-            });
+            return Err(state.block_at(word, key, seq.to_string()));
         }
     }
     Ok(())

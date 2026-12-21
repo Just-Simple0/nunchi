@@ -111,7 +111,7 @@ impl Auth {
         .await
         .map_err(|_| unavailable())??;
         let vm = field(&session, "vm_id")
-            .filter(|id| valid_id(id))
+            .filter(|id| valid_id(id) && !id.contains(token) && !id.contains(self.cookie_value()))
             .ok_or_else(|| MuseError::new("protocol", "invalid VM id"))?;
         let name = field(&session, "vm_name")
             .or_else(|| field(&session, "vmName"))
@@ -132,9 +132,12 @@ impl Auth {
         let request = self.request(Method::POST,"/api/hatch/token").bearer_auth(&access.token)
             .json(&json!({"vmAddress":format!("wss://{}.metaaivm.com/",access.vm),"vmName":access.name}));
         let response = send(request, sink).await?;
-        field(&response, "token")
-            .map(str::to_owned)
-            .ok_or_else(|| MuseError::new("protocol", "missing hatch token"))
+        let hatch = field(&response, "token")
+            .ok_or_else(|| MuseError::new("protocol", "missing hatch token"))?;
+        if access.vm.contains(hatch) {
+            return Err(MuseError::new("protocol", "invalid VM id"));
+        }
+        Ok(hatch.to_owned())
     }
 
     pub async fn wake(&self, access: &Access, sink: &EventSink) -> Result<(), MuseError> {
@@ -146,12 +149,13 @@ impl Auth {
     }
 
     pub(super) fn credentials<'a>(&'a self, access: &'a Access) -> [&'a str; 2] {
-        [
-            &access.token,
-            self.cookie
-                .strip_prefix("hatch_sess=")
-                .unwrap_or(&self.cookie),
-        ]
+        [&access.token, self.cookie_value()]
+    }
+
+    fn cookie_value(&self) -> &str {
+        self.cookie
+            .strip_prefix("hatch_sess=")
+            .unwrap_or(&self.cookie)
     }
 }
 

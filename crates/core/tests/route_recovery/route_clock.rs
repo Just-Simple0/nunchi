@@ -4,6 +4,15 @@ use super::*;
 
 const FUTURE: i64 = 4_102_444_800_000;
 
+fn enable_future(ledger: &Ledger, agent: &str, transport: Transport) {
+    let old = ledger.route_block(agent, transport).unwrap().unwrap();
+    assert!(
+        ledger
+            .enable_reviewed(agent, transport, (FUTURE, &old.confirm.unwrap()))
+            .unwrap()
+    );
+}
+
 #[tokio::test]
 async fn identical_promotion_keeps_confirmation_after_future_enable() {
     let dir = tempfile::tempdir().unwrap();
@@ -15,11 +24,7 @@ async fn identical_promotion_keeps_confirmation_after_future_enable() {
         [FUTURE],
     )
     .unwrap();
-    assert!(
-        ledger
-            .enable_route("private", Transport::Private, FUTURE)
-            .unwrap()
-    );
+    enable_future(&ledger, "private", Transport::Private);
     let enabled: i64 = db
         .query_row("SELECT changed_ms FROM routes", [], |row| row.get(0))
         .unwrap();
@@ -110,11 +115,7 @@ fn each_route_transition_advances_past_the_previous_future_version() {
         })
         .unwrap()
     };
-    assert!(
-        ledger
-            .enable_route("other", Transport::Local, FUTURE)
-            .unwrap()
-    );
+    enable_future(&ledger, "other", Transport::Local);
     assert_eq!(version(), FUTURE + 1);
     for (reason, expected) in [("a", FUTURE + 2), ("a", FUTURE + 2), ("b", FUTURE + 3)] {
         ledger

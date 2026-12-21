@@ -31,15 +31,14 @@ async fn restart_rejects_memory_confirmation_for_different_login_at_same_time() 
         )
         .unwrap();
         if !overlay {
+            let old = block(&rig.hub).await;
             assert!(
-                Ledger::open(&path)
+                rig.hub
+                    .enable_route("muse", 4_102_444_800_000, old.confirm)
+                    .await
                     .unwrap()
-                    .enable_route(
-                        "muse",
-                        nunchi_core::model::Transport::Private,
-                        4_102_444_800_000
-                    )
-                    .unwrap()
+                    .disabled
+                    .is_none()
             );
         }
         let client = Client::new(socket_path(home));

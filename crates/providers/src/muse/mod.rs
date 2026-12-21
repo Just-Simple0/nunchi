@@ -6,6 +6,7 @@
 mod adapter_tests;
 mod approvals;
 mod auth;
+mod budget;
 mod chat;
 mod gateway;
 pub(super) mod login;

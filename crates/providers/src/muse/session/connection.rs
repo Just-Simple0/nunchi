@@ -90,8 +90,7 @@ async fn open(
     sink: &EventSink,
 ) -> Result<Result<Gateway, MuseError>, ProviderError> {
     let vm = &tokens.access.vm;
-    let key = format!("pin:{vm}");
-    let stored = sink.state().get(&key).await?;
+    let (key, stored) = tokens.vm_state(sink.state(), "pin").await?;
     let pin = stored.as_deref().map(parse_pin).transpose()?;
     let endpoint = Endpoint {
         base: &session.settings.gateway,

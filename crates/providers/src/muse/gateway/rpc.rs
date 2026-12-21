@@ -79,6 +79,10 @@ impl Connection {
         request: ApplicationRequest,
     ) -> Result<RpcResponse, MuseError> {
         let id = self.next_stream;
+        let max_response = match request.path.split('?').next() {
+            Some("/chat/history" | "/approvals") => 4 * 1024 * 1024,
+            _ => MAX_BODY,
+        };
         self.next_stream = id
             .checked_add(1)
             .ok_or_else(|| MuseError::new("closed", "stream ids exhausted"))?;
@@ -103,13 +107,18 @@ impl Connection {
                 continue; // Includes the stream 0 reset after the kick.
             }
             match frame.kind {
-                Some(FrameKind::Response(head)) if response.is_none() => response = Some(head),
+                Some(FrameKind::Response(head)) if response.is_none() => {
+                    if head.body.len() > max_response {
+                        return Err(MuseError::new("protocol", "RPC body exceeds route limit"));
+                    }
+                    response = Some(head);
+                }
                 Some(FrameKind::BodyChunk(chunk)) => {
                     let Some(head) = response.as_mut() else {
                         continue;
                     };
-                    if head.body.len() + chunk.data.len() > MAX_BODY {
-                        return Err(MuseError::new("protocol", "RPC body exceeds 32 MiB"));
+                    if head.body.len().saturating_add(chunk.data.len()) > max_response {
+                        return Err(MuseError::new("protocol", "RPC body exceeds route limit"));
                     }
                     head.body.extend_from_slice(&chunk.data);
                     head.end_body = chunk.end_body;

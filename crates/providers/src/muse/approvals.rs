@@ -2,7 +2,7 @@
 //! MIT License, Copyright (c) 2026 fivetaku. See THIRD_PARTY_NOTICES.md.
 //! Read only. Decisions belong to the person in the Muse app.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nunchi_core::model::{ApprovalKind, ApprovalOutcome};
@@ -14,7 +14,6 @@ use super::{routes::APPROVALS, rpc::Rpc};
 use crate::pickle::card_key;
 
 pub struct Approvals {
-    earlier: BTreeSet<String>,
     open: BTreeMap<String, Instant>,
 }
 
@@ -99,15 +98,20 @@ fn request(rpc: &Rpc<'_>, item: &Value, key: String) -> ApprovalRequest {
 
 impl Approvals {
     pub async fn baseline(rpc: &mut Rpc<'_>, sink: &EventSink) -> Result<Self, ProviderError> {
-        let earlier: BTreeSet<_> = fetch(rpc).await?.pending.into_keys().collect();
-        if !earlier.is_empty() {
+        let pending = fetch(rpc).await?.pending;
+        if !pending.is_empty() {
             sink.emit(ProviderEvent::Progress(format!(
                 "열린 승인 {}건: 앱에서 확인",
-                earlier.len()
+                pending.len()
             )))?;
+            for request in pending.into_values() {
+                super::budget::emit(sink, ProviderEvent::Approval(request))?;
+            }
+            return Err(ProviderError::Failed(
+                "pending approval: answer it in the Muse app".into(),
+            ));
         }
         Ok(Self {
-            earlier,
             open: BTreeMap::new(),
         })
     }
@@ -119,8 +123,6 @@ impl Approvals {
         ttl: Duration,
     ) -> Result<bool, ProviderError> {
         let snapshot = fetch(rpc).await?;
-        self.earlier
-            .retain(|key| snapshot.pending.contains_key(key));
         let mut changed = false;
         let resolved: Vec<_> = self
             .open
@@ -139,9 +141,9 @@ impl Approvals {
             changed = true;
         }
         for (key, request) in snapshot.pending {
-            if !self.earlier.contains(&key) && !self.open.contains_key(&key) {
-                self.open.insert(key, Instant::now() + ttl);
-                sink.emit(ProviderEvent::Approval(request))?;
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.open.entry(key) {
+                slot.insert(Instant::now() + ttl);
+                super::budget::emit(sink, ProviderEvent::Approval(request))?;
                 changed = true;
             }
         }

@@ -55,7 +55,11 @@ impl Rpc<'_> {
                     u16::try_from(status).map_err(|_| MuseError::new("protocol", "bad status"))?;
                 let mut value = match refusal::response(status, &bytes) {
                     Ok(value) => value,
-                    Err(error) if error.kind == "vm_unavailable" && matches!(status, 502 | 503) => {
+                    Err(error)
+                        if route.verb == "GET"
+                            && error.kind == "vm_unavailable"
+                            && matches!(status, 502 | 503) =>
+                    {
                         if !woke {
                             self.session.authorize(self.tokens, self.sink).await?;
                             self.tokens

@@ -53,7 +53,7 @@ pub async fn run(
         } else if let Some(reply) = reply
             && cards.deadline().is_none()
         {
-            return sink.emit(ProviderEvent::Reply(reply));
+            return super::budget::emit(sink, ProviderEvent::Reply(reply));
         }
     }
 }
