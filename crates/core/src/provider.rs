@@ -124,18 +124,13 @@ impl EventSink {
 /// Persistent string values scoped to one agent id.
 #[derive(Clone)]
 pub struct StateStore {
-    ledger: Arc<Ledger>,
-    agent: Arc<str>,
+    pub(crate) ledger: Arc<Ledger>,
+    pub(crate) agent: Arc<str>,
+    pub(crate) transport: crate::model::Transport,
+    pub(crate) unrecorded_blocks: crate::hub::UnrecordedBlocks,
 }
 
 impl StateStore {
-    pub(crate) fn new(ledger: Arc<Ledger>, agent: &str) -> Self {
-        Self {
-            ledger,
-            agent: agent.into(),
-        }
-    }
-
     pub async fn get(&self, key: &str) -> Result<Option<String>, ProviderError> {
         let (agent, key) = (Arc::clone(&self.agent), key.to_owned());
         self.ledger

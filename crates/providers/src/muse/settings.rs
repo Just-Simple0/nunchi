@@ -6,6 +6,7 @@ use reqwest::Url;
 use super::{auth, gateway};
 use crate::pickle::{seconds, setting_text};
 
+#[derive(Clone)]
 pub(crate) struct Settings {
     pub base: Url,
     pub gateway: String,

@@ -126,7 +126,7 @@
 - core 범용 구조: 어댑터는 `ProviderError::Blocked { reason }`을 돌려줘.
   - Hub는 원장 `routes(agent, transport, enabled, reason, at)`에 그 경로를 끈 것으로 기록해.
   - 끈 뒤에 오는 `submit`은 "route disabled" 오류로 즉시 거절해.
-  - 다시 켜는 건 `nunchi route enable pickle`로만 해. TTY에서 사유를 보여 주고 `yes`를 직접 입력해야 해.
+  - 다시 켜려면 데몬을 멈추고 `nunchi route enable pickle`을 실행해. TTY에서 사유를 확인하고 `yes`를 직접 입력해야 해.
   - MCP에는 다시 켜는 도구를 두지 않아.
 - 분류는 허용 목록 방식이야. 알려진 코드(`session_not_found`, `phone_taken`)만 자기 뜻을 유지하고, 나머지 거절은 정지 신호야.
   본문 전체(키와 문자열 값, `error.code` 같은 중첩 포함)를 정지·로그인 차단 단어로 검사해.
@@ -143,7 +143,7 @@
 - 데몬이 멈추는 중에 작업이 `Blocked`로 끝나도 경로를 끄고 그 사유로 실패를 기록해.
 - 원장이 차단 기록을 거부하면(예: 디스크 오류) 오류 로그를 남기고, 데몬이 재시작할 때까지 그 비서의 submit을
   메모리 차단으로 거절해. `nunchi route list`는 이 차단을 `disabled`로 보여 주고 저장되지 않았다고 적어.
-  `route enable`로 같은 확인 절차를 거쳐 풀 수 있고, 데몬 재시작으로도 사라져.
+  메모리 전용 차단은 데몬을 재시작하면 사라져. 영속 차단을 해제하는 IPC는 없어.
 - 원장에서 경로 상태를 읽을 수 없으면 `route list`는 `unknown`으로 보여 주고 submit을 거절해. 이 상태는 `route enable`로 풀 수 없어.
 
 ## 6. transport 교체 구조

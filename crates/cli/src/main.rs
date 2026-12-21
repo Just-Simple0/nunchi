@@ -221,7 +221,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Route { command } => match command {
             RouteCommand::List => route::list(&client).await,
-            RouteCommand::Enable { agent } => route::enable(&client, &agent).await,
+            RouteCommand::Enable { agent } => route::enable(&home, &agent).await,
         },
         Command::Login { agent, args } => {
             match nunchi_providers::login(&agent, &args, &home).await {

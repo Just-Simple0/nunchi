@@ -140,9 +140,13 @@ impl Auth {
         send(request).await.map(|_| ())
     }
 
-    pub fn redact(&self, access: &Access, text: &str) -> String {
-        text.replace(&access.token, "[masked]")
-            .replace(self.cookie.trim_start_matches("hatch_sess="), "[masked]")
+    pub(super) fn credentials<'a>(&'a self, access: &'a Access) -> [&'a str; 2] {
+        [
+            &access.token,
+            self.cookie
+                .strip_prefix("hatch_sess=")
+                .unwrap_or(&self.cookie),
+        ]
     }
 }
 

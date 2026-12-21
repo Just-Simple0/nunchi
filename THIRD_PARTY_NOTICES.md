@@ -17,7 +17,7 @@ in its header.
 - Source: https://github.com/fivetaku/oheasy, commit `4017930` (v0.7.1)
 - Used in `crates/providers/src/muse/`:
   - `auth.rs`: HTTP authentication, headers, wake and pasted cookie parsing (from `rust/src/muse/auth.rs`, `rust/src/cookies.rs` `parse_pasted`)
-  - `session.rs`, `rpc.rs`: token renewal, VM key pinning and retry policy (from `rust/src/muse_cli.rs`)
+  - `session.rs`, `session/connection.rs`, `rpc.rs`: token renewal, VM key pinning and retry policy (from `rust/src/muse_cli.rs`)
   - `chat.rs`, `approvals.rs`: history, send, reply classification, workspace URIs and approval display (from `rust/src/muse_cli.rs`)
   - `mod.rs`: errors, routes and segment encoding (from `rust/src/muse/mod.rs`)
   - `noise.rs`: Noise XX initiator and transport (from `rust/src/muse/noise.rs`)

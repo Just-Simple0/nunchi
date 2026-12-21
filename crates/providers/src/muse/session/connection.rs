@@ -1,0 +1,134 @@
+//! Ported from oheasy `rust/src/muse_cli.rs` (connect) at 4017930.
+//! MIT License, Copyright (c) 2026 fivetaku. See THIRD_PARTY_NOTICES.md.
+
+use super::super::{
+    gateway::{Endpoint, Gateway, Recovery},
+    noise::ServerKey,
+    rpc::Rpc,
+};
+use super::{MuseError, Session, Tokens};
+use nunchi_core::provider::{EventSink, ProviderError, ProviderEvent};
+
+impl Session {
+    pub(in crate::muse) async fn authorize(
+        &self,
+        tokens: &Tokens,
+        sink: &EventSink,
+    ) -> Result<(), MuseError> {
+        check_route(sink).await?;
+        if self.load().await? != tokens.stored {
+            return Err(MuseError::new("session_changed", "refresh required"));
+        }
+        Ok(())
+    }
+
+    pub async fn rpc<'a>(
+        &'a mut self,
+        sink: &'a EventSink,
+        credentials: &'a mut super::TurnCredentials,
+    ) -> Result<Rpc<'a>, ProviderError> {
+        let mut refreshed = false;
+        loop {
+            check_route(sink).await?;
+            self.begin().await?;
+            let tokens = self.cached.as_ref().ok_or_else(MuseError::login)?;
+            credentials.remember(tokens)?;
+            match open(tokens, self, sink).await? {
+                Ok(gateway) => {
+                    return Ok(Rpc {
+                        gateway,
+                        credentials,
+                        session: self,
+                        tokens: self.cached.as_ref().ok_or_else(MuseError::login)?,
+                        sink,
+                    });
+                }
+                Err(e) if matches!(e.kind, "unauthorized" | "refused" | "session_changed") => {
+                    self.cached = None;
+                    if refreshed {
+                        return Err(MuseError::login().into());
+                    }
+                    refreshed = true;
+                }
+                Err(e) => {
+                    self.cached = None;
+                    return Err(e.into());
+                }
+            }
+        }
+    }
+}
+
+async fn check_route(sink: &EventSink) -> Result<(), MuseError> {
+    if !sink
+        .state()
+        .route_enabled()
+        .await
+        .map_err(|_| MuseError::new("store", "cannot read route"))?
+    {
+        return Err(MuseError::new("route", "private route disabled"));
+    }
+    Ok(())
+}
+
+fn parse_pin(text: &str) -> Result<ServerKey, ProviderError> {
+    let invalid = || ProviderError::Blocked {
+        reason: "invalid_pin".into(),
+    };
+    if text.len() != 64 || !text.is_ascii() {
+        return Err(invalid());
+    }
+    let mut key = [0; 32];
+    for (i, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).map_err(|_| invalid())?;
+    }
+    Ok(key)
+}
+
+async fn open(
+    tokens: &Tokens,
+    session: &Session,
+    sink: &EventSink,
+) -> Result<Result<Gateway, MuseError>, ProviderError> {
+    let vm = &tokens.access.vm;
+    let key = format!("pin:{vm}");
+    let stored = sink.state().get(&key).await?;
+    let pin = stored.as_deref().map(parse_pin).transpose()?;
+    let endpoint = Endpoint {
+        base: &session.settings.gateway,
+        vm_id: vm,
+        hatch_token: &tokens.hatch,
+        user_agent: &tokens.auth.user_agent,
+    };
+    let expected = if session.settings.strict_pin {
+        pin
+    } else {
+        None
+    };
+    let recover = |action| async move {
+        session.authorize(tokens, sink).await?;
+        match action {
+            Recovery::Wake => tokens.auth.wake(&tokens.access).await,
+            Recovery::Reconnect => Ok(()),
+        }
+    };
+    if let Err(error) = session.authorize(tokens, sink).await {
+        return Ok(Err(error));
+    }
+    let (gateway, remote) = match Gateway::open(endpoint, expected, recover).await {
+        Ok(pair) => pair,
+        Err(e) => return Ok(Err(e)),
+    };
+    if pin != Some(remote) {
+        let hex: String = remote.iter().map(|b| format!("{b:02x}")).collect();
+        sink.state().set(&key, &hex).await?;
+        if let Some(old) = stored {
+            sink.emit(ProviderEvent::Progress(format!(
+                "서버 키 회전 {}→{}",
+                &old[..16],
+                &hex[..16]
+            )))?;
+        }
+    }
+    Ok(Ok(gateway))
+}

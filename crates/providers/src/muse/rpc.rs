@@ -11,7 +11,9 @@ use super::session::Tokens;
 use super::{MuseError, Route, refusal};
 
 pub struct Rpc<'a> {
-    pub(super) route_guard: &'a super::route::PrivateRoute,
+    pub(super) credentials: &'a super::session::TurnCredentials,
+    pub(super) session: &'a super::session::Session,
+    pub(super) sink: &'a nunchi_core::provider::EventSink,
     pub(super) gateway: Gateway,
     pub(super) tokens: &'a Tokens,
 }
@@ -20,7 +22,7 @@ impl Rpc<'_> {
     pub fn text(&self, raw: &str) -> String {
         // Entity decoding and control removal can reconstruct a secret
         // that was not contiguous in the original RPC string.
-        self.tokens.redact(&crate::pickle::untrusted(raw))
+        self.credentials.redact(&crate::pickle::untrusted(raw))
     }
 
     pub async fn call(
@@ -34,7 +36,7 @@ impl Rpc<'_> {
             let mut woke = false;
             loop {
                 if route.verb == "POST" || woke {
-                    self.route_guard.check().await?;
+                    self.session.authorize(self.tokens, self.sink).await?;
                 }
                 let (status, _, bytes) = self
                     .gateway
@@ -53,6 +55,7 @@ impl Rpc<'_> {
                     Ok(value) => value,
                     Err(error) if error.kind == "vm_unavailable" && matches!(status, 502 | 503) => {
                         if !woke {
+                            self.session.authorize(self.tokens, self.sink).await?;
                             self.tokens.auth.wake(&self.tokens.access).await?;
                             woke = true;
                         }
@@ -74,7 +77,7 @@ impl Rpc<'_> {
 
     fn redact(&self, value: &mut Value) {
         match value {
-            Value::String(s) => *s = self.tokens.redact(s),
+            Value::String(s) => *s = self.credentials.redact(s),
             Value::Array(items) => items.iter_mut().for_each(|v| self.redact(v)),
             Value::Object(map) => map.values_mut().for_each(|v| self.redact(v)),
             Value::Null | Value::Number(_) | Value::Bool(_) => {}

@@ -110,6 +110,7 @@ fn classify(event: &Value) -> Message {
 pub struct Chat {
     // The baseline owns attribution; the cursor only acknowledges finished events.
     baseline: u64,
+    cursor_key: String,
     cursor: u64,
     sent: Option<Value>,
     replies: Vec<Seen>,
@@ -125,8 +126,9 @@ impl Chat {
         sink: &EventSink,
     ) -> Result<Self, ProviderError> {
         let state = sink.state();
+        let cursor_key = format!("cursor:{}", rpc.tokens.access.vm);
         let previous = state
-            .get("cursor")
+            .get(&cursor_key)
             .await?
             .map(|s| s.parse::<u64>())
             .transpose()
@@ -143,7 +145,7 @@ impl Chat {
             }
             events.retain(|(seq, _)| *seq > after);
         }
-        check_pushes(&events, state).await?;
+        check_pushes(&events, state, &cursor_key).await?;
         let mut cursor = previous.unwrap_or(base);
         if previous.is_some() {
             for (seq, event) in events {
@@ -156,7 +158,7 @@ impl Chat {
                 cursor = seq;
             }
         }
-        state.set("cursor", &cursor.to_string()).await?;
+        state.set(&cursor_key, &cursor.to_string()).await?;
         let node = node_id(state).await?;
         let body =
             json!({"items":[{"type":"text","text":prompt}],"node_id":node,"capabilities":{}});
@@ -166,6 +168,7 @@ impl Chat {
         sink.emit(ProviderEvent::Delivered)?;
         Ok(Self {
             baseline: base,
+            cursor_key,
             cursor,
             sent: field(&ack, "message_id")
                 .or_else(|| field(&ack["result"], "message_id"))
@@ -180,7 +183,7 @@ impl Chat {
     pub async fn poll(&mut self, rpc: &mut Rpc<'_>, sink: &EventSink) -> Result<(), ProviderError> {
         let mut events = history(rpc, 30).await?;
         events.retain(|(seq, _)| *seq > self.cursor);
-        check_pushes(&events, sink.state()).await?;
+        check_pushes(&events, sink.state(), &self.cursor_key).await?;
         let start = self.cursor;
         for (seq, event) in events {
             self.changed = Instant::now();
@@ -213,7 +216,9 @@ impl Chat {
             self.cursor = seq;
         }
         if self.cursor != start {
-            sink.state().set("cursor", &self.cursor.to_string()).await?;
+            sink.state()
+                .set(&self.cursor_key, &self.cursor.to_string())
+                .await?;
         }
         Ok(())
     }
@@ -247,13 +252,13 @@ fn late(rpc: &Rpc<'_>, event: &Value, sink: &EventSink) -> Result<(), ProviderEr
     )))
 }
 
-async fn check_pushes(events: &Events, state: &StateStore) -> Result<(), ProviderError> {
+async fn check_pushes(events: &Events, state: &StateStore, key: &str) -> Result<(), ProviderError> {
     for (seq, event) in events {
         if matches!(classify(event), Message::Push)
             && let Some(word) = refusal::signal(event)
         {
             // Never let a failed cursor write hide the block from the hub.
-            if state.set("cursor", &seq.to_string()).await.is_err() {
+            if state.set(key, &seq.to_string()).await.is_err() {
                 tracing::warn!("Muse block cursor was not persisted");
             }
             return Err(ProviderError::Blocked {

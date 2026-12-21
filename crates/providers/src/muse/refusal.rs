@@ -29,15 +29,36 @@ fn matched(text: &str) -> Option<&'static str> {
 }
 
 pub fn signal(value: &Value) -> Option<&'static str> {
-    matched(&value.to_string())
+    match value {
+        Value::String(text) => matched(text),
+        Value::Array(items) => items.iter().find_map(signal),
+        Value::Object(fields) => fields
+            .iter()
+            .find_map(|(key, value)| field_signal(key, value)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => None,
+    }
+}
+
+fn field_signal(key: &str, value: &Value) -> Option<&'static str> {
+    let active = match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+    };
+    if !active {
+        return None;
+    }
+    matched(key).or_else(|| signal(value))
 }
 
 pub fn upgrade(status: u16, bytes: &[u8]) -> Option<MuseError> {
-    let word = serde_json::from_slice(bytes)
-        .ok()
-        .as_ref()
-        .and_then(signal)
-        .or_else(|| matched(&String::from_utf8_lossy(bytes)));
+    let word = match serde_json::from_slice(bytes) {
+        Ok(value) => signal(&value),
+        Err(_) => matched(&String::from_utf8_lossy(bytes)),
+    };
     if let Some(word) = word {
         return Some(MuseError::new("blocked", word));
     }
@@ -75,8 +96,7 @@ pub fn response(status: u16, bytes: &[u8]) -> Result<Value, MuseError> {
         ]
         .iter()
         .filter_map(|key| v.get(*key).map(|field| (*key, field)))
-        .filter(|(_, field)| !field.is_null() && **field != false)
-        .find_map(|(key, field)| matched(key).or_else(|| signal(field)))
+        .find_map(|(key, field)| field_signal(key, field))
         {
             return Err(MuseError::new("blocked", word));
         }

@@ -11,7 +11,6 @@ mod gateway;
 pub(super) mod login;
 mod noise;
 mod refusal;
-mod route;
 mod rpc;
 mod session;
 mod settings;
@@ -71,6 +70,9 @@ impl Provider for Muse {
             });
         }
         let outcome = turn::run(&mut session, &task.prompt, &sink).await;
+        if outcome.is_err() {
+            session.invalidate();
+        }
         if let Err(ProviderError::Blocked { reason }) = &outcome {
             self.latch.raise(reason);
         }

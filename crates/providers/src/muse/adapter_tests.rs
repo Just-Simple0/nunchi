@@ -27,6 +27,7 @@ mod auth;
 mod chat;
 mod guards;
 mod regressions;
+mod round2;
 
 #[derive(Default)]
 struct Backend {
@@ -35,6 +36,7 @@ struct Backend {
     vm_missing: bool,
     session_reply: Option<Value>,
     second_vm: bool,
+    on_hatch: Option<Box<dyn FnOnce() + Send>>,
 }
 
 async fn answer(
@@ -61,8 +63,13 @@ async fn answer(
         headers["cookie"].to_str().unwrap(),
         "hatch_sess=test-cookie" | "hatch_sess=second-cookie"
     ));
+    let access = if headers["cookie"] == "hatch_sess=second-cookie" {
+        "second-access"
+    } else {
+        "test-access"
+    };
     if uri.path() != "/api/auth/check" {
-        assert_eq!(headers["authorization"], "Bearer test-access");
+        assert_eq!(headers["authorization"], format!("Bearer {access}"));
     }
     let reply = match (method.as_str(), uri.path()) {
         ("POST", "/api/auth/check") => {
@@ -70,7 +77,7 @@ async fn answer(
             if let Some((code, body)) = &backend.fail {
                 return (StatusCode::from_u16(*code).unwrap(), body.clone());
             }
-            json!({"access_token":"test-access"})
+            json!({"access_token":access})
         }
         ("GET", "/api/session")
             if backend.second_vm && headers["cookie"] == "hatch_sess=second-cookie" =>
@@ -83,6 +90,9 @@ async fn answer(
         }
         ("GET", "/api/session") => json!({"vm_id":"test-vm","vmName":"server"}),
         ("POST", "/api/hatch/token") => {
+            if let Some(action) = backend.on_hatch.take() {
+                action();
+            }
             if backend.second_vm && headers["cookie"] == "hatch_sess=second-cookie" {
                 return (StatusCode::OK, json!({"token":"other-hatch"}).to_string());
             }
@@ -105,7 +115,7 @@ async fn answer(
 }
 
 struct Rig {
-    hub: Hub,
+    hub: Arc<Hub>,
     muse: Arc<Muse>,
     fake: FakeGateway,
     backend: Arc<Mutex<Backend>>,
@@ -145,11 +155,13 @@ impl Rig {
         let home = tempfile::tempdir().unwrap();
         let muse = Arc::new(Muse::new(settings, store.clone(), home.path()));
         Self {
-            hub: Hub::new(
-                Ledger::open(&nunchi_core::ledger_path(home.path())).unwrap(),
-                vec![muse.clone()],
-            )
-            .unwrap(),
+            hub: Arc::new(
+                Hub::new(
+                    Ledger::open(&nunchi_core::ledger_path(home.path())).unwrap(),
+                    vec![muse.clone()],
+                )
+                .unwrap(),
+            ),
             home,
             muse,
             fake,

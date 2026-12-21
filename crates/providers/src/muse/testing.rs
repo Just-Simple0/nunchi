@@ -20,6 +20,7 @@ use super::wire::{
 type Socket = WebSocketStream<TcpStream>;
 
 pub struct FakeGateway {
+    pub upgrades: std::sync::Mutex<Vec<String>>,
     pub base: String,
     pub public: ServerKey,
     listener: TcpListener,
@@ -62,6 +63,7 @@ impl FakeGateway {
             .generate_keypair()
             .unwrap();
         Self {
+            upgrades: Default::default(),
             base: format!("ws://{}", listener.local_addr().unwrap()),
             public: keys.public.as_slice().try_into().unwrap(),
             listener,
@@ -81,6 +83,10 @@ impl FakeGateway {
         let (tcp, _) = self.listener.accept().await.unwrap();
         let Ok(mut ws) = accept_hdr_async(tcp, |req: &Request, response| {
             assert_eq!(req.uri().path(), "/v1/noise");
+            self.upgrades
+                .lock()
+                .unwrap()
+                .push(req.uri().query().unwrap().into());
             assert_eq!(req.headers()["origin"], "https://muse.ai");
             assert!(req.headers().contains_key("user-agent"));
             Ok(response)
