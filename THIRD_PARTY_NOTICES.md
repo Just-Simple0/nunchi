@@ -14,6 +14,14 @@ in its header.
   - `room.rs`, `turn.rs`: room discovery, delta cursor, `normalize`, `still_working`, card expiry (from `rust/src/core.rs`)
   - `kakao.rs`, `handler.rs`: Kakao PKCE login and redirect scheme handler swap (from `rust/src/api.rs`, `rust/src/handler.rs`)
 
+- Source: https://github.com/fivetaku/oheasy, commit `4017930` (v0.7.1)
+- Used in `crates/providers/src/muse/`:
+  - `mod.rs`: errors, routes and segment encoding (from `rust/src/muse/mod.rs`)
+  - `noise.rs`: Noise XX initiator and transport (from `rust/src/muse/noise.rs`)
+  - `wire.rs`: protobuf fields, chunking and reassembly (from `rust/src/muse/wire.rs`)
+  - `gateway.rs`, `gateway/rpc.rs`: WebSocket upgrade, pin check and RPC (from `rust/src/muse/gateway.rs`)
+  - `testing.rs`, `tests.rs`, `gateway/tests.rs`: loopback responder and protocol tests (from `rust/src/muse/{gateway,noise,wire}.rs`)
+
 ```
 MIT License
 

@@ -1,4 +1,6 @@
 pub mod inbox;
+#[allow(dead_code)] // Until the stage 2 provider consumes the protocol.
+mod muse;
 pub mod pickle;
 pub use pickle::keychain;
 

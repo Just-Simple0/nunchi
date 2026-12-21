@@ -32,6 +32,7 @@ use self::api::Api;
 use self::keychain::SecretStore;
 use self::session::Session;
 pub use self::settings::Settings;
+pub(crate) use self::text::scrub;
 
 pub struct Pickle {
     session: Session,
