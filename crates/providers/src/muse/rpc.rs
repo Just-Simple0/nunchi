@@ -37,6 +37,8 @@ impl Rpc<'_> {
             loop {
                 if route.verb == "POST" || woke {
                     self.session.authorize(self.tokens, self.sink).await?;
+                } else {
+                    super::session::check_route(self.sink).await?;
                 }
                 let (status, _, bytes) = self
                     .gateway
@@ -56,7 +58,10 @@ impl Rpc<'_> {
                     Err(error) if error.kind == "vm_unavailable" && matches!(status, 502 | 503) => {
                         if !woke {
                             self.session.authorize(self.tokens, self.sink).await?;
-                            self.tokens.auth.wake(&self.tokens.access).await?;
+                            self.tokens
+                                .auth
+                                .wake(&self.tokens.access, self.sink)
+                                .await?;
                             woke = true;
                         }
                         sleep(Duration::from_secs(3)).await;

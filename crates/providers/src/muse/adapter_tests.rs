@@ -28,6 +28,7 @@ mod chat;
 mod guards;
 mod regressions;
 mod round2;
+mod round3;
 
 #[derive(Default)]
 struct Backend {

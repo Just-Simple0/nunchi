@@ -2,6 +2,7 @@
 //! MIT License, Copyright (c) 2026 fivetaku. See THIRD_PARTY_NOTICES.md.
 
 mod connection;
+pub(super) use connection::check_route;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -106,7 +107,7 @@ impl Session {
             origin: self.origin(),
         };
         let auth = Auth::new(&self.settings.base, &stored.cookie, &stored.user_agent)?;
-        if let Err(error) = auth.validate().await {
+        if let Err(error) = auth.validate(None).await {
             if let Some(reason) = error.block_reason() {
                 let source = nunchi_core::ipc::block_login(&self.home, "muse", &reason)
                     .await
@@ -147,7 +148,15 @@ impl Session {
         Ok(stored)
     }
 
+    #[cfg(test)]
     pub async fn begin(&mut self) -> Result<(), MuseError> {
+        self.begin_for(None).await
+    }
+
+    async fn begin_for(
+        &mut self,
+        sink: Option<&nunchi_core::provider::EventSink>,
+    ) -> Result<(), MuseError> {
         let stored = match self.load().await {
             Ok(stored) => stored,
             Err(error) => {
@@ -160,17 +169,21 @@ impl Session {
             .as_ref()
             .is_some_and(|t| t.stored == stored && t.expires > Instant::now())
         {
-            self.issue(stored).await?;
+            self.issue(stored, sink).await?;
         }
         Ok(())
     }
 
-    async fn issue(&mut self, stored: Stored) -> Result<(), MuseError> {
+    async fn issue(
+        &mut self,
+        stored: Stored,
+        sink: Option<&nunchi_core::provider::EventSink>,
+    ) -> Result<(), MuseError> {
         self.cached = None;
         let auth = Auth::new(&self.settings.base, &stored.cookie, &stored.user_agent)?;
         let expires = Instant::now() + Duration::from_secs(900);
-        let access = auth.validate().await?;
-        let hatch = auth.hatch(&access).await?;
+        let access = auth.validate(sink).await?;
+        let hatch = auth.hatch(&access, sink).await?;
         self.cached = Some(Tokens {
             auth,
             access,

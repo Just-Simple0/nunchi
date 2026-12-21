@@ -58,6 +58,117 @@ async fn round2_offline_block_waits_for_lock_and_survives_start() {
 
 struct Demo(AtomicUsize);
 
+#[tokio::test]
+async fn repeated_disable_keeps_first_confirmation_in_ledger_and_memory() {
+    for memory in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let socket = socket_path(home);
+        let server = Server::bind(&socket).await.unwrap();
+        let client = Client::new(socket);
+        let provider = Arc::new(Demo(AtomicUsize::new(0)));
+        let ledger = Ledger::open(&ledger_path(home)).unwrap();
+        let db = rusqlite::Connection::open(ledger_path(home)).unwrap();
+        if memory {
+            db.execute_batch(
+                "CREATE TRIGGER reject_block BEFORE INSERT ON routes
+                BEGIN SELECT RAISE(ABORT,'disk full'); END;",
+            )
+            .unwrap();
+        }
+        let hub = Arc::new(Hub::new(ledger, vec![provider.clone()]).unwrap());
+        let (stop, shutdown) = tokio::sync::oneshot::channel();
+        let scenario = async {
+            let first = client
+                .disable_route("demo", "suspended")
+                .await
+                .unwrap()
+                .disabled
+                .unwrap();
+            assert_eq!(
+                first.source,
+                if memory {
+                    BlockSource::Memory
+                } else {
+                    BlockSource::Ledger
+                }
+            );
+            assert_eq!(first.reason, "suspended");
+            let repeated = client.disable_route("demo", "different").await.unwrap();
+            assert_eq!(repeated.disabled.as_ref(), Some(&first));
+            if memory {
+                db.execute_batch("DROP TRIGGER reject_block").unwrap();
+                let repeated = client
+                    .disable_route("demo", "after recovery")
+                    .await
+                    .unwrap();
+                assert_eq!(repeated.disabled.as_ref(), Some(&first));
+            }
+            assert!(
+                client
+                    .enable_route("demo", first.changed_ms - 1)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                client
+                    .enable_route("demo", first.changed_ms)
+                    .await
+                    .unwrap()
+                    .disabled,
+                None
+            );
+            assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+            let next = client
+                .disable_route("demo", "next")
+                .await
+                .unwrap()
+                .disabled
+                .unwrap();
+            assert_eq!(next.reason, "next");
+            assert!(next.changed_ms > first.changed_ms);
+            assert!(client.enable_route("demo", first.changed_ms).await.is_err());
+            stop.send(()).unwrap();
+        };
+        let running = server.run(hub, async { shutdown.await.unwrap() });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (result, ()) = tokio::join!(running, scenario);
+            result.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+}
+
+#[test]
+fn direct_disable_is_idempotent_until_the_original_block_is_confirmed() {
+    let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
+    let block = || {
+        ledger
+            .route_block("demo", Transport::Private)
+            .unwrap()
+            .unwrap()
+    };
+    ledger
+        .disable_route("demo", Transport::Private, "original")
+        .unwrap();
+    let first = block();
+    ledger
+        .disable_route("demo", Transport::Private, "later")
+        .unwrap();
+    assert_eq!(block(), first);
+    assert!(
+        ledger
+            .enable_route("demo", Transport::Private, first.changed_ms)
+            .unwrap()
+    );
+    ledger
+        .disable_route("demo", Transport::Private, "new")
+        .unwrap();
+    assert_eq!(block().reason, "new");
+    assert!(block().changed_ms > first.changed_ms);
+}
+
 #[async_trait]
 impl Provider for Demo {
     fn id(&self) -> &str {

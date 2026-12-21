@@ -6,6 +6,7 @@ mod inbox;
 #[cfg(test)]
 mod migration_tests;
 mod routes;
+pub(crate) use routes::block_ms;
 mod state;
 
 use std::collections::BTreeMap;

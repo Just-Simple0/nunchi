@@ -12,7 +12,8 @@ impl Hub {
 
     pub(crate) async fn disable_route(&self, agent: String, reason: String) -> Result<Route> {
         let _admission = enter(&self.accepting)?;
-        let transport = self.provider(&agent)?.capabilities().transport;
+        // Login can precede registration or target a different transport than the running daemon.
+        let transport = Transport::Private;
         if reason.trim().is_empty() || reason.len() > 80 || reason.chars().any(char::is_control) {
             return Err(Error::Protocol("invalid block reason".into()));
         }
@@ -33,7 +34,7 @@ impl StateStore {
         self.ledger
             .blocking(move |ledger| {
                 Ok(ledger.route_block(&agent, transport)?.is_none()
-                    && !lock(&blocks).contains_key(agent.as_ref()))
+                    && !lock(&blocks).contains_key(&(agent.to_string(), transport.as_str())))
             })
             .await
     }
@@ -41,22 +42,43 @@ impl StateStore {
     pub(super) async fn disable_route(&self, reason: String) {
         let (agent, transport) = (self.agent.clone(), self.transport);
         tracing::warn!(agent = %self.agent, %transport, %reason, "kill switch disabled the route");
+        let blocks = Arc::clone(&self.unrecorded_blocks);
+        let key = (agent.to_string(), transport.as_str());
         let recorded = reason.clone();
-        if let Err(err) = self
+        let result = self
             .ledger
-            .blocking(move |ledger| ledger.disable_route(&agent, transport, &recorded))
-            .await
-        {
+            .blocking(move |ledger| {
+                // Serialize the fallback decision with other reports for this daemon.
+                let mut blocks = lock(&blocks);
+                if blocks.contains_key(&key) {
+                    return Ok(());
+                }
+                if let Err(err) = ledger.disable_route(&agent, transport, &recorded) {
+                    tracing::error!(agent = %agent, %err, "could not persist route block; blocking in memory");
+                    blocks.insert(
+                        key,
+                        RouteBlock {
+                            reason: recorded,
+                            changed_ms: block_ms(),
+                            source: BlockSource::Memory,
+                        },
+                    );
+                }
+                Ok(())
+            })
+            .await;
+        if let Err(err) = result {
             tracing::error!(
                 agent = %self.agent, %err,
                 "could not record the route block; rejecting this agent's tasks until restart"
             );
-            let block = RouteBlock {
-                reason,
-                changed_ms: now_ms(),
-                source: BlockSource::Memory,
-            };
-            lock(&self.unrecorded_blocks).insert(self.agent.to_string(), block);
+            lock(&self.unrecorded_blocks)
+                .entry((self.agent.to_string(), transport.as_str()))
+                .or_insert_with(|| RouteBlock {
+                    reason,
+                    changed_ms: block_ms(),
+                    source: BlockSource::Memory,
+                });
         }
     }
 }

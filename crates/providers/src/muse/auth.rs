@@ -5,6 +5,7 @@
 use std::error::Error as _;
 use std::time::Duration;
 
+use nunchi_core::provider::EventSink;
 use reqwest::{Client, Method, RequestBuilder, Url};
 use serde_json::{Value, json};
 use tokio::time::{sleep, timeout};
@@ -88,17 +89,17 @@ impl Auth {
             .header("Cookie", &self.cookie)
     }
 
-    pub async fn validate(&self) -> Result<Access, MuseError> {
+    pub async fn validate(&self, sink: Option<&EventSink>) -> Result<Access, MuseError> {
         let check = self
             .request(Method::POST, "/api/auth/check")
             .header("Content-Type", "application/json")
             .body("");
-        let response = send(check).await?;
+        let response = send(check, sink).await?;
         let token = field(&response, "access_token").ok_or_else(MuseError::login)?;
         let session = timeout(Duration::from_secs(40), async {
             loop {
                 let request = self.request(Method::GET, "/api/session").bearer_auth(token);
-                match send(request).await {
+                match send(request, sink).await {
                     Ok(v) if field(&v, "vm_id").is_some() => return Ok(v),
                     Ok(_) => {}
                     Err(e) if e.kind == "vm_unavailable" => {}
@@ -123,21 +124,25 @@ impl Auth {
         })
     }
 
-    pub async fn hatch(&self, access: &Access) -> Result<String, MuseError> {
+    pub async fn hatch(
+        &self,
+        access: &Access,
+        sink: Option<&EventSink>,
+    ) -> Result<String, MuseError> {
         let request = self.request(Method::POST,"/api/hatch/token").bearer_auth(&access.token)
             .json(&json!({"vmAddress":format!("wss://{}.metaaivm.com/",access.vm),"vmName":access.name}));
-        let response = send(request).await?;
+        let response = send(request, sink).await?;
         field(&response, "token")
             .map(str::to_owned)
             .ok_or_else(|| MuseError::new("protocol", "missing hatch token"))
     }
 
-    pub async fn wake(&self, access: &Access) -> Result<(), MuseError> {
+    pub async fn wake(&self, access: &Access, sink: &EventSink) -> Result<(), MuseError> {
         let request = self
             .request(Method::POST, "/api/hatch/vm/wake")
             .bearer_auth(&access.token)
             .json(&json!({"vm_id":access.vm,"retry_count":0}));
-        send(request).await.map(|_| ())
+        send(request, Some(sink)).await.map(|_| ())
     }
 
     pub(super) fn credentials<'a>(&'a self, access: &'a Access) -> [&'a str; 2] {
@@ -183,7 +188,10 @@ fn unavailable() -> MuseError {
     MuseError::new("vm_unavailable", "VM not ready")
 }
 
-async fn send(request: RequestBuilder) -> Result<Value, MuseError> {
+async fn send(request: RequestBuilder, sink: Option<&EventSink>) -> Result<Value, MuseError> {
+    if let Some(sink) = sink {
+        super::session::check_route(sink).await?;
+    }
     let mut response = request
         .send()
         .with_subscriber(tracing::subscriber::NoSubscriber::default())

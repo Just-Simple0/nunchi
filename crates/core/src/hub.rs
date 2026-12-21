@@ -9,7 +9,7 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::inbox::{Action, Outcome};
-use crate::ledger::{Ledger, now_ms};
+use crate::ledger::{Ledger, block_ms, now_ms};
 use crate::model::{
     AgentInfo, Approval, BlockSource, Event, HistoryQuery, Route, RouteBlock, Task, Transport,
 };
@@ -28,9 +28,9 @@ pub struct Hub {
     unrecorded_blocks: UnrecordedBlocks,
 }
 
-/// Blocks by agent whose `disable_route` the ledger refused. Their submissions are rejected
+/// Blocks by agent and transport whose `disable_route` the ledger refused. Their submissions are rejected
 /// until a confirmed `enable_route` clears them or the daemon restarts.
-pub(crate) type UnrecordedBlocks = Arc<Mutex<BTreeMap<String, RouteBlock>>>;
+pub(crate) type UnrecordedBlocks = Arc<Mutex<BTreeMap<(String, &'static str), RouteBlock>>>;
 
 impl Hub {
     pub fn new(ledger: Ledger, providers: Vec<Arc<dyn Provider>>) -> Result<Self> {
@@ -82,7 +82,9 @@ impl Hub {
         let provider = self.provider(agent)?;
         let transport = provider.capabilities().transport;
         let inbox = provider.inbox();
-        let unrecorded = lock(&self.unrecorded_blocks).get(agent).cloned();
+        let unrecorded = lock(&self.unrecorded_blocks)
+            .get(&(agent.to_owned(), transport.as_str()))
+            .cloned();
         if let Some(block) = unrecorded {
             return Err(Error::RouteDisabled {
                 agent: agent.to_owned(),
@@ -243,11 +245,12 @@ impl Hub {
         let transport = provider.capabilities().transport;
         let cleared_in_memory = {
             let mut blocks = lock(&self.unrecorded_blocks);
+            let key = (agent.to_owned(), transport.as_str());
             let confirmed = blocks
-                .get(agent)
+                .get(&key)
                 .is_some_and(|block| block.changed_ms == changed_ms);
             if confirmed {
-                blocks.remove(agent);
+                blocks.remove(&key);
             }
             confirmed
         };
@@ -281,7 +284,7 @@ impl Hub {
                     .into_iter()
                     .map(|(agent, transport)| {
                         let disabled = unrecorded
-                            .get(&agent)
+                            .get(&(agent.clone(), transport.as_str()))
                             .cloned()
                             .or_else(|| stored_block(ledger, &agent, transport));
                         Route {

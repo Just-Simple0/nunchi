@@ -15,11 +15,10 @@ impl Session {
         tokens: &Tokens,
         sink: &EventSink,
     ) -> Result<(), MuseError> {
-        check_route(sink).await?;
         if self.load().await? != tokens.stored {
             return Err(MuseError::new("session_changed", "refresh required"));
         }
-        Ok(())
+        check_route(sink).await
     }
 
     pub async fn rpc<'a>(
@@ -30,7 +29,7 @@ impl Session {
         let mut refreshed = false;
         loop {
             check_route(sink).await?;
-            self.begin().await?;
+            self.begin_for(Some(sink)).await?;
             let tokens = self.cached.as_ref().ok_or_else(MuseError::login)?;
             credentials.remember(tokens)?;
             match open(tokens, self, sink).await? {
@@ -59,7 +58,7 @@ impl Session {
     }
 }
 
-async fn check_route(sink: &EventSink) -> Result<(), MuseError> {
+pub(in crate::muse) async fn check_route(sink: &EventSink) -> Result<(), MuseError> {
     if !sink
         .state()
         .route_enabled()
@@ -108,7 +107,7 @@ async fn open(
     let recover = |action| async move {
         session.authorize(tokens, sink).await?;
         match action {
-            Recovery::Wake => tokens.auth.wake(&tokens.access).await,
+            Recovery::Wake => tokens.auth.wake(&tokens.access, sink).await,
             Recovery::Reconnect => Ok(()),
         }
     };
