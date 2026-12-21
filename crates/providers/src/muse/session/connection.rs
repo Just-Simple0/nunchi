@@ -122,7 +122,6 @@ async fn open(
     };
     if pin != Some(remote) {
         let hex: String = remote.iter().map(|b| format!("{b:02x}")).collect();
-        sink.state().set(&key, &hex).await?;
         if let Some(old) = stored {
             events.emit(ProviderEvent::Progress(format!(
                 "서버 키 회전 {}→{}",
@@ -130,6 +129,7 @@ async fn open(
                 &hex[..16]
             )))?;
         }
+        sink.state().set(&key, &hex).await?;
     }
     Ok(Ok(gateway))
 }
