@@ -3,7 +3,7 @@
 use std::io::{BufRead, IsTerminal, Write};
 
 use anyhow::{Context, bail};
-use nunchi_core::ipc::{Client, OfflineLedger};
+use nunchi_core::ipc::Client;
 use nunchi_core::model::{BlockSource, RouteBlock};
 
 use crate::terminal_text;
@@ -42,29 +42,33 @@ fn describe(block: &RouteBlock) -> String {
 }
 
 /// Shows the stored reason and re-enables only after `yes` is typed at a terminal.
-pub async fn enable(home: &std::path::Path, agent: &str) -> anyhow::Result<()> {
+pub async fn enable(client: &Client, agent: &str) -> anyhow::Result<()> {
     if !std::io::stdin().is_terminal() {
         bail!("`nunchi route enable` needs an interactive terminal to confirm; refusing");
     }
-    let offline =
-        OfflineLedger::try_open(home)?.context("stop the daemon before re-enabling a route")?;
-    let providers = nunchi_providers::build(&nunchi_core::config::Config::load(home)?, home)?;
-    let Some(provider) = providers.iter().find(|provider| provider.id() == agent) else {
+    let routes = client.routes().await?;
+    let Some(route) = routes.into_iter().find(|route| route.agent == agent) else {
         bail!("unknown agent `{}`", terminal_text(agent));
     };
-    let transport = provider.capabilities().transport;
-    let Some(block) = offline.ledger().route_block(agent, transport)? else {
+    let Some(block) = route.disabled else {
         bail!(
             "agent `{}` route `{}` is already enabled",
             terminal_text(agent),
-            transport
+            route.transport
         );
     };
-    drop(offline);
+    if block.source == BlockSource::Unreadable {
+        bail!(
+            "agent `{}` route `{}` state is unknown and stays blocked: {}",
+            terminal_text(agent),
+            route.transport,
+            terminal_text(&block.reason)
+        );
+    }
     println!(
         "agent `{}` route `{}` was turned off by the kill switch:\n  {}",
         terminal_text(agent),
-        transport,
+        route.transport,
         describe(&block)
     );
     print!("Re-enable it? Type `yes` to confirm: ");
@@ -78,16 +82,20 @@ pub async fn enable(home: &std::path::Path, agent: &str) -> anyhow::Result<()> {
     if answer.trim() != "yes" {
         bail!("not confirmed; the route stays disabled");
     }
-    let offline = OfflineLedger::try_open(home)?.context("daemon started; route stays disabled")?;
-    if !offline
-        .ledger()
-        .enable_route(agent, transport, block.changed_ms)?
-    {
-        bail!("route changed; the confirmed block was not cleared");
+    let route = client.enable_route(agent, block.changed_ms).await?;
+    match route.disabled {
+        None => println!(
+            "agent `{}` route `{}` enabled",
+            terminal_text(&route.agent),
+            route.transport
+        ),
+        Some(next) => println!(
+            "agent `{}` route `{}`: that block is cleared, but it is still disabled:\n  {}\n\
+             Run `nunchi route enable` again to review it.",
+            terminal_text(&route.agent),
+            route.transport,
+            describe(&next)
+        ),
     }
-    println!(
-        "agent `{}` route `{transport}` enabled",
-        terminal_text(agent)
-    );
     Ok(())
 }

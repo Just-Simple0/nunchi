@@ -19,29 +19,6 @@ pub(super) fn daemon_lock(socket: &Path) -> Result<Option<File>> {
     }
 }
 
-/// Holds the same exclusive lock as Server through the last SQLite operation.
-pub struct OfflineLedger {
-    ledger: Ledger,
-    _lock: File,
-}
-
-impl OfflineLedger {
-    pub fn try_open(home: &Path) -> Result<Option<Self>> {
-        prepare_home(home)?;
-        let Some(lock) = daemon_lock(&socket_path(home))? else {
-            return Ok(None);
-        };
-        Ok(Some(Self {
-            ledger: Ledger::open(&ledger_path(home))?,
-            _lock: lock,
-        }))
-    }
-
-    pub fn ledger(&self) -> &Ledger {
-        &self.ledger
-    }
-}
-
 /// A missing socket alone does not prove the daemon has stopped writing.
 pub async fn block_login(home: &Path, agent: &str, reason: &str) -> Result<BlockSource> {
     let client = Client::new(socket_path(home));
@@ -59,12 +36,15 @@ pub async fn block_login(home: &Path, agent: &str, reason: &str) -> Result<Block
             }
             let (home, agent, reason) = (home.to_owned(), agent.to_owned(), reason.to_owned());
             let recorded = tokio::task::spawn_blocking(move || -> Result<bool> {
-                let Some(offline) = OfflineLedger::try_open(&home)? else {
+                prepare_home(&home)?;
+                let Some(_lock) = daemon_lock(&socket_path(&home))? else {
                     return Ok(false);
                 };
-                offline
-                    .ledger
-                    .disable_route(&agent, Transport::Private, &reason)?;
+                Ledger::open(&ledger_path(&home))?.disable_route(
+                    &agent,
+                    Transport::Private,
+                    &reason,
+                )?;
                 Ok(true)
             })
             .await

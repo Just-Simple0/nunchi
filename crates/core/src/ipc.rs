@@ -1,11 +1,9 @@
 //! Daemon IPC: one newline-delimited JSON request and one reply per Unix-socket connection.
-mod client;
+
 mod offline;
-mod server;
-pub use client::Client;
+
+pub use offline::block_login;
 use offline::daemon_lock;
-pub use offline::{OfflineLedger, block_login};
-pub use server::Server;
 use std::fs::{File, Permissions, TryLockError};
 use std::future::Future;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -58,6 +56,12 @@ pub enum Request {
         agent: String,
         reason: String,
     },
+    /// Re-enables a route the kill switch turned off. Only the CLI's interactive
+    /// confirmation sends this; MCP must never expose it.
+    EnableRoute {
+        agent: String,
+        changed_ms: i64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +84,157 @@ struct Envelope<T> {
     body: T,
 }
 
+pub struct Server {
+    listener: UnixListener,
+    path: PathBuf,
+    socket: std::fs::Metadata,
+    _lock: File,
+}
+
+fn remove_same_socket(path: &Path, original: &std::fs::Metadata) -> std::io::Result<()> {
+    let current = std::fs::symlink_metadata(path)?;
+    if current.file_type().is_socket()
+        && current.dev() == original.dev()
+        && current.ino() == original.ino()
+    {
+        std::fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+impl Server {
+    pub async fn bind(path: &Path) -> Result<Self> {
+        let lock = daemon_lock(path)?
+            .ok_or_else(|| Error::Config("a daemon is already running".into()))?;
+        if let Ok(existing) = std::fs::symlink_metadata(path) {
+            if !existing.file_type().is_socket() {
+                return Err(Error::Config(format!("not a socket: {}", path.display())));
+            }
+            match UnixStream::connect(path).await {
+                Ok(_) => {
+                    return Err(Error::Config(format!(
+                        "a daemon is already listening on {}",
+                        path.display()
+                    )));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
+                    remove_same_socket(path, &existing)?;
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let listener = UnixListener::bind(path)?;
+        let socket = std::fs::symlink_metadata(path)?;
+        std::fs::set_permissions(path, Permissions::from_mode(0o600))?;
+        Ok(Self {
+            listener,
+            path: path.to_owned(),
+            socket,
+            _lock: lock,
+        })
+    }
+
+    pub async fn run(self, hub: Arc<Hub>, shutdown: impl Future<Output = ()>) -> Result<()> {
+        tokio::pin!(shutdown);
+        let mut handlers = JoinSet::new();
+        let sweep = hub.sweep_inboxes();
+        tokio::pin!(sweep);
+        loop {
+            tokio::select! {
+                biased;
+                () = &mut shutdown => break,
+                () = &mut sweep => break,
+                finished = handlers.join_next(), if !handlers.is_empty() => {
+                    if let Some(Err(err)) = finished {
+                        tracing::warn!(%err, "ipc handler failed");
+                    }
+                }
+                accepted = self.listener.accept() => match accepted {
+                    Ok((stream, _)) => {
+                        let hub = hub.clone();
+                        handlers.spawn(async move {
+                            if let Err(err) = handle(&hub, stream).await {
+                                tracing::warn!(%err, "ipc connection failed");
+                            }
+                        });
+                    }
+                    Err(err) => tracing::warn!(%err, "could not accept ipc connection"),
+                },
+            }
+        }
+        drop(self.listener);
+        hub.close().await;
+        handlers.shutdown().await;
+        let reconciled = hub.fail_interrupted_tasks().await;
+        match remove_same_socket(&self.path, &self.socket) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+        drop(self._lock);
+        reconciled
+    }
+}
+
+async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
+    let (mut read, mut write) = stream.into_split();
+    let mut line = Vec::new();
+    if BufReader::new((&mut read).take(const { MAX_REQUEST_BYTES as u64 }))
+        .read_until(b'\n', &mut line)
+        .await?
+        == 0
+    {
+        return Ok(());
+    }
+    let reply = if !line.ends_with(b"\n") {
+        Reply::Error(if line.len() == MAX_REQUEST_BYTES {
+            format!("request exceeds {MAX_REQUEST_BYTES} bytes")
+        } else {
+            "request must end with a newline".into()
+        })
+    } else {
+        match serde_json::from_slice::<Envelope<&RawValue>>(&line) {
+            Ok(envelope) if envelope.v != PROTOCOL_VERSION => Reply::Error(format!(
+                "unsupported protocol version {} (daemon speaks {PROTOCOL_VERSION})",
+                envelope.v
+            )),
+            Ok(envelope) => match serde_json::from_str(envelope.body.get()) {
+                Ok(request) => dispatch(hub, request).await,
+                Err(err) => Reply::Error(format!("malformed request: {err}")),
+            },
+            Err(err) => Reply::Error(format!("malformed request: {err}")),
+        }
+    };
+    let mut bytes = encode_line(&reply)?;
+    if bytes.len() > MAX_REPLY_BYTES {
+        let message = match reply {
+            Reply::History(_) => Error::HistoryTooLarge.to_string(),
+            Reply::Task(_)
+            | Reply::Inbox(_)
+            | Reply::Agents(_)
+            | Reply::Approvals(_)
+            | Reply::Routes(_)
+            | Reply::Route(_)
+            | Reply::Error(_) => {
+                format!("reply exceeds {MAX_REPLY_BYTES} bytes")
+            }
+        };
+        bytes = encode_line(&Reply::Error(message))?;
+    }
+    write.write_all(&bytes).await?;
+    write.shutdown().await?;
+    if !line.ends_with(b"\n") && line.len() == MAX_REQUEST_BYTES {
+        // Let a peer finish writing its frame without a broken pipe masking the error.
+        let mut discard = [0; 8192];
+        loop {
+            let n = read.read(&mut discard).await?;
+            if n == 0 || discard[..n].contains(&b'\n') {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn dispatch(hub: &Hub, request: Request) -> Reply {
     let reply = match request {
         Request::Agents {} => Ok(Reply::Agents(hub.agents())),
@@ -99,8 +254,149 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
         Request::DisableRoute { agent, reason } => {
             hub.disable_route(agent, reason).await.map(Reply::Route)
         }
+        Request::EnableRoute { agent, changed_ms } => {
+            hub.enable_route(&agent, changed_ms).await.map(Reply::Route)
+        }
     };
     reply.unwrap_or_else(|err| Reply::Error(err.to_string()))
+}
+
+#[derive(Debug, Clone)]
+pub struct Client {
+    socket: PathBuf,
+}
+
+impl Client {
+    pub fn new(socket: PathBuf) -> Self {
+        Self { socket }
+    }
+
+    pub async fn agents(&self) -> Result<Vec<AgentInfo>> {
+        match self.call(&Request::Agents {}).await? {
+            Reply::Agents(agents) => Ok(agents),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn ask(&self, agent: &str, prompt: &str) -> Result<Task> {
+        self.task_reply(&Request::Ask {
+            agent: agent.to_owned(),
+            prompt: prompt.to_owned(),
+        })
+        .await
+    }
+
+    pub async fn status(&self, task_id: &str) -> Result<Task> {
+        self.task_reply(&Request::Status {
+            task_id: task_id.to_owned(),
+        })
+        .await
+    }
+
+    pub async fn wait(&self, task_id: &str, timeout: Duration) -> Result<Task> {
+        let timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
+        self.task_reply(&Request::Wait {
+            task_id: task_id.to_owned(),
+            timeout_ms,
+        })
+        .await
+    }
+
+    pub async fn inbox(&self, agent: &str, action: Action) -> Result<Outcome> {
+        let request = Request::Inbox {
+            agent: agent.to_owned(),
+            action,
+        };
+        match self.call(&request).await? {
+            Reply::Inbox(result) => Ok(result),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn history(&self, query: HistoryQuery) -> Result<Vec<Event>> {
+        match self.call(&Request::History(query)).await? {
+            Reply::History(events) => Ok(events),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn approvals(&self, all: bool) -> Result<Vec<Approval>> {
+        match self.call(&Request::Approvals { all }).await? {
+            Reply::Approvals(approvals) => Ok(approvals),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn routes(&self) -> Result<Vec<Route>> {
+        match self.call(&Request::Routes {}).await? {
+            Reply::Routes(routes) => Ok(routes),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn disable_route(&self, agent: &str, reason: &str) -> Result<Route> {
+        let request = Request::DisableRoute {
+            agent: agent.to_owned(),
+            reason: reason.to_owned(),
+        };
+        match self.call(&request).await? {
+            Reply::Route(route) => Ok(route),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn enable_route(&self, agent: &str, changed_ms: i64) -> Result<Route> {
+        let request = Request::EnableRoute {
+            agent: agent.to_owned(),
+            changed_ms,
+        };
+        match self.call(&request).await? {
+            Reply::Route(route) => Ok(route),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    async fn task_reply(&self, request: &Request) -> Result<Task> {
+        match self.call(request).await? {
+            Reply::Task(task) => Ok(task),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    async fn call(&self, request: &Request) -> Result<Reply> {
+        let bytes = encode_line(request)?;
+        if bytes.len() > MAX_REQUEST_BYTES {
+            return Err(Error::Protocol(format!(
+                "request exceeds {MAX_REQUEST_BYTES} bytes"
+            )));
+        }
+        let stream = UnixStream::connect(&self.socket)
+            .await
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+                    Error::DaemonUnavailable(self.socket.display().to_string())
+                }
+                _ => err.into(),
+            })?;
+        let (read, mut write) = stream.into_split();
+        write.write_all(&bytes).await?;
+
+        let mut line = String::new();
+        BufReader::new(read.take(const { MAX_REPLY_BYTES as u64 }))
+            .read_line(&mut line)
+            .await?;
+        let envelope: Envelope<&RawValue> = serde_json::from_str(&line).map_err(protocol_error)?;
+        if envelope.v != PROTOCOL_VERSION {
+            return Err(Error::Protocol(format!(
+                "daemon speaks protocol {}, this client speaks {PROTOCOL_VERSION}",
+                envelope.v
+            )));
+        }
+        match serde_json::from_str(envelope.body.get()).map_err(protocol_error)? {
+            Reply::Error(message) => Err(Error::Remote(message)),
+            reply => Ok(reply),
+        }
+    }
 }
 
 fn encode_line<T: Serialize>(body: &T) -> Result<Vec<u8>> {
@@ -115,4 +411,8 @@ fn encode_line<T: Serialize>(body: &T) -> Result<Vec<u8>> {
 
 fn protocol_error(err: serde_json::Error) -> Error {
     Error::Protocol(err.to_string())
+}
+
+fn unexpected(reply: &Reply) -> Error {
+    Error::Protocol(format!("unexpected reply: {reply:?}"))
 }

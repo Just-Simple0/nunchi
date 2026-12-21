@@ -112,14 +112,12 @@ nunchi approvals        # 대기 중인 승인 요청. --all이면 answered·exp
                         # closed는 작업이 끝날 때(실패·완료·재시작 중단) 아직 pending이던 승인이야. 끝난 작업의 늦은 이벤트는 history에만 남아.
 nunchi route list       # 비서별 현재 경로와 kill switch 상태(disabled면 시각과 사유가 나와)
                         # 원장에 못 쓴 메모리 차단도 disabled로 나오고 "not persisted"가 붙어. 원장을 못 읽으면 unknown이고 submit을 거절해.
+nunchi route enable echo  # 꺼진 경로만 켤 수 있어. 대화형 TTY에서 사유를 보여 주고 `yes`를 입력해야 해.
+                          # 표준 입력이 TTY가 아니면 거절해. 켜져 있으면 "already enabled"로 종료 코드 1이야.
 kill -TERM "$pid"
 wait "$pid"
 test ! -e "$NUNCHI_HOME/nunchi.sock"
 nunchi agents  # 데몬이 없어서 "daemon is not running"과 종료 코드 1이 나와야 해.
-# 경로를 다시 켜려면 데몬을 먼저 멈춰. 원장에 기록된 차단만 해제할 수 있어.
-# nunchi route enable <agent>  # 사람이 TTY에서 사유를 확인하고 `yes`를 입력해. 그 뒤 데몬을 다시 시작해.
-# 실행 중인 데몬이 있거나 표준 입력이 TTY가 아니면 거절해. 메모리 전용 차단은 재시작하면 사라져.
-# IPC의 disable_route는 로그인 차단을 기록할 때만 써. 활성화 IPC는 없고 MCP는 어느 쪽도 노출하지 않아.
 
 # MCP 서버: nunchi mcp는 stdio로 MCP를 말해. stdout은 프로토콜 전용이고 로그는 stderr로 가.
 # 도구는 데몬이 떠 있어야 동작해. 서버 자체는 데몬 없이도 뜨고, 그때 도구 호출은
