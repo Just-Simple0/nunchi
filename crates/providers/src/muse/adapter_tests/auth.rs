@@ -1,6 +1,38 @@
 use super::*;
 use crate::muse::auth::clean_cookie;
 
+#[tokio::test]
+async fn interrupted_auth_body_is_network_without_blocking() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let rig = Rig::new("").await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let origin = format!("http://{addr}");
+    rig.muse.queue.lock().await.settings.base = origin.parse().unwrap();
+    let mut stored: Value =
+        serde_json::from_str(&rig.store.get(&rig.account).unwrap().unwrap()).unwrap();
+    stored["origin"] = json!(origin);
+    rig.store
+        .set(&format!("muse-session@{addr}"), &stored.to_string())
+        .unwrap();
+    let server = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(stream.read_u8().await.unwrap());
+        }
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 80\r\n\r\n{\"warning\":")
+            .await
+            .unwrap();
+        stream.shutdown().await.unwrap();
+    };
+    let (done, ()) = super::super::tests::paired(run(&rig.hub), server).await;
+    assert!(done.error.unwrap().starts_with("network:"));
+    assert_eq!(rig.hub.routes().await.unwrap()[0].disabled, None);
+}
+
 #[test]
 fn paste_keeps_only_one_nonempty_session_cookie() {
     assert_eq!(

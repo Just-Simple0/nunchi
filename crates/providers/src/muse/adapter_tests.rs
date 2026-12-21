@@ -26,6 +26,8 @@ use crate::keychain::{MemoryStore, SecretStore};
 mod auth;
 mod chat;
 mod guards;
+mod limits;
+mod migration;
 mod regressions;
 mod round2;
 mod round3;

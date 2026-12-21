@@ -2,11 +2,11 @@
 //! resources) at 4017930. MIT License, Copyright (c) 2026 fivetaku.
 //! See THIRD_PARTY_NOTICES.md.
 
-use nunchi_core::provider::{EventSink, ProviderError, ProviderEvent, StateStore};
+use nunchi_core::provider::{ProviderError, ProviderEvent, StateStore};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::budget::{ReplyBudget, emit};
+use super::budget::{ReplyBudget, TaskEvents};
 use super::routes::{CHAT_HISTORY, CHAT_STREAM};
 use super::rpc::Rpc;
 use super::{MuseError, refusal};
@@ -121,9 +121,9 @@ impl Chat {
     pub async fn send(
         rpc: &mut Rpc<'_>,
         prompt: &str,
-        sink: &EventSink,
+        sink: &mut TaskEvents<'_>,
     ) -> Result<Self, ProviderError> {
-        let state = sink.state();
+        let state = sink.hub.state();
         let (cursor_key, previous) = rpc.tokens.vm_state(state, "cursor").await?;
         let previous = previous
             .map(|s| s.parse::<u64>())
@@ -135,19 +135,23 @@ impl Chat {
             if base < after {
                 return Err(ProviderError::Failed("Muse history moved backwards".into()));
             }
-            if base > after.saturating_add(1) {
-                events = history(rpc, 30).await?;
-                base = base.max(events.last().map_or(0, |e| e.0));
-            }
             events.retain(|(seq, _)| *seq > after);
         }
         check_pushes(&events, state, &cursor_key)?;
+        if let Some(after) = previous
+            && base > after.saturating_add(1)
+        {
+            events = history(rpc, 30).await?;
+            base = base.max(events.last().map_or(0, |e| e.0));
+            events.retain(|(seq, _)| *seq > after);
+            check_pushes(&events, state, &cursor_key)?;
+        }
         let mut cursor = previous.unwrap_or(base);
         if previous.is_some() {
             for (seq, event) in events {
                 match classify(&event) {
                     Message::Complete => late(rpc, &event, sink)?,
-                    Message::Push => emit(sink, ProviderEvent::Progress(text(rpc, &event)))?,
+                    Message::Push => sink.emit(ProviderEvent::Progress(text(rpc, &event)))?,
                     Message::Streaming => break,
                     Message::User | Message::Other => {}
                 }
@@ -175,10 +179,14 @@ impl Chat {
         })
     }
 
-    pub async fn poll(&mut self, rpc: &mut Rpc<'_>, sink: &EventSink) -> Result<(), ProviderError> {
+    pub async fn poll(
+        &mut self,
+        rpc: &mut Rpc<'_>,
+        sink: &mut TaskEvents<'_>,
+    ) -> Result<(), ProviderError> {
         let mut events = history(rpc, 30).await?;
         events.retain(|(seq, _)| *seq > self.cursor);
-        check_pushes(&events, sink.state(), &self.cursor_key)?;
+        check_pushes(&events, sink.hub.state(), &self.cursor_key)?;
         let start = self.cursor;
         for (seq, event) in events {
             self.changed = Instant::now();
@@ -191,16 +199,13 @@ impl Chat {
                 Message::User if seq <= self.baseline => {}
                 Message::User => {
                     if self.sent.is_none() || self.sent.as_ref() != field(&event, "message_id") {
-                        emit(
-                            sink,
-                            ProviderEvent::Progress(format!(
-                                "[앱에서 보낸 글] {}",
-                                text(rpc, &event)
-                            )),
-                        )?;
+                        sink.emit(ProviderEvent::Progress(format!(
+                            "[앱에서 보낸 글] {}",
+                            text(rpc, &event)
+                        )))?;
                     }
                 }
-                Message::Push => emit(sink, ProviderEvent::Progress(text(rpc, &event)))?,
+                Message::Push => sink.emit(ProviderEvent::Progress(text(rpc, &event)))?,
                 Message::Complete if seq <= self.baseline => late(rpc, &event, sink)?,
                 Message::Complete => {
                     self.budget.append(text(rpc, &event), files(rpc, &event))?;
@@ -210,7 +215,8 @@ impl Chat {
             self.cursor = seq;
         }
         if self.cursor != start {
-            sink.state()
+            sink.hub
+                .state()
                 .set(&self.cursor_key, &self.cursor.to_string())
                 .await?;
         }
@@ -225,13 +231,13 @@ impl Chat {
     }
 }
 
-fn late(rpc: &Rpc<'_>, event: &Value, sink: &EventSink) -> Result<(), ProviderError> {
+fn late(rpc: &Rpc<'_>, event: &Value, sink: &mut TaskEvents<'_>) -> Result<(), ProviderError> {
     let mut parts = vec![text(rpc, event)];
     parts.extend(files(rpc, event));
-    emit(
-        sink,
-        ProviderEvent::Progress(format!("[이전 작업의 늦은 답] {}", parts.join("\n"))),
-    )
+    sink.emit(ProviderEvent::Progress(format!(
+        "[이전 작업의 늦은 답] {}",
+        parts.join("\n")
+    )))
 }
 
 fn check_pushes(events: &Events, state: &StateStore, key: &str) -> Result<(), ProviderError> {

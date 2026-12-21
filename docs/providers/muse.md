@@ -92,7 +92,8 @@ oheasy `skills/oheasy/references/protocol.md`에는 Pickle만 나와. Muse 프�
   늦은 답은 Pickle처럼 다음 작업이 `[이전 작업의 늦은 답]` Progress로 남겨.
 - 파일: 답에 딸린 `sandbox://workspace/…` 주소는 답 끝에 목록으로만 적어. 내려받기(`/media/raw/workspace/…`)는 이번 범위가 아니야. 그래서 `files=false`야.
 - 응답 본문은 신뢰할 수 없는 데이터야. 제어문자를 지우고 토큰을 가린 뒤 원장에 써. MCP로 내보낼 때는 기존 울타리(fence)를 거쳐.
-- 최종 답을 포함해 이벤트 하나의 텍스트는 256 KiB까지야. 작업 중 모으는 답과 파일 목록은 구분자 포함 1 MiB, 합계 1,024개까지야.
+- 최종 답을 포함해 이벤트 하나의 텍스트는 256 KiB까지야. 진행 알림과 승인 요청·해제는 한 작업에서 합계 8 MiB, 2,048건까지야.
+  작업 중 모으는 답과 파일 목록은 구분자 포함 1 MiB, 합계 1,024개까지야.
   승인이 열리거나 닫혀도 누적량은 초기화하지 않아. 한도를 넘으면 작업이 실패해.
 
 ## 5. 승인 카드
@@ -100,6 +101,7 @@ oheasy `skills/oheasy/references/protocol.md`에는 Pickle만 나와. Muse 프�
   oheasy는 이 승인을 채팅이 아니라 sentinel 서비스 `GET /approvals`(응답 약 123 KB)에서 15초마다 읽어.
 - 감지: `status == "pending"`이고 만료(`request_expires_at_ms`)되지 않은 항목을 `ProviderEvent::Approval`로 기록해(kind `card`, 작업 상태 `awaiting_approval`).
   key는 `approval_id`야(형식이 맞지 않으면 Pickle처럼 `h-` 해시). 질문은 `permission_question.text`·`action_description`·`short_explanation`을 합치고, 선택지는 `decision_options`의 `label_text`를 써.
+  정리한 뒤 빈 선택지는 빼고, 남은 선택지가 16개를 넘으면 작업이 실패해.
   목록에서 사라지거나 pending이 아니게 되면 `ApprovalResolved`를 남기고, 만료되면 expired로 남겨.
 - **응답은 만들지 않아.** `POST /approvals/{id}/decide`는 구현하지 않아. 사람이 Muse 앱이나 웹에서 직접 답해.
   (AGENTS.md 보안 규칙. CLI 응답은 P7 승인함과 같이 설계하고, MCP에는 앞으로도 목록 조회만 둬.)
@@ -122,7 +124,8 @@ oheasy가 분류하는 오류는 `login_required`(401), `forbidden`(403), `unaut
 | 게이트웨이 `unauthorized`·`refused` | 토큰 낡음(허용 목록) | hatch 토큰을 한 번 다시 받아 재시도. 또 실패하면 인증 필요로 처리 |
 | `vm_unavailable`, 502/503/504 | 일시 장애(허용 목록) | 3절의 연결·GET 조건에서만 재시도. POST는 재전송하지 않아 |
 | 403인데 본문이 없거나 단어가 없음 | **정지 신호(fail-closed)** | 경로를 꺼. 사람이 확인해 보고 헤더나 UA 불일치였으면 `route enable` |
-| 401·403·423·429·451 중 위 목록에 없는 것, 인증 2xx인데 JSON이 아닌 본문 | 정지 신호(fail-closed) | 경로를 꺼 |
+| 401·403·423·429·451 중 위 목록에 없는 것, 인증 2xx 본문이 1 MiB를 넘거나 끝까지 읽었는데 JSON이 아닌 경우 | 정지 신호(fail-closed) | 경로를 꺼 |
+| 인증 2xx 본문을 읽다가 연결이 끊김 | `network` | 작업만 실패하고 경로는 켜 둬 |
 | `tls_cert`, `strict_pin`에서 `pin_mismatch` | 보안 이상 | 경로를 끄고 사람이 확인 |
 | CAPTCHA나 추가 인증 요구(체크포인트 페이지) | 로그인 차단 | 경로를 끄고 사람이 확인 |
 | 와이어 형식 깨짐(protobuf 해석 실패, `chat_events` 없음) | 프로토콜 깨짐 | 작업 실패. 1일 안에 복구하지 못하면 사람이 전환 결정(`docs/plan.md` 규칙 3) |
@@ -157,7 +160,7 @@ transport = "private"
 - 음성 경로: TLS 인증서 오류가 반드시 실패하는지(자체 서명 서버), 오류와 로그에 토큰·쿠키·접속 URL이 없는지.
 - 실계정 검증(완료 조건): 사용자가 `nunchi login muse`로 쿠키를 넣고 `nunchi ask --wait muse "…"` → 원장에 답이 기록되는지 확인해.
   MCP `send_task` → `get_result`도 한 번 돌려 봐. 그때 함께 확인할 것: 정지나 경고 응답의 실제 모양,
-  `reply_to_message_id` 짝짓기, hatch 토큰 실제 수명, 승인 목록의 모양.
+  `reply_to_message_id` 짝짓기, hatch 토큰 실제 수명, VM 깨우기(`/api/hatch/vm/wake`) 응답 형식과 본문 구조, 승인 목록의 모양.
   승인을 확인할 때는 부작용이 없는 작업만 써. 열린 승인이 있는 동안 일반 채팅을 승인 응답으로 해석하지 않는지 실계정에서 확인해.
 
 ## 9. 대체 경로 (이번 범위 아님)

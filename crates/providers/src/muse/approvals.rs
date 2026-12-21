@@ -6,11 +6,11 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nunchi_core::model::{ApprovalKind, ApprovalOutcome};
-use nunchi_core::provider::{ApprovalRequest, EventSink, ProviderError, ProviderEvent};
+use nunchi_core::provider::{ApprovalRequest, ProviderError, ProviderEvent};
 use serde_json::Value;
 use tokio::time::Instant;
 
-use super::{routes::APPROVALS, rpc::Rpc};
+use super::{budget::TaskEvents, routes::APPROVALS, rpc::Rpc};
 use crate::pickle::card_key;
 
 pub struct Approvals {
@@ -51,7 +51,7 @@ async fn fetch(rpc: &mut Rpc<'_>) -> Result<Snapshot, ProviderError> {
             Some("pending") => {
                 snapshot
                     .pending
-                    .insert(key.clone(), request(rpc, item, key));
+                    .insert(key.clone(), request(rpc, item, key)?);
                 continue;
             }
             Some("superseded" | "cancelled" | "canceled") => ApprovalOutcome::Superseded,
@@ -63,7 +63,8 @@ async fn fetch(rpc: &mut Rpc<'_>) -> Result<Snapshot, ProviderError> {
     Ok(snapshot)
 }
 
-fn request(rpc: &Rpc<'_>, item: &Value, key: String) -> ApprovalRequest {
+fn request(rpc: &Rpc<'_>, item: &Value, key: String) -> Result<ApprovalRequest, ProviderError> {
+    const MAX_OPTIONS: usize = 16;
     let display = &item["display"];
     let pick = |keys: &[&str]| keys.iter().find_map(|k| display[*k].as_str());
     let question = [
@@ -76,7 +77,7 @@ fn request(rpc: &Rpc<'_>, item: &Value, key: String) -> ApprovalRequest {
     .filter(|s| !s.is_empty())
     .collect::<Vec<_>>()
     .join("\n");
-    let options = item["decision_options"]
+    let options: Vec<_> = item["decision_options"]
         .as_array()
         .into_iter()
         .flatten()
@@ -87,17 +88,27 @@ fn request(rpc: &Rpc<'_>, item: &Value, key: String) -> ApprovalRequest {
                 .or_else(|| o["kind"].as_str())
         })
         .map(|label| rpc.text(label))
+        .filter(|label| !label.is_empty())
+        .take(MAX_OPTIONS + 1)
         .collect();
-    ApprovalRequest {
+    if options.len() > MAX_OPTIONS {
+        return Err(ProviderError::Failed(format!(
+            "Muse approval exceeds {MAX_OPTIONS} options"
+        )));
+    }
+    Ok(ApprovalRequest {
         key,
         kind: ApprovalKind::Card,
         question: rpc.text(&question.replace("{assistant}", "뮤즈")),
         options,
-    }
+    })
 }
 
 impl Approvals {
-    pub async fn baseline(rpc: &mut Rpc<'_>, sink: &EventSink) -> Result<Self, ProviderError> {
+    pub async fn baseline(
+        rpc: &mut Rpc<'_>,
+        sink: &mut TaskEvents<'_>,
+    ) -> Result<Self, ProviderError> {
         let pending = fetch(rpc).await?.pending;
         if !pending.is_empty() {
             sink.emit(ProviderEvent::Progress(format!(
@@ -105,7 +116,7 @@ impl Approvals {
                 pending.len()
             )))?;
             for request in pending.into_values() {
-                super::budget::emit(sink, ProviderEvent::Approval(request))?;
+                sink.emit(ProviderEvent::Approval(request))?;
             }
             return Err(ProviderError::Failed(
                 "pending approval: answer it in the Muse app".into(),
@@ -119,7 +130,7 @@ impl Approvals {
     pub async fn poll(
         &mut self,
         rpc: &mut Rpc<'_>,
-        sink: &EventSink,
+        sink: &mut TaskEvents<'_>,
         ttl: Duration,
     ) -> Result<bool, ProviderError> {
         let snapshot = fetch(rpc).await?;
@@ -143,7 +154,7 @@ impl Approvals {
         for (key, request) in snapshot.pending {
             if let std::collections::btree_map::Entry::Vacant(slot) = self.open.entry(key) {
                 slot.insert(Instant::now() + ttl);
-                super::budget::emit(sink, ProviderEvent::Approval(request))?;
+                sink.emit(ProviderEvent::Approval(request))?;
                 changed = true;
             }
         }
@@ -154,7 +165,7 @@ impl Approvals {
         self.open.values().copied().min()
     }
 
-    pub fn timeout(&self, sink: &EventSink) -> Result<(), ProviderError> {
+    pub fn timeout(&self, sink: &mut TaskEvents<'_>) -> Result<(), ProviderError> {
         for (key, expires) in &self.open {
             if *expires <= Instant::now() {
                 sink.emit(ProviderEvent::ApprovalResolved {

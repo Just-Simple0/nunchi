@@ -1,13 +1,13 @@
 //! A single serialized turn. Never leave a background poller after timeout.
-use nunchi_core::provider::{EventSink, ProviderError, ProviderEvent};
+use nunchi_core::provider::{ProviderError, ProviderEvent};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-use super::{approvals::Approvals, chat::Chat, session::Session};
+use super::{approvals::Approvals, budget::TaskEvents, chat::Chat, session::Session};
 
 pub async fn run(
     session: &mut Session,
     prompt: &str,
-    sink: &EventSink,
+    sink: &mut TaskEvents<'_>,
 ) -> Result<(), ProviderError> {
     let mut credentials = super::session::TurnCredentials::default();
     let mut rpc = session.rpc(sink, &mut credentials).await?;
@@ -53,7 +53,7 @@ pub async fn run(
         } else if let Some(reply) = reply
             && cards.deadline().is_none()
         {
-            return super::budget::emit(sink, ProviderEvent::Reply(reply));
+            return sink.emit(ProviderEvent::Reply(reply));
         }
     }
 }

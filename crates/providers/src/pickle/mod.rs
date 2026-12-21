@@ -80,7 +80,7 @@ impl Provider for Pickle {
     }
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
-        let _turn = serial(&self.queue, &sink).await?;
+        let _turn = serial(&self.queue, |event| sink.emit(event)).await?;
         if let Some(reason) = self.latch.reason() {
             return Err(ProviderError::Blocked {
                 reason: format!("not sent: an earlier Pickle task hit a block signal ({reason})"),
@@ -123,12 +123,12 @@ impl Latch {
 
 pub(crate) async fn serial<'a, T>(
     queue: &'a tokio::sync::Mutex<T>,
-    sink: &EventSink,
+    emit: impl FnOnce(ProviderEvent) -> Result<(), ProviderError>,
 ) -> Result<tokio::sync::MutexGuard<'a, T>, ProviderError> {
     match queue.try_lock() {
         Ok(turn) => Ok(turn),
         Err(_) => {
-            sink.emit(ProviderEvent::Progress("앞 작업 대기 중".into()))?;
+            emit(ProviderEvent::Progress("앞 작업 대기 중".into()))?;
             Ok(queue.lock().await)
         }
     }

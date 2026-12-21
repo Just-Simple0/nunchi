@@ -187,22 +187,24 @@ async fn oversized_history_and_approval_heads_fail_before_post() {
 
 #[tokio::test]
 async fn unavailable_post_is_never_replayed() {
-    let rig = Rig::new("").await;
-    let mut posts = 0;
-    let done = rig
-        .run(|path, b| {
-            if path == "/chat/stream" {
-                posts += 1;
-                if posts == 1 {
-                    return (502, json!({}));
+    for status in [502, 503] {
+        let rig = Rig::new("").await;
+        let mut posts = 0;
+        let done = rig
+            .run(|path, b| {
+                if path == "/chat/stream" {
+                    posts += 1;
+                    if posts == 1 {
+                        return (status, json!({}));
+                    }
                 }
-            }
-            normal(path, b)
-        })
-        .await;
-    assert_eq!(posts, 1);
-    assert_eq!(rig.count("/api/hatch/vm/wake"), 0);
-    assert!(done.error.unwrap().contains("vm_unavailable"));
+                normal(path, b)
+            })
+            .await;
+        assert_eq!(posts, 1);
+        assert_eq!(rig.count("/api/hatch/vm/wake"), 0);
+        assert!(done.error.unwrap().contains("vm_unavailable"));
+    }
 }
 
 #[tokio::test]
@@ -227,10 +229,15 @@ async fn login_timeout_preserves_original_block_reason() {
 }
 
 #[tokio::test]
-async fn non_json_auth_success_disables_route() {
-    let rig = Rig::new("").await;
-    rig.backend.lock().unwrap().fail = Some((200, "<html>sign in</html>".into()));
-    let done = run(&rig.hub).await;
-    assert!(done.error.unwrap().contains("forbidden"));
-    assert!(rig.hub.routes().await.unwrap()[0].disabled.is_some());
+async fn non_json_or_oversized_auth_success_disables_route() {
+    for body in [
+        "<html>sign in</html>".into(),
+        format!("{{}}{}", " ".repeat(1024 * 1024)),
+    ] {
+        let rig = Rig::new("").await;
+        rig.backend.lock().unwrap().fail = Some((200, body));
+        let done = run(&rig.hub).await;
+        assert!(done.error.unwrap().contains("forbidden"));
+        assert!(rig.hub.routes().await.unwrap()[0].disabled.is_some());
+    }
 }

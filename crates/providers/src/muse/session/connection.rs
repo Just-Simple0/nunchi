@@ -2,6 +2,7 @@
 //! MIT License, Copyright (c) 2026 fivetaku. See THIRD_PARTY_NOTICES.md.
 
 use super::super::{
+    budget::TaskEvents,
     gateway::{Endpoint, Gateway, Recovery},
     noise::ServerKey,
     rpc::Rpc,
@@ -21,18 +22,19 @@ impl Session {
         check_route(sink).await
     }
 
-    pub async fn rpc<'a>(
+    pub async fn rpc<'a, 'task: 'a>(
         &'a mut self,
-        sink: &'a EventSink,
+        events: &mut TaskEvents<'task>,
         credentials: &'a mut super::TurnCredentials,
     ) -> Result<Rpc<'a>, ProviderError> {
+        let sink = events.hub;
         let mut refreshed = false;
         loop {
             check_route(sink).await?;
             self.begin_for(Some(sink)).await?;
             let tokens = self.cached.as_ref().ok_or_else(MuseError::login)?;
             credentials.remember(tokens)?;
-            match open(tokens, self, sink).await? {
+            match open(tokens, self, events).await? {
                 Ok(gateway) => {
                     return Ok(Rpc {
                         gateway,
@@ -87,8 +89,9 @@ fn parse_pin(text: &str) -> Result<ServerKey, ProviderError> {
 async fn open(
     tokens: &Tokens,
     session: &Session,
-    sink: &EventSink,
+    events: &mut TaskEvents<'_>,
 ) -> Result<Result<Gateway, MuseError>, ProviderError> {
+    let sink = events.hub;
     let vm = &tokens.access.vm;
     let (key, stored) = tokens.vm_state(sink.state(), "pin").await?;
     let pin = stored.as_deref().map(parse_pin).transpose()?;
@@ -121,7 +124,7 @@ async fn open(
         let hex: String = remote.iter().map(|b| format!("{b:02x}")).collect();
         sink.state().set(&key, &hex).await?;
         if let Some(old) = stored {
-            sink.emit(ProviderEvent::Progress(format!(
+            events.emit(ProviderEvent::Progress(format!(
                 "서버 키 회전 {}→{}",
                 &old[..16],
                 &hex[..16]

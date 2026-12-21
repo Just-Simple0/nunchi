@@ -5,24 +5,65 @@ const MAX_EVENT: usize = 256 * 1024;
 const MAX_REPLY: usize = 1024 * 1024;
 const MAX_ITEMS: usize = 1024;
 
-/// Check the final text including prefixes, separators and normalized fields.
-pub fn emit(sink: &EventSink, event: ProviderEvent) -> Result<(), ProviderError> {
-    let size = match &event {
-        ProviderEvent::Progress(text)
-        | ProviderEvent::Reply(text)
-        | ProviderEvent::Failed(text) => text.len(),
-        ProviderEvent::Approval(card) => {
-            card.options.iter().fold(card.question.len(), |n, option| {
-                n.saturating_add(option.len())
-            })
+pub struct TaskEvents<'a> {
+    pub hub: &'a EventSink,
+    budget: EventBudget,
+}
+
+impl<'a> TaskEvents<'a> {
+    pub fn new(hub: &'a EventSink) -> Self {
+        Self {
+            hub,
+            budget: EventBudget::default(),
         }
-        ProviderEvent::ApprovalResolved { key, .. } => key.len() + 16,
-        ProviderEvent::Delivered | ProviderEvent::LeaseExpired => 0,
-    };
-    if size > MAX_EVENT {
-        return Err(ProviderError::Failed("Muse event exceeds 256 KiB".into()));
     }
-    sink.emit(event)
+
+    pub fn emit(&mut self, event: ProviderEvent) -> Result<(), ProviderError> {
+        self.budget.reserve(&event)?;
+        self.hub.emit(event)
+    }
+}
+
+#[derive(Default)]
+struct EventBudget {
+    bytes: usize,
+    count: usize,
+}
+
+impl EventBudget {
+    fn reserve(&mut self, event: &ProviderEvent) -> Result<(), ProviderError> {
+        let size = match event {
+            ProviderEvent::Progress(text)
+            | ProviderEvent::Reply(text)
+            | ProviderEvent::Failed(text) => text.len(),
+            ProviderEvent::Approval(card) => {
+                card.options.iter().fold(card.question.len(), |n, option| {
+                    n.saturating_add(option.len())
+                })
+            }
+            ProviderEvent::ApprovalResolved { key, outcome } => {
+                key.len()
+                    + 1
+                    + nunchi_core::model::ApprovalState::from(*outcome)
+                        .as_str()
+                        .len()
+            }
+            ProviderEvent::Delivered | ProviderEvent::LeaseExpired => return Ok(()),
+        };
+        if size > MAX_EVENT {
+            return Err(ProviderError::Failed("Muse event exceeds 256 KiB".into()));
+        }
+        if matches!(event, ProviderEvent::Reply(_) | ProviderEvent::Failed(_)) {
+            return Ok(());
+        }
+        let bytes = self.bytes.saturating_add(size);
+        if bytes > 8 * 1024 * 1024 || self.count >= 2048 {
+            return Err(ProviderError::Failed("Muse event budget exceeded".into()));
+        }
+        self.bytes = bytes;
+        self.count += 1;
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -79,5 +120,32 @@ impl ReplyBudget {
             parts.push(&files);
         }
         Some(parts.join("\n\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nunchi_core::{model::ApprovalKind, provider::ApprovalRequest};
+
+    #[test]
+    fn approval_labels_and_progress_share_eight_mib() {
+        let mut budget = EventBudget::default();
+        let progress = ProviderEvent::Progress("a".repeat(256 * 1024));
+        for _ in 0..31 {
+            budget.reserve(&progress).unwrap();
+        }
+        let card = ProviderEvent::Approval(ApprovalRequest {
+            key: "ask".into(),
+            kind: ApprovalKind::Card,
+            question: "?".into(),
+            options: vec!["b".repeat(256 * 1024 - 1)],
+        });
+        budget.reserve(&card).unwrap();
+        budget.reserve(&ProviderEvent::Reply("ok".into())).unwrap();
+        let error = budget
+            .reserve(&ProviderEvent::Progress("x".into()))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Muse event budget exceeded");
     }
 }

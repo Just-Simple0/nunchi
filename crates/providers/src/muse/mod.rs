@@ -64,13 +64,14 @@ impl Provider for Muse {
     }
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
-        let mut session = serial(&self.queue, &sink).await?;
+        let mut events = budget::TaskEvents::new(&sink);
+        let mut session = serial(&self.queue, |event| events.emit(event)).await?;
         if let Some(reason) = self.latch.reason() {
             return Err(ProviderError::Blocked {
                 reason: format!("not sent: {reason}"),
             });
         }
-        let outcome = turn::run(&mut session, &task.prompt, &sink).await;
+        let outcome = turn::run(&mut session, &task.prompt, &mut events).await;
         if outcome.is_err() {
             session.invalidate();
         }

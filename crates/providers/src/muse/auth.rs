@@ -209,7 +209,13 @@ async fn send(request: RequestBuilder, sink: Option<&EventSink>) -> Result<Value
                 bytes.extend_from_slice(&chunk)
             }
             Ok(None) => break,
-            _ => {
+            Err(_) if (200..300).contains(&status) => {
+                return Err(MuseError::new("network", "HTTP body read failed"));
+            }
+            Ok(Some(_)) if (200..300).contains(&status) => {
+                return Err(MuseError::new("forbidden", "auth body exceeds 1 MiB"));
+            }
+            Ok(Some(_)) | Err(_) => {
                 return Err(refusal::auth_response(status, &bytes)
                     .err()
                     .unwrap_or_else(|| MuseError::new("protocol", "invalid HTTP body")));
