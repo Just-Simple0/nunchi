@@ -33,7 +33,7 @@ fn session(home: &Path) -> Result<Session, LoginError> {
         Some(agent) => return Err(crate::unsupported("muse", agent.transport).into()),
         None => Settings::parse(&toml::Table::new())?,
     };
-    Ok(Session::new(settings, Arc::new(Keychain)))
+    Ok(Session::new(settings, Arc::new(Keychain), home))
 }
 
 pub async fn login(args: &[String], home: &Path) -> Result<(), LoginError> {

@@ -11,6 +11,7 @@ mod gateway;
 pub(super) mod login;
 mod noise;
 mod refusal;
+mod route;
 mod rpc;
 mod session;
 mod settings;
@@ -38,9 +39,9 @@ pub(super) struct Muse {
 }
 
 impl Muse {
-    pub fn new(settings: Settings, store: Arc<dyn SecretStore>) -> Self {
+    pub fn new(settings: Settings, store: Arc<dyn SecretStore>, home: &std::path::Path) -> Self {
         Self {
-            queue: Mutex::new(Session::new(settings, store)),
+            queue: Mutex::new(Session::new(settings, store, home)),
             latch: Latch::default(),
         }
     }

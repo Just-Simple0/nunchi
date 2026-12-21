@@ -24,8 +24,9 @@ async fn early_close_retries_once_with_nonce() {
             ws.close(None).await.unwrap();
         }
     };
-    let client = Gateway::open(endpoint(&base), None, || async {
-        panic!("unexpected wake")
+    let client = Gateway::open(endpoint(&base), None, |action| async move {
+        assert!(matches!(action, super::Recovery::Reconnect));
+        Ok(())
     });
     assert_eq!(
         paired(client, server).await.0.err().unwrap().kind,
@@ -54,7 +55,7 @@ async fn self_signed_wss_fails_certificate_verification() {
                 .is_err()
         );
     };
-    let client = Gateway::open(endpoint(&base), None, || async { Ok(()) });
+    let client = Gateway::open(endpoint(&base), None, |_| async { Ok(()) });
     let error = paired(client, server).await.0.err().unwrap();
     assert_eq!(error.kind, "tls_cert");
 }
@@ -93,7 +94,7 @@ async fn upgrade_reflection_never_exposes_token_or_url() {
         .await;
         assert!(result.is_err());
     };
-    let client = Gateway::open(endpoint(&base), None, || async { Ok(()) });
+    let client = Gateway::open(endpoint(&base), None, |_| async { Ok(()) });
     let error = paired(client, server).await.0.err().unwrap();
     assert_eq!(error.kind, "unauthorized");
     for marker in ["test-marker", "auth_token", "/v1/noise", &base] {

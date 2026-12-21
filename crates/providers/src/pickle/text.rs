@@ -20,6 +20,10 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         ),
         (r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}", "${1}[masked]"),
         (
+            r#"(?i)(hatch_sess["']?\s*[:=]\s*["']?)[^\s"';,}]+"#,
+            "${1}[masked]",
+        ),
+        (
             r#"(?i)((?:auth_token|access_token|refresh_token|login_session_token|login_session_jwt|session_token|id_token|cookie|set-cookie|token|jwt|secret|password|api_key|apikey|code_verifier)["']?\s*[:=]\s*["']?)[^\s"'&;,}{]{6,}"#,
             "${1}[masked]",
         ),
@@ -32,7 +36,7 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     .map(|(pattern, replacement)| (Regex::new(pattern).expect("scrub rule"), replacement))
     .collect()
 });
-const TOKEN_RULES: usize = 4;
+const TOKEN_RULES: usize = 5;
 
 /// Masks tokens, keys and phone numbers; for log lines and error messages.
 pub fn scrub(text: &str) -> String {
@@ -125,6 +129,14 @@ mod tests {
         );
         let reply = scrub_tokens(&format!("가게 010-0000-0000 {FAKE_JWT}"));
         assert!(reply.contains("010-0000-0000") && !reply.contains(FAKE_JWT));
+    }
+
+    #[test]
+    fn untrusted_masks_normalized_session_cookie() {
+        assert_eq!(
+            untrusted("hatch_\u{200b}sess=test&#45;cookie"),
+            "hatch_sess=[masked]"
+        );
     }
 
     #[test]

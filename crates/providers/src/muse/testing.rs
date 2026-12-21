@@ -41,10 +41,14 @@ impl FakeGateway {
     }
 
     pub async fn unauthorized(&self) {
+        self.refuse(StatusCode::UNAUTHORIZED).await;
+    }
+
+    pub async fn refuse(&self, status: StatusCode) {
         let (tcp, _) = self.listener.accept().await.unwrap();
         let refusal = accept_hdr_async(tcp, |_: &Request, _| {
             let mut error = ErrorResponse::new(None);
-            *error.status_mut() = StatusCode::UNAUTHORIZED;
+            *error.status_mut() = status;
             Err(error)
         });
         assert!(refusal.await.is_err());
@@ -70,13 +74,7 @@ impl FakeGateway {
         mut handler: impl FnMut(ServiceType, ApplicationRequest) -> Vec<FrameKind>,
     ) -> Outcome {
         for _ in 0..fail_first {
-            let (tcp, _) = self.listener.accept().await.unwrap();
-            let refusal = accept_hdr_async(tcp, |_: &Request, _| {
-                let mut error = ErrorResponse::new(None);
-                *error.status_mut() = StatusCode::BAD_GATEWAY;
-                Err(error)
-            });
-            assert!(refusal.await.is_err());
+            self.refuse(StatusCode::BAD_GATEWAY).await;
         }
         let (tcp, _) = self.listener.accept().await.unwrap();
         let mut ws = accept_hdr_async(tcp, |req: &Request, response| {

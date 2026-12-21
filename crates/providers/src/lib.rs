@@ -37,6 +37,7 @@ pub fn build(config: &Config, home: &Path) -> Result<Vec<Arc<dyn Provider>>> {
             ("muse", Transport::Private) => providers.push(Arc::new(muse::Muse::new(
                 muse::Settings::parse(&agent.extra)?,
                 Arc::new(keychain::Keychain),
+                home,
             ))),
             ("echo" | "pickle" | "muse", transport) => return Err(unsupported(id, transport)),
             _ => {

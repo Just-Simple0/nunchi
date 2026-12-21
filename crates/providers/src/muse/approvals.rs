@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::{routes::APPROVALS, rpc::Rpc};
-use crate::pickle::{card_key, untrusted};
+use crate::pickle::card_key;
 
 pub struct Approvals {
     earlier: BTreeSet<String>,
@@ -50,7 +50,9 @@ async fn fetch(rpc: &mut Rpc<'_>) -> Result<Snapshot, ProviderError> {
             Some("expired") => ApprovalOutcome::Expired,
             Some("pending") if expired => ApprovalOutcome::Expired,
             Some("pending") => {
-                snapshot.pending.insert(key.clone(), request(item, key));
+                snapshot
+                    .pending
+                    .insert(key.clone(), request(rpc, item, key));
                 continue;
             }
             Some("superseded" | "cancelled" | "canceled") => ApprovalOutcome::Superseded,
@@ -62,7 +64,7 @@ async fn fetch(rpc: &mut Rpc<'_>) -> Result<Snapshot, ProviderError> {
     Ok(snapshot)
 }
 
-fn request(item: &Value, key: String) -> ApprovalRequest {
+fn request(rpc: &Rpc<'_>, item: &Value, key: String) -> ApprovalRequest {
     let display = &item["display"];
     let pick = |keys: &[&str]| keys.iter().find_map(|k| display[*k].as_str());
     let question = [
@@ -85,12 +87,12 @@ fn request(item: &Value, key: String) -> ApprovalRequest {
                 .or_else(|| o.as_str())
                 .or_else(|| o["kind"].as_str())
         })
-        .map(untrusted)
+        .map(|label| rpc.text(label))
         .collect();
     ApprovalRequest {
         key,
         kind: ApprovalKind::Card,
-        question: untrusted(&question.replace("{assistant}", "뮤즈")),
+        question: rpc.text(&question.replace("{assistant}", "뮤즈")),
         options,
     }
 }

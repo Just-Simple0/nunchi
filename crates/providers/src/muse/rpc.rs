@@ -3,27 +3,26 @@
 
 use std::time::Duration;
 
-use nunchi_core::provider::{EventSink, ProviderError};
 use serde_json::Value;
 use tokio::time::{sleep, timeout};
 
 use super::gateway::Gateway;
-use super::session::{Session, Tokens};
+use super::session::Tokens;
 use super::{MuseError, Route, refusal};
 
 pub struct Rpc<'a> {
-    gateway: Gateway,
-    tokens: &'a Tokens,
-}
-
-impl Session {
-    pub async fn rpc(&mut self, sink: &EventSink) -> Result<Rpc<'_>, ProviderError> {
-        let (gateway, tokens) = self.connect(sink).await?;
-        Ok(Rpc { gateway, tokens })
-    }
+    pub(super) route_guard: &'a super::route::PrivateRoute,
+    pub(super) gateway: Gateway,
+    pub(super) tokens: &'a Tokens,
 }
 
 impl Rpc<'_> {
+    pub fn text(&self, raw: &str) -> String {
+        // Entity decoding and control removal can reconstruct a secret
+        // that was not contiguous in the original RPC string.
+        self.tokens.redact(&crate::pickle::untrusted(raw))
+    }
+
     pub async fn call(
         &mut self,
         route: Route,
@@ -34,6 +33,9 @@ impl Rpc<'_> {
         timeout(Duration::from_secs(40), async {
             let mut woke = false;
             loop {
+                if route.verb == "POST" || woke {
+                    self.route_guard.check().await?;
+                }
                 let (status, _, bytes) = self
                     .gateway
                     .request(

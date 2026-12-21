@@ -9,7 +9,7 @@ use tokio::time::Instant;
 use super::routes::{CHAT_HISTORY, CHAT_STREAM};
 use super::rpc::Rpc;
 use super::{MuseError, refusal};
-use crate::pickle::{Seen, still_working, untrusted};
+use crate::pickle::{Seen, still_working};
 
 type Events = Vec<(u64, Value)>;
 
@@ -54,8 +54,8 @@ fn field<'a>(event: &'a Value, key: &str) -> Option<&'a Value> {
         .find_map(|v| v.get(key).filter(|v| !v.is_null()))
 }
 
-fn text(event: &Value) -> String {
-    untrusted(
+fn text(rpc: &Rpc<'_>, event: &Value) -> String {
+    rpc.text(
         field(event, "display_text")
             .and_then(Value::as_str)
             .or_else(|| event["payload"]["content"].as_str())
@@ -63,7 +63,7 @@ fn text(event: &Value) -> String {
     )
 }
 
-fn files(event: &Value) -> Vec<String> {
+fn files(rpc: &Rpc<'_>, event: &Value) -> Vec<String> {
     field(event, "resources")
         .and_then(Value::as_array)
         .into_iter()
@@ -78,7 +78,7 @@ fn files(event: &Value) -> Vec<String> {
             {
                 return None;
             }
-            Some(untrusted(uri))
+            Some(rpc.text(uri))
         })
         .collect()
 }
@@ -108,6 +108,8 @@ fn classify(event: &Value) -> Message {
 }
 
 pub struct Chat {
+    // The baseline owns attribution; the cursor only acknowledges finished events.
+    baseline: u64,
     cursor: u64,
     sent: Option<Value>,
     replies: Vec<Seen>,
@@ -142,23 +144,19 @@ impl Chat {
             events.retain(|(seq, _)| *seq > after);
         }
         check_pushes(&events, state).await?;
+        let mut cursor = previous.unwrap_or(base);
         if previous.is_some() {
-            for (_, event) in events {
+            for (seq, event) in events {
                 match classify(&event) {
-                    Message::Complete => {
-                        let mut parts = vec![text(&event)];
-                        parts.extend(files(&event));
-                        sink.emit(ProviderEvent::Progress(format!(
-                            "[이전 작업의 늦은 답] {}",
-                            parts.join("\n")
-                        )))?;
-                    }
-                    Message::Push => sink.emit(ProviderEvent::Progress(text(&event)))?,
-                    Message::User | Message::Streaming | Message::Other => {}
+                    Message::Complete => late(rpc, &event, sink)?,
+                    Message::Push => sink.emit(ProviderEvent::Progress(text(rpc, &event)))?,
+                    Message::Streaming => break,
+                    Message::User | Message::Other => {}
                 }
+                cursor = seq;
             }
         }
-        state.set("cursor", &base.to_string()).await?;
+        state.set("cursor", &cursor.to_string()).await?;
         let node = node_id(state).await?;
         let body =
             json!({"items":[{"type":"text","text":prompt}],"node_id":node,"capabilities":{}});
@@ -167,7 +165,8 @@ impl Chat {
             .await?;
         sink.emit(ProviderEvent::Delivered)?;
         Ok(Self {
-            cursor: base,
+            baseline: base,
+            cursor,
             sent: field(&ack, "message_id")
                 .or_else(|| field(&ack["result"], "message_id"))
                 .cloned(),
@@ -191,21 +190,23 @@ impl Chat {
                     self.streaming = true;
                     break;
                 }
+                Message::User if seq <= self.baseline => {}
                 Message::User => {
                     if self.sent.is_none() || self.sent.as_ref() != field(&event, "message_id") {
                         sink.emit(ProviderEvent::Progress(format!(
                             "[앱에서 보낸 글] {}",
-                            text(&event)
+                            text(rpc, &event)
                         )))?;
                     }
                 }
-                Message::Push => sink.emit(ProviderEvent::Progress(text(&event)))?,
+                Message::Push => sink.emit(ProviderEvent::Progress(text(rpc, &event)))?,
+                Message::Complete if seq <= self.baseline => late(rpc, &event, sink)?,
                 Message::Complete => {
-                    let answer = text(&event);
+                    let answer = text(rpc, &event);
                     if !answer.is_empty() {
                         self.replies.push(Seen::Reply(answer));
                     }
-                    self.files.extend(files(&event));
+                    self.files.extend(files(rpc, &event));
                 }
                 Message::Other => {}
             }
@@ -235,6 +236,15 @@ impl Chat {
         }
         Some(parts.join("\n\n"))
     }
+}
+
+fn late(rpc: &Rpc<'_>, event: &Value, sink: &EventSink) -> Result<(), ProviderError> {
+    let mut parts = vec![text(rpc, event)];
+    parts.extend(files(rpc, event));
+    sink.emit(ProviderEvent::Progress(format!(
+        "[이전 작업의 늦은 답] {}",
+        parts.join("\n")
+    )))
 }
 
 async fn check_pushes(events: &Events, state: &StateStore) -> Result<(), ProviderError> {

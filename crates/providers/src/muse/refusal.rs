@@ -45,6 +45,16 @@ pub fn upgrade(status: u16, bytes: &[u8]) -> Option<MuseError> {
         .then(|| MuseError::new("forbidden", &format!("HTTP {status}")))
 }
 
+pub fn auth_response(status: u16, bytes: &[u8]) -> Result<Value, MuseError> {
+    let value = response(status, bytes)?;
+    // Authentication has no chat content. A challenge can appear anywhere,
+    // even on a 200 without the expected token or VM fields.
+    if let Some(word) = signal(&value) {
+        return Err(MuseError::new("blocked", word));
+    }
+    Ok(value)
+}
+
 pub fn response(status: u16, bytes: &[u8]) -> Result<Value, MuseError> {
     let json = serde_json::from_slice::<Value>(bytes).ok();
     let success = (200..300).contains(&status);
@@ -54,8 +64,7 @@ pub fn response(status: u16, bytes: &[u8]) -> Result<Value, MuseError> {
             .is_some_and(|v| v["ok"] != false && v["error"].is_null())
         && let Some(v) = json
     {
-        // A login challenge can be a successful HTTP response. Never scan
-        // ordinary chat replies as if they were account notifications.
+        // Only inspect envelope fields, never ordinary chat replies.
         if let Some(word) = [
             "type",
             "reason",
@@ -91,13 +100,21 @@ pub fn response(status: u16, bytes: &[u8]) -> Result<Value, MuseError> {
     Err(error)
 }
 
+impl MuseError {
+    pub fn block_reason(&self) -> Option<String> {
+        match self.kind {
+            "blocked" | "forbidden" => Some(self.to_string()),
+            "tls_cert" | "pin_mismatch" => Some(self.kind.into()),
+            _ => None,
+        }
+    }
+}
+
 impl From<MuseError> for ProviderError {
     fn from(error: MuseError) -> Self {
-        match error.kind {
-            "blocked" | "forbidden" | "tls_cert" | "pin_mismatch" => Self::Blocked {
-                reason: error.to_string(),
-            },
-            _ => Self::Failed(error.to_string()),
+        match error.block_reason() {
+            Some(reason) => Self::Blocked { reason },
+            None => Self::Failed(error.to_string()),
         }
     }
 }

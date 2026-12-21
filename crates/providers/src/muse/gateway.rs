@@ -134,6 +134,11 @@ fn upgrade_error(error: Error) -> MuseError {
 
 pub struct Gateway(Option<Connection>);
 
+pub enum Recovery {
+    Wake,
+    Reconnect,
+}
+
 struct Connection {
     ws: Socket,
     noise: Transport,
@@ -144,13 +149,13 @@ impl Gateway {
     pub async fn open<F>(
         endpoint: Endpoint<'_>,
         pin: Option<ServerKey>,
-        wake: impl FnOnce() -> F,
+        mut recover: impl FnMut(Recovery) -> F,
     ) -> Result<(Self, ServerKey), MuseError>
     where
         F: Future<Output = Result<(), MuseError>>,
     {
         let url = endpoint.url()?;
-        let mut wake = Some(wake);
+        let mut woke = false;
         let mut mode = Msg1Payload::Empty;
         let mut retrying = false;
         let result = timeout(WINDOW, async {
@@ -159,10 +164,12 @@ impl Gateway {
                     Ok(ws) => ws,
                     Err(e) if e.kind == "gateway_unavailable" => {
                         retrying = true;
-                        if let Some(callback) = wake.take() {
-                            callback().await?;
+                        if !woke {
+                            recover(Recovery::Wake).await?;
+                            woke = true;
                         }
                         sleep(Duration::from_secs(2)).await;
+                        recover(Recovery::Reconnect).await?;
                         continue;
                     }
                     Err(e) => return Err(e),
@@ -174,6 +181,7 @@ impl Gateway {
                 let second = match receive(&mut ws).await {
                     Err(e) if e.kind == "closed" && fallback => {
                         mode = Msg1Payload::Nonce;
+                        recover(Recovery::Reconnect).await?;
                         continue;
                     }
                     Err(e) if e.kind == "closed" => {

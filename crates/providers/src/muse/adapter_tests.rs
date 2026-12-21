@@ -1,4 +1,4 @@
-//! A real hub, in-memory ledger and secret store, and two loopback servers.
+//! A real hub, temporary ledger, in-memory secret store and two loopback servers.
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,12 +26,15 @@ use crate::keychain::{MemoryStore, SecretStore};
 mod auth;
 mod chat;
 mod guards;
+mod regressions;
 
 #[derive(Default)]
 struct Backend {
     calls: Vec<String>,
     fail: Option<(u16, String)>,
     vm_missing: bool,
+    session_reply: Option<Value>,
+    second_vm: bool,
 }
 
 async fn answer(
@@ -69,9 +72,20 @@ async fn answer(
             }
             json!({"access_token":"test-access"})
         }
+        ("GET", "/api/session")
+            if backend.second_vm && headers["cookie"] == "hatch_sess=second-cookie" =>
+        {
+            json!({"vm_id":"other-vm"})
+        }
         ("GET", "/api/session") if backend.vm_missing => json!({"status":"unavailable"}),
+        ("GET", "/api/session") if backend.session_reply.is_some() => {
+            backend.session_reply.take().unwrap()
+        }
         ("GET", "/api/session") => json!({"vm_id":"test-vm","vmName":"server"}),
         ("POST", "/api/hatch/token") => {
+            if backend.second_vm && headers["cookie"] == "hatch_sess=second-cookie" {
+                return (StatusCode::OK, json!({"token":"other-hatch"}).to_string());
+            }
             assert_eq!(
                 serde_json::from_str::<Value>(&body).unwrap(),
                 json!({"vmAddress":"wss://test-vm.metaaivm.com/","vmName":"server"})
@@ -98,6 +112,7 @@ struct Rig {
     store: Arc<MemoryStore>,
     account: String,
     _http: JoinSet<()>,
+    home: tempfile::TempDir,
 }
 
 fn hub(muse: &Arc<Muse>) -> Hub {
@@ -127,9 +142,15 @@ impl Rig {
         let settings = Settings::parse(&config.parse().unwrap()).unwrap();
         let account = format!("muse-session@{addr}");
         store.set(&account,&json!({"cookie":"hatch_sess=test-cookie","user_agent":"test-browser","origin":format!("http://{addr}")}).to_string()).unwrap();
-        let muse = Arc::new(Muse::new(settings, store.clone()));
+        let home = tempfile::tempdir().unwrap();
+        let muse = Arc::new(Muse::new(settings, store.clone(), home.path()));
         Self {
-            hub: hub(&muse),
+            hub: Hub::new(
+                Ledger::open(&nunchi_core::ledger_path(home.path())).unwrap(),
+                vec![muse.clone()],
+            )
+            .unwrap(),
+            home,
             muse,
             fake,
             backend,

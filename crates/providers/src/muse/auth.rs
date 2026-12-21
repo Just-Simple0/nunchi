@@ -194,11 +194,11 @@ async fn send(request: RequestBuilder) -> Result<Value, MuseError> {
             }
             Ok(None) => break,
             _ => {
-                return Err(refusal::response(status, &bytes)
+                return Err(refusal::auth_response(status, &bytes)
                     .err()
                     .unwrap_or_else(|| MuseError::new("protocol", "invalid HTTP body")));
             }
         }
     }
-    refusal::response(status, &bytes)
+    refusal::auth_response(status, &bytes)
 }

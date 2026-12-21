@@ -9,8 +9,8 @@ pub async fn run(
     prompt: &str,
     sink: &EventSink,
 ) -> Result<(), ProviderError> {
-    session.begin().await?;
-    let mut rpc = session.rpc(sink).await?;
+    let mut rpc = session.rpc(sink, None).await?;
+    let turn_vm = rpc.tokens.access.vm.clone();
     let mut cards = Approvals::baseline(&mut rpc, sink).await?;
     let mut chat = Chat::send(&mut rpc, prompt, sink).await?;
     drop(rpc);
@@ -23,7 +23,7 @@ pub async fn run(
         let ttl = session.settings.card_ttl;
         let result = timeout_at(expires, async {
             sleep_until(next_chat.min(next_cards)).await;
-            let mut rpc = session.rpc(sink).await?;
+            let mut rpc = session.rpc(sink, Some(&turn_vm)).await?;
             let checked_chat = Instant::now() >= next_chat;
             if checked_chat {
                 chat.poll(&mut rpc, sink).await?;

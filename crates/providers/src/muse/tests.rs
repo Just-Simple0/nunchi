@@ -164,7 +164,7 @@ async fn pinned_rpc_reassembles_transport_and_body_chunks() {
         }
     });
     let client = async {
-        let (mut gw, key) = Gateway::open(endpoint(&fake.base), Some(fake.public), || async {
+        let (mut gw, key) = Gateway::open(endpoint(&fake.base), Some(fake.public), |_| async {
             panic!("unexpected wake")
         })
         .await
@@ -196,7 +196,7 @@ async fn pin_mismatch_closes_before_msg3() {
     let mut wrong = fake.public;
     wrong[0] ^= 1;
     let client = async {
-        Gateway::open(endpoint(&fake.base), Some(wrong), || async { Ok(()) })
+        Gateway::open(endpoint(&fake.base), Some(wrong), |_| async { Ok(()) })
             .await
             .err()
             .unwrap()
@@ -210,10 +210,14 @@ async fn pin_mismatch_closes_before_msg3() {
 async fn first_pin_after_two_502s_wakes_once() {
     let fake = FakeGateway::bind().await;
     let mut wakes = 0;
+    let mut reconnects = 0;
     let client = async {
-        let (_, key) = Gateway::open(endpoint(&fake.base), None, || async {
-            wakes += 1;
-            Ok(())
+        let (_, key) = Gateway::open(endpoint(&fake.base), None, |action| {
+            match action {
+                super::gateway::Recovery::Wake => wakes += 1,
+                super::gateway::Recovery::Reconnect => reconnects += 1,
+            }
+            async { Ok(()) }
         })
         .await
         .unwrap();
@@ -222,4 +226,5 @@ async fn first_pin_after_two_502s_wakes_once() {
     let result = paired(client, fake.serve(2, |_, _| unreachable!())).await;
     assert_eq!(result, (fake.public, Outcome::Connected));
     assert_eq!(wakes, 1);
+    assert_eq!(reconnects, 2);
 }

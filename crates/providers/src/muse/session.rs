@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::auth::{self, Access, Auth};
-use super::gateway::{Endpoint, Gateway};
+use super::gateway::{Endpoint, Gateway, Recovery};
 use super::noise::ServerKey;
+use super::route::PrivateRoute;
+use super::rpc::Rpc;
 use super::{MuseError, Settings};
 use crate::keychain::{SecretStore, StoreError, account};
 
@@ -22,6 +24,7 @@ struct Stored {
 }
 
 pub struct Session {
+    route: PrivateRoute,
     pub settings: Settings,
     store: Arc<dyn SecretStore>,
     cached: Option<Tokens>,
@@ -44,8 +47,9 @@ impl Tokens {
 }
 
 impl Session {
-    pub fn new(settings: Settings, store: Arc<dyn SecretStore>) -> Self {
+    pub fn new(settings: Settings, store: Arc<dyn SecretStore>, home: &std::path::Path) -> Self {
         Self {
+            route: PrivateRoute::new(home),
             settings,
             store,
             cached: None,
@@ -74,9 +78,13 @@ impl Session {
             user_agent: ua.unwrap_or_else(|| self.settings.user_agent.clone()),
             origin: self.origin(),
         };
-        Auth::new(&self.settings.base, &stored.cookie, &stored.user_agent)?
-            .validate()
-            .await?;
+        let auth = Auth::new(&self.settings.base, &stored.cookie, &stored.user_agent)?;
+        if let Err(error) = auth.validate().await {
+            if let Some(reason) = error.block_reason() {
+                self.route.disable(reason).await?;
+            }
+            return Err(error);
+        }
         let raw = serde_json::to_string(&stored)
             .map_err(|_| MuseError::new("store", "cannot encode session"))?;
         self.secret(move |store, name| store.set(name, &raw)).await
@@ -103,13 +111,21 @@ impl Session {
     }
 
     pub async fn begin(&mut self) -> Result<(), MuseError> {
-        let stored = self.load().await?;
+        self.route.check().await?;
+        let stored = match self.load().await {
+            Ok(stored) => stored,
+            Err(error) => {
+                self.cached = None;
+                return Err(error);
+            }
+        };
         if !self
             .cached
             .as_ref()
             .is_some_and(|t| t.stored == stored && t.expires > Instant::now())
         {
             self.issue(stored).await?;
+            self.route.check().await?;
         }
         Ok(())
     }
@@ -130,29 +146,39 @@ impl Session {
         Ok(())
     }
 
-    pub async fn connect(&mut self, sink: &EventSink) -> Result<(Gateway, &Tokens), ProviderError> {
+    pub async fn rpc(
+        &mut self,
+        sink: &EventSink,
+        turn_vm: Option<&str>,
+    ) -> Result<Rpc<'_>, ProviderError> {
         let mut refreshed = false;
         loop {
-            if self
-                .cached
-                .as_ref()
-                .is_none_or(|t| t.expires <= Instant::now())
-            {
-                self.begin().await?;
-            }
+            self.begin().await?;
             let tokens = self.cached.as_ref().ok_or_else(MuseError::login)?;
-            match open(tokens, &self.settings, sink).await? {
+            if turn_vm.is_some_and(|vm| vm != tokens.access.vm) {
+                return Err(ProviderError::Failed(
+                    "Muse VM changed during the task".into(),
+                ));
+            }
+            match open(tokens, self, sink).await? {
                 Ok(gateway) => {
-                    break Ok((gateway, self.cached.as_ref().ok_or_else(MuseError::login)?));
+                    return Ok(Rpc {
+                        gateway,
+                        tokens: self.cached.as_ref().ok_or_else(MuseError::login)?,
+                        route_guard: &self.route,
+                    });
                 }
-                Err(e) if matches!(e.kind, "unauthorized" | "refused") => {
+                Err(e) if matches!(e.kind, "unauthorized" | "refused" | "session_changed") => {
                     self.cached = None;
                     if refreshed {
                         return Err(MuseError::login().into());
                     }
                     refreshed = true;
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => {
+                    self.cached = None;
+                    return Err(e.into());
+                }
             }
         }
     }
@@ -174,7 +200,7 @@ fn parse_pin(text: &str) -> Result<ServerKey, ProviderError> {
 
 async fn open(
     tokens: &Tokens,
-    settings: &Settings,
+    session: &Session,
     sink: &EventSink,
 ) -> Result<Result<Gateway, MuseError>, ProviderError> {
     let vm = &tokens.access.vm;
@@ -182,17 +208,30 @@ async fn open(
     let stored = sink.state().get(&key).await?;
     let pin = stored.as_deref().map(parse_pin).transpose()?;
     let endpoint = Endpoint {
-        base: &settings.gateway,
+        base: &session.settings.gateway,
         vm_id: vm,
         hatch_token: &tokens.hatch,
         user_agent: &tokens.auth.user_agent,
     };
-    let expected = if settings.strict_pin { pin } else { None };
-    let (gateway, remote) =
-        match Gateway::open(endpoint, expected, || tokens.auth.wake(&tokens.access)).await {
-            Ok(pair) => pair,
-            Err(e) => return Ok(Err(e)),
-        };
+    let expected = if session.settings.strict_pin {
+        pin
+    } else {
+        None
+    };
+    let recover = |action| async move {
+        session.route.check().await?;
+        if session.load().await? != tokens.stored {
+            return Err(MuseError::new("session_changed", "refresh required"));
+        }
+        match action {
+            Recovery::Wake => tokens.auth.wake(&tokens.access).await,
+            Recovery::Reconnect => Ok(()),
+        }
+    };
+    let (gateway, remote) = match Gateway::open(endpoint, expected, recover).await {
+        Ok(pair) => pair,
+        Err(e) => return Ok(Err(e)),
+    };
     if pin != Some(remote) {
         let hex: String = remote.iter().map(|b| format!("{b:02x}")).collect();
         sink.state().set(&key, &hex).await?;
