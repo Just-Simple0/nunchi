@@ -1,3 +1,4 @@
+pub mod dots;
 pub mod inbox;
 mod muse;
 pub mod pickle;
@@ -39,7 +40,14 @@ pub fn build(config: &Config, home: &Path) -> Result<Vec<Arc<dyn Provider>>> {
                 Arc::new(keychain::Keychain),
                 home,
             ))),
-            ("echo" | "pickle" | "muse", transport) => return Err(unsupported(id, transport)),
+            ("dots", Transport::Official) => providers.push(Arc::new(dots::Dots::new(
+                dots::Settings::parse(agent, home)?,
+                Arc::new(keychain::Keychain),
+                home,
+            ))),
+            ("echo" | "pickle" | "muse" | "dots", transport) => {
+                return Err(unsupported(id, transport));
+            }
             _ => {
                 return Err(Error::Config(format!(
                     "unknown agent `{id}` in config.toml"

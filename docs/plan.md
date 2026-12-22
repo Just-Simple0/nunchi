@@ -29,7 +29,7 @@ Pickle(약관 제8조)은 약관상 비공개 접근을 금지해. 위험은 본
 | P2 MCP 서버 | rmcp stdio: `list_agents`, `send_task`, `get_status`, `get_result`, `get_history`, `list_approvals`. OMO에 등록 | **1차 마일스톤:** OMO에서 자연어로 피클에게 일을 맡기고 결과를 받음 | 1~2일 |
 | P2b Pickle inbox (공식 기능, inbound) | Pickle은 MCP 서버를 등록할 수 없어(2026-12-20 확인). 대신 nunchi가 REST inbox를 Tailscale Funnel로 열고, Pickle 예약 작업(`check.sh`, 최소 5분)이 셸에서 작업을 가져가고 답을 제출해. nunchi가 Pickle을 깨울 수 없어. 설계: `docs/providers/pickle-inbox.md`. **완료(2026-12-21)**: 실계정 왕복 확인 | OMO가 맡긴 일을 Pickle이 inbox에서 가져가 처리하고, 그 답이 원장에 기록됨 | 2~3일 |
 | P3 Muse (비공개) | oheasy의 muse 구현을 참고한 어댑터. 설계: `docs/providers/muse.md`. **완료(2026-12-22)**: CLI·MCP 실계정 왕복 확인 | 실제 계정으로 송수신 성공 | 2~3일 |
-| P4 Dots (공식) | dots-bridge 사이드카, 터널, OAuth, MCP Events 구독 | dot에게 맡긴 작업의 진행 상황과 최종 답이 원장에 도착 | 2~4일 |
+| P4 Dots (공식) | dots-bridge 사이드카, 터널, OAuth, MCP Events 구독. 설계: `docs/providers/dots.md`. **완료(2026-12-22)**: CLI·MCP 실계정 왕복 확인 | dot에게 맡긴 작업의 진행 상황과 최종 답이 원장에 도착 | 2~4일 |
 | P5 Duet (공식, inbound) | duet-bridge 방식의 원격 커넥터. 전송 완료와 응답 도착을 별도 상태로 둠 | 메시지를 남기고, Duet이 읽어간 뒤 답을 회수 | 2~3일 |
 | P6 Slack 경로 | Slack 봇 transport: 비서에게 멘션이나 DM을 보내고 답장을 회수 | 전환 규칙이 발동된 비서가 Slack 경로로 송수신 성공 | 2~3일 |
 | P7 대시보드 | Axum + htmx: 비서별·통합 채팅방, 작업 목록, 승인함, 검색 | 브라우저에서 주요 흐름 동작 | 3~5일 |

@@ -7,7 +7,41 @@
 //! (MIT License, Copyright (c) 2026 fivetaku); see THIRD_PARTY_NOTICES.md.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+use sha2::{Digest, Sha256};
+
+/// Return the canonical home and its stable Keychain account suffix together
+/// so callers can use the same directory for their process locks.
+pub fn account_home(home: &Path) -> std::io::Result<(PathBuf, String)> {
+    let home = home.canonicalize()?;
+    let default = std::env::var_os("HOME")
+        .map(|h| PathBuf::from(h).join(".nunchi"))
+        .and_then(|d| d.canonicalize().ok());
+    let suffix = home_suffix(&home, default.as_deref());
+    Ok((home, suffix))
+}
+
+fn home_suffix(home: &Path, default: Option<&Path>) -> String {
+    if default == Some(home) {
+        String::new()
+    } else {
+        format!("@{:x}", Sha256::digest(home.as_os_str().as_encoded_bytes()))
+    }
+}
+
+#[test]
+fn home_suffix_preserves_existing_inbox_accounts() {
+    let default = Path::new("/user/.nunchi");
+    assert_eq!(home_suffix(default, Some(default)), "");
+    for known_default in [Some(default), None] {
+        assert_eq!(
+            home_suffix(Path::new("/custom"), known_default),
+            "@335933e86f5c1d0e5c215f9399d23d30cf190d0d48dccfad9db4fc992d47b554"
+        );
+    }
+}
 
 pub(crate) fn account(name: &str, base: &reqwest::Url, production: &str) -> String {
     if base.as_str().trim_end_matches('/') == production {

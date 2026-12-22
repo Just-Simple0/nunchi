@@ -27,7 +27,19 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 - **inbox HTTP 서버:** axum(이미 의존성에 있어). `127.0.0.1`에만 바인딩해. 데몬 IPC에 붙어 원장을 읽고 써.
   데몬과 별도인 하위 명령 `nunchi inbox serve`로 띄워(2026-12-20 결정).
   그래야 HTTP 장애가 데몬과 다른 프로바이더를 멈추지 않아(장애 격리).
-- **공개:** Tailscale Funnel. `tailscale funnel --bg 127.0.0.1:<port>`로 고정 주소 `https://<기기>.<tailnet>.ts.net`(443)을 써.
+- **공개:** Tailscale Funnel의 고정 주소 `https://<기기>.<tailnet>.ts.net`(443)을 경로로 나눠 써.
+  ```sh
+  tailscale funnel --bg --set-path=/v1 http://127.0.0.1:8787/v1
+  # Dots도 쓸 때만 다음 여섯 경로를 추가해.
+  for p in /.well-known /authorize /token /revoke /consent /mcp; do
+    tailscale funnel --bg --set-path=$p http://127.0.0.1:8765$p
+  done
+  tailscale funnel status
+  ```
+  Funnel이 `/v1`을 떼고 넘기니까 대상에도 `/v1`을 붙여. 포트를 바꿨다면 설정에 맞춰 줘.
+  Dots를 같이 쓰면 `/v1`은 inbox, 위 여섯 경로만 브리지로 가야 해. 루트 `/`를 브리지에 연결하면
+  피클의 Bearer 토큰이 잘못 전달될 수 있고 `/api`와 `/health`도 공개돼. 기존 루트 규칙이 있으면
+  위 명령을 실행하기 전에 `tailscale funnel reset`으로 지워. `reset`은 다른 공개 경로도 모두 꺼.
   Funnel 공개 포트는 443·8443·10000만 돼. 리버스 프록시 대상은 `http://127.0.0.1`만 지원해. TLS 인증서는 Tailscale이 자동 발급해.
   Funnel은 아직 베타야. nunchi는 Funnel을 직접 켜고 끄지 않아. 사람이 켜고, `nunchi`는 문서로만 안내해.
   **공개했다면 serve를 종료할 때 반드시 `tailscale funnel reset`도 실행해.** 포워딩이 남으면 나중에 같은 포트를 쓰는 다른 서비스가 공개될 수 있어.

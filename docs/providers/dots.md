@@ -1,0 +1,188 @@
+# Dots 어댑터 설계 (P4)
+
+상태: **연동 완료(2026-12-22, 운영 홈 CLI·MCP 실계정 왕복)** · 설계 사용자 확인 2026-12-22
+근거: dots-bridge `v0.6.0` (`46010a7`, 2026-10-22, MIT) `README.md`·`docs/reference.md`·`src/dots_bridge/{config,auth,app,mcp,bridge}.py`,
+OpenAI MCP Events 문서(https://developers.openai.com/plugins/build/mcp-events).
+
+> **약관 위험 (낮음):** 이 경로는 OpenAI가 공개한 기능(ChatGPT 플러그인의 커스텀 MCP 서버, OAuth, MCP Events)만 써.
+> Pickle·Muse처럼 비공개 API를 다시 구현하지 않아. dots-bridge 자체는 비공식 프로젝트(OpenAI와 무관)야.
+> MCP Events는 대상 대화·dots에서만 쓸 수 있고, 워크스페이스의 플러그인·이벤트 작업 정책을 따라(문서 "Before you start").
+> 내 계정에서 쓸 수 있는지는 1단계 스파이크에서 확인해.
+
+## 0. 결정 (2026-12-22, 사용자 확인)
+1. **사이드카 실행 방식:** (A)로 정했어.
+   - (A) `nunchi dots serve`: 사람이 별도 터미널에서 띄워. Keychain의 키를 자식 환경 변수로만 넘기고 가상환경의 Python으로 내장 `serve.py` 실행기를 실행해.
+   - (B) 데몬이 사이드카를 자식 프로세스로 띄우고 감시해. 데몬 안에 Python 수명주기 관리가 들어와서 장애 격리가 약해져.
+2. **공개 주소:** Funnel `443` 하나를 경로로 나눠 Pickle inbox와 같이 써(2026-12-22 스파이크 뒤 사용자 확인).
+   - 처음 정한 `:8443`은 스파이크에서 안 됐어. ChatGPT 등록 탐색이 "OAuth 설정을 찾지 못했습니다"로 끝나고 브리지에 요청이 한 건도 오지 않았어. 443으로 옮기자 바로 탐색됐어.
+   - Tailscale 기기의 공개 이름은 하나(`<기기>.<tailnet>.ts.net`)라서 두 서비스가 443을 나눠 써야 해.
+     경로가 겹치지 않아: inbox는 `/v1/*`, 브리지는 `/.well-known/*`·`/authorize`·`/token`·`/consent`·`/revoke`·`/mcp`·`/health`·`/api/*`야.
+   - `/v1`은 inbox(`127.0.0.1:8787/v1`)로 보내고, 브리지는 ChatGPT가 쓰는 경로만 공개해(5번). 루트 `/`는 어디에도 연결하지 않아.
+     443을 브리지에 통째로 주면 피클 `check.sh`의 `/v1/inbox/count` 요청과 그 Bearer 토큰이 브리지로 가(스파이크에서 실제로 봤어).
+3. **dot이 먼저 보내는 메시지(`send_to_app`, push):** 이번 범위에서 빼.
+   원장에는 작업 없이 들어오는 메시지를 담을 자리가 없어. 후속 이슈로 남겨.
+4. **순서:** 스파이크(8절 1단계)를 먼저 하고, 통과하면 구현해.
+5. **데몬과 브리지는 Unix 소켓으로만 이야기해**(2026-12-22 민감 리뷰 뒤 사용자 확인).
+   - 문제: 루프백 TCP는 상대를 인증하지 않아. 브리지가 꺼진 사이 다른 프로세스(다른 사용자 포함)가 8765를 잡으면 데몬이 `api_key`와 작업 본문을 그쪽에 보내.
+   - 해결: 브리지를 TCP `127.0.0.1:<bridge_port>`(Funnel용)와 `$NUNCHI_HOME/dots/bridge.sock`(0600, 0700 디렉터리 안) 두 곳에서 한 서버로 띄워.
+     데몬은 Unix 소켓으로만 `api_key`를 보내. 소켓 파일은 같은 사용자만 만들 수 있어서 포트 선점으로 키가 새지 않아.
+     uvicorn 0.58(고정 커밋의 의존성)의 `Server.run(sockets=[tcp, unix])`로 둘을 함께 서빙하는 것을 확인했어.
+   - Funnel은 브리지의 `/.well-known`·`/authorize`·`/token`·`/revoke`·`/consent`·`/mcp`만 공개해. `/api/*`와 `/health`는 바깥에서 안 보여.
+   - **남는 위험:** Funnel은 로컬 TCP 포트를 열고 있는 프로세스를 인증하지 않아. 브리지가 멈추면 다른 프로세스가 동의 요청을 받을 수 있어.
+     단일 사용자 Mac에서만 이 위험을 감수해. serve를 멈출 때마다 `tailscale funnel reset`을 실행해(inbox 공개도 꺼져).
+     재부팅 뒤에는 `nunchi dots serve`부터 띄우고 Funnel을 다시 열어. 의심되면 3절의 `owner_key` 유출 절차를 따라.
+
+## 1. 구조
+```
+nunchi daemon ─(HTTP over Unix 소켓 $NUNCHI_HOME/dots/bridge.sock, Bearer api_key)─▶ dots-bridge (Python 사이드카)
+                                                          │  ▲
+                        MCP Events 웹훅(HTTPS, 서명) ──────┘  │ MCP 도구 호출(OAuth)
+                                                          ▼  │
+                                                       OpenAI dot
+ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬─ /v1 ─▶ 127.0.0.1:8787/v1 (Pickle inbox)
+                                                           └─ /.well-known, /authorize, /token, /revoke, /consent, /mcp
+                                                                ─▶ 127.0.0.1:8765 (dots-bridge TCP)
+```
+- dot은 nunchi를 직접 보지 않아. dot에게 dots-bridge는 ChatGPT 플러그인(커스텀 MCP 서버)이야.
+- 요청: nunchi → `POST /api/messages` → 브리지가 `app.message.created` 이벤트를 dot의 웹훅으로 보내.
+- 응답: dot이 `report_progress`(진행)와 `reply_to_app`(최종 답) 도구를 불러. 브리지가 SQLite에 저장하고, 어댑터가 가져가.
+- 브리지는 dot을 이벤트로 깨울 수 있어(`wakeable = true`). 다만 웹훅 수락 뒤 처리는 비동기라서 짧은 요청도 몇 분 걸릴 수 있어.
+
+## 2. 위치와 출처
+- `crates/providers/src/dots/`
+  - `client.rs`: 브리지 HTTP API 클라이언트(`reqwest` `ClientBuilder::unix_socket`, Unix 소켓 전용, 리다이렉트 안 따라감, 응답 크기 상한).
+  - `mod.rs`: `Provider` 구현, polling, 상태 매핑.
+  - `settings.rs`: `[agents.dots]` 설정 파싱.
+  - `keys.rs`: Keychain 키 3개 생성·읽기.
+- `crates/cli/src/dots.rs`: `nunchi dots`의 `serve`, `owner-key`, `subscriptions`, `revoke` 명령을 처리해.
+- `crates/cli/src/dots/serve.py`(작은 실행기, 바이너리에 `include_str!`로 넣음): dots-bridge의 `Settings`·`create_app`을 불러 TCP와 Unix 소켓에서 함께 서빙해.
+  `serve`가 실행 때마다 `$NUNCHI_HOME/dots/serve.py`(0600)로 쓰고 `<venv>/bin/python -I`로 실행해. 실행 중에는 `dots/bridge.lock`을 배타 잠금해 겹치는 재시작이 서로의 소켓을 지우지 못하게 해.
+- dots-bridge 코드는 옮기지 않아. 별도 프로세스로 실행만 하니 `THIRD_PARTY_NOTICES.md`에는 "실행 의존(벤더링 안 함)"으로 출처와 커밋만 적어.
+- 소켓 디렉터리 소유자를 확인할 때는 기존 잠금 파일에 있던 `rustix`의 `getuid`를 써.
+
+## 3. 사이드카 설치와 키
+- 설치(사람이 1회, 문서로 안내): Python 3.11+ 가상환경을 `$NUNCHI_HOME/dots/venv`에 만들고,
+  `pip install 'git+https://github.com/uezo/dots-bridge@46010a7'`로 커밋을 고정해 설치해.
+  의존성(fastmcp, mcp, httpx 등)은 dots-bridge의 버전 범위로 풀려. 공급망 위험으로 표시하고 설치 로그에 버전을 남겨.
+- 디렉터리 `$NUNCHI_HOME/dots/`(0700): `bridge.toml`(0600), `data/bridge.sqlite3`.
+- **키 3개는 Keychain에만 둬:** service `nunchi`, account `dots-owner-key`·`dots-api-key`·`dots-storage-key`.
+  기본 홈이 아니면 다른 Keychain 항목처럼 홈별로 account를 나눠.
+  `nunchi dots serve`가 없으면 만들고(owner·api는 `token_urlsafe(32)` 상당, storage는 Fernet 키), `DOTS_BRIDGE_*` 환경 변수로만 넘겨.
+  `bridge.toml`에는 키를 쓰지 않아. dots-bridge는 파일을 읽은 뒤 환경 변수 값으로 덮어쓰고 검증해(`config.py` `from_file`).
+- `storage_key`를 잃으면 기존 DB를 못 열어(웹훅 주소·서명 키가 Fernet 암호화). 키를 회전하려면 DB를 버리고 다시 연결해야 해.
+- **키 회전:** 같은 홈에서 작업해. 키를 셸에 복사하지 말고 키체인 접근에서 서비스 `nunchi`의 해당 홈 항목만 지워.
+  `nunchi dots revoke`는 로컬 DB의 OAuth 권한과 구독을 **전부** 해지해. 해지에 실패하면 키나 DB를 옮기지 말고 원인을 먼저 확인해.
+  - `owner_key` 유출·의심: `tailscale funnel reset` → serve 중지 → `nunchi dots revoke` 성공 확인 → `dots-owner-key` 삭제 →
+    `nunchi dots serve`로 새 키 생성 → 4절대로 Funnel 재개 → 플러그인 다시 연결 → dot에게 재구독 요청.
+  - `api_key`: serve 중지 → `dots-api-key` 삭제 → `nunchi dots serve`. 데몬은 다음 작업부터 새 키를 읽어.
+  - `storage_key`: 기존 키가 있을 때 `nunchi dots revoke` 성공 확인 → serve 중지 → `data/bridge.sqlite3`와 부속 파일을
+    소유자만 읽을 수 있는 다른 디렉터리로 이동 → `dots-storage-key` 삭제 → `nunchi dots serve` → 4절대로 처음부터 연결해.
+- 테스트용 소켓(`bridge_socket`)을 쓰면 키와 함께 브리지 DB·설정·소켓도 운영과 다른 경로를 써(같은 홈에서 운영 DB를 열지 않음).
+- DB의 메시지 본문·답은 암호화되지 않아. nunchi 원장과 같은 수준(소유자만 읽기)으로 다뤄.
+- `nunchi dots owner-key`는 표준 출력이 TTY일 때만 `owner_key`를 보여 줘. OAuth 동의 페이지에만 입력하고 기록하지 마.
+
+## 4. 연결 절차 (사람이 1회)
+1. Funnel(사람이 직접): 스파이크 때 만든 루트 `/` 같은 예전 규칙이 있으면 먼저 `tailscale funnel reset`을 실행해.
+   `public_base_url = "https://<기기>.<tailnet>.ts.net"`(포트 없음)으로 설정하고 `nunchi dots serve`를 띄운 뒤 별도 터미널에서 공개해.
+   ```sh
+   tailscale funnel --bg --set-path=/v1 http://127.0.0.1:8787/v1
+   for p in /.well-known /authorize /token /revoke /consent /mcp; do
+     tailscale funnel --bg --set-path=$p http://127.0.0.1:8765$p
+   done
+   tailscale funnel status   # /v1과 브리지 6줄. 루트 /는 없어야 해
+   ```
+   끝낼 때는 `tailscale funnel reset`. `--set-path=/v1`은 앞부분 `/v1`을 떼고 넘겨서 대상에 `/v1`을 다시 붙여.
+   2026-12-22 tailnet 전용 `tailscale serve`에서 **루트 `/`를 브리지에 연결했던 예전 설정**으로는
+   `/v1/ping`·`/v1/inbox/count`가 inbox에 경로 그대로, `/mcp`·`/.well-known/*`·`/v10`이 브리지로 갔어.
+2. 지금은 `tailscale funnel status`에서 `/v1`과 브리지 여섯 경로만 확인해. `/v10`·`/api`·`/health`는 공개 대상이 아니야.
+3. chatgpt.com/plugins에서 커스텀 MCP 서버를 등록해. URL은 `https://<기기>.<tailnet>.ts.net/mcp`야.
+   - 인증 OAuth, 등록 방식 "사용자 정의 OAuth 클라이언트", 클라이언트 ID `dots-bridge`, 시크릿 비움, 토큰 엔드포인트 인증 `none`.
+   - 필수 권한 범위는 한 줄에 하나씩 `events:read`, `messages:reply`. PKCE(S256) 체크를 켜.
+   - 인증·토큰 URL은 탐색으로 채워져(`/authorize`, `/token`). 권한 부여 서버 기본 URL은 `https://<기기>.<tailnet>.ts.net/`, 리소스는 `…/mcp`.
+   - 탐색 결과가 바뀌면 ChatGPT가 콜백 주소를 새로 만들고 클라이언트 ID를 비워. 마지막으로 보이는 콜백 주소를 써.
+   등록 화면의 콜백 주소를 `[agents.dots] redirect_uri`에 넣고 Funnel을 끈 뒤 serve를 재시작해. Funnel을 다시 열고 "플러그인으로 생성"을 눌러.
+   브리지는 `redirect_uri`가 비면 `/authorize`에서 `Client ID 'dots-bridge' not found`(400)를 돌려줘.
+4. 동의 페이지에서 `owner_key`를 입력해.
+5. dot에게 구독과 응답 방식을 지시해. 아래 문장을 기본 안내로 문서에 넣어(dots-bridge README 4단계 기반).
+   "get_current_user로 연결을 확인하고 app.message.created(channel="default")를 구독해. 각 이벤트의 data.text는 내 요청이야.
+   진행은 report_progress로, 최종 답은 같은 request_id로 reply_to_app으로 보내. 행동은 평소 승인 규칙을 따라."
+6. `nunchi dots subscriptions`로 활성 구독을 확인해. Unix 소켓으로만 조회하고 한 줄에 ID, 채널, 만료 시각을 보여 줘.
+- 구독 기본 수명은 24시간이야(`subscription_ttl_seconds`). ChatGPT가 `refreshBefore` 전에 갱신해. 만료되면 dot에게 다시 구독을 부탁해야 해.
+- OAuth access 1시간, refresh 30일. 30일 넘게 안 쓰면 다시 연결해야 할 수 있어(미확인).
+
+## 5. 보내기와 응답 polling
+- `send`:
+  1. `POST /api/messages {"text": prompt, "channel": <설정>, "idempotency_key": <task id>, "metadata": {"nunchi_task": <task id>}}`
+     → 202 `request_id`. 작업 ID를 멱등 키로 넘겨서, 연결 오류로 다시 보내도 같은 요청 하나만 생겨(#34의 교훈을 처음부터 반영).
+     연결 오류(응답 없음)일 때만 같은 키로 최대 3회 다시 보내. 4xx는 다시 보내지 않아.
+  2. `poll_interval_secs`(기본 5초)마다 `GET /api/messages/{request_id}`와 `GET /api/messages/{request_id}/responses?after=<seq>`를 불러.
+  3. `delivery_status = accepted`가 처음 보이면 `Delivered`를 내보내.
+  4. `progress` → `Progress(text)`, `reply` → `Reply(text)`(작업 완료), `cancel` → `Failed("superseded by <id>")`.
+  5. 상태로 바로 끝내는 경우(위에서부터 먼저 맞는 것 하나만 적용):
+     - `superseded_by`가 있으면 상태만으로 끝내지 않고 `cancel` 응답 메시지를 기다려 4번처럼 `Failed("superseded by <id>")`로 끝내.
+     - `delivery_status = failed`·`cancelled`이고 비어 있지 않은 `error` 코드가 있으면 `Failed(<코드>)`. `reply_status`보다 먼저 봐.
+       `authorization_revoked`·`subscription_removed`·`subscription_expired`·`webhook_http_410`은 뒤에 "reconnect the plugin and ask the dot to subscribe again"을 붙여.
+     - `delivery_status = failed`·`cancelled`인데 코드가 없고 `reply_status`가 `cancelled`·`expired`가 아니면 `Failed("dots delivery failed")`.
+     - `reply_status = expired` → `Failed("dots did not reply within …")`.
+     - `reply_status = cancelled`(코드 없음) → 응답을 더 기다리지 않고 플러그인 재연결과 재구독을 안내해.
+  6. `max_wait_secs`(기본 3600, 브리지 `reply_timeout_seconds`와 같음)가 지나면 `Failed`.
+- 수락 뒤 구독(4절, 기본 24시간)이 단순 만료되면 브리지가 별도 신호를 보내지 않아. 답이 없으면 `max_wait_secs`에 이르러서야 실패하니 dot에게 다시 구독해 달라고 해.
+- 409 중 `no_subscription`일 때만 `Failed("no active dots subscription: ask the dot to subscribe to app.message.created")`. 다른 409는 검증한 오류 코드만 HTTP 상태와 함께 보여 줘.
+- 401(키 불일치) → `Failed("dots-bridge rejected the API key: restart nunchi dots serve")`. 연결 거부 → `Failed("dots-bridge is not running")`.
+- 프롬프트는 16,000자까지만 받아. 넘으면 보내지 않고 실패해(브리지 본문 상한 300 KiB 안쪽).
+- 답 텍스트는 최대 64,000자(브리지 도구 상한)야. 비서 응답이라 신뢰할 수 없는 데이터로 다뤄. MCP 울타리는 기존 그대로 적용돼.
+- 데몬 재시작: 허브가 끝나지 않은 작업을 실패로 기록해. 그 뒤 dot이 보낸 답은 브리지 DB에만 남아.
+  이를 원장에 늦게 붙이는 기능은 후속 이슈로 남겨(`state`에 `request_id`를 저장해 두면 나중에 붙일 수 있어).
+
+## 6. 승인과 kill switch
+- **승인 카드:** 없음(`approvals = false`). dot의 결제·발송 같은 확인은 ChatGPT 안에서 사람이 처리하고 브리지로 오지 않아.
+  nunchi는 그 대기를 볼 수 없어서 작업이 오래 `working`으로 보일 수 있어. 문서와 `list_agents`에 그대로 드러내.
+- **kill switch:** 공식 경로라 계정 정지·경고에 해당하는 신호를 이번 조사에서 찾지 못했어. `Blocked`로 매핑하는 응답은 두지 않아.
+  구독 만료·OAuth 해지·브리지 중단은 차단이 아니라 설정 문제라서 `Failed`와 안내 문구로 돌려줘.
+  실제 사용 중 OpenAI 쪽 정책 거절 응답 모양을 보면 그때 매핑을 추가해(8절 미확인).
+- 피드백 고리: dot의 행동이 다시 `app.message.created`를 만들지 않아(이벤트는 nunchi가 보낸 요청에서만 생겨).
+
+## 7. transport와 capability
+- `[agents.dots] transport = "official"`만 받아. 다른 transport는 시작 오류야.
+- capability: `delivery = poll`(어댑터가 로컬 브리지를 polling), `wakeable = true`, `files = false`, `approvals = false`, `transport = official`.
+```toml
+[agents.dots]
+transport = "official"
+public_base_url = "https://<기기>.<tailnet>.ts.net"        # serve가 bridge.toml에 써
+redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 콜백 주소
+# 선택: bridge_port(8765, Funnel용 TCP), channel("default"), poll_interval_secs(5), max_wait_secs(3600),
+#       bridge_python("$NUNCHI_HOME/dots/venv/bin/python", 절대 경로만)
+# bridge_socket은 테스트 전용이야(절대 경로). 모르는 키는 시작 오류야.
+```
+- 데몬과 `nunchi dots subscriptions`는 항상 Unix 소켓(기본 `$NUNCHI_HOME/dots/bridge.sock`)으로만 브리지에 붙어. TCP로는 `api_key`를 보내지 않아.
+  기본·테스트 소켓 모두 부모 디렉터리가 현재 사용자 소유이고 권한이 0700일 때만 요청을 보내.
+  소켓이 없거나 연결이 거부되면 `Failed("dots-bridge is not running")`야.
+- `bridge_python`은 키를 받는 실행 파일이라 절대 경로만 받아(PATH·현재 디렉터리 검색 없음). 자식 환경은 비우고 필요한 변수만 넘겨.
+
+## 8. 검증과 단계
+1. **스파이크(사람, Rust 코드 없음):** 3·4절 절차를 `dots-bridge` CLI로 직접 해 보고, `dots-bridge send "연결 확인. 짧게 답해 줘" --wait --timeout 600`이 답을 받는지 확인해.
+   스파이크용 키는 임시 `bridge.toml`에 두고, 끝나면 `dots-bridge revoke`와 플러그인 연결 해제로 폐기해.
+   **결과(2026-12-22, 통과):** 내 계정에서 MCP Events가 동작해. 보낸 뒤 웹훅은 바로 `accepted`(200)이고, `reply_to_app` 답까지 약 21초 걸렸어.
+   `:8443`은 ChatGPT가 닿지 못해서 443 경로 분기로 바꿨어(0절 2번). 키와 연결은 폐기했어(`revoke`, 구독 0건).
+   참고: 내장 실행기는 요청 로그를 꺼 둬(`access_log=False`).
+2. **어댑터:** 2·3·5·7절 구현. Unix 소켓 가짜 브리지(axum)로 202·409·401·진행·답·취소·만료·연결 오류 재전송(같은 멱등 키)을 테스트해.
+   Keychain은 테스트에서 가짜 저장소를 써. 운영 항목(`nunchi/*`)을 건드리지 않아.
+3. **실계정:** 운영 홈에서 CLI `nunchi ask --wait dots "…" --timeout 900`과 OMO MCP `send_task` → `get_result`가 `completed`면 연동 완료야.
+- **3단계 결과(2026-12-22, 통과):** 운영 홈에서 Funnel 7규칙(`/v1` + 브리지 6경로, 루트 없음)으로 등록·OAuth·구독이 됐어.
+  CLI `ask --wait dots` completed(약 25초), OMO MCP `send_task` completed(약 15초), 진행 보고가 있는 작업도 delivered → progress → reply로 끝났어(약 75초).
+  첫 MCP 시도는 polling(5초)과 uvicorn keep-alive(5초)가 겹쳐 닫힌 연결을 재사용하다 실패했어. 연결 재사용을 끄고 조회 GET을 재시도하도록 고친 뒤 통과했어.
+  dot이 "기존 구독 유지"라고 답해도 실제 구독은 없을 수 있어(스파이크 때 폐기한 옛 연결). `nunchi dots subscriptions`로 확인해.
+- 미확인: OpenAI 쪽 정책 거절 응답 모양, refresh 토큰 만료 뒤 동작, 긴 작업의 보통 지연, `:8443` 실패 원인도 아직 몰라.
+
+## 9. 대체 경로 (이번 범위 아님)
+- Slack: Dots는 공식 Slack 연동을 지원해(`PROJECT_CONTEXT.md`). P6에서 `transport = "slack"`으로 추가해.
+- Rust 재구현: MCP Events 서버(OAuth·이벤트 3종·Standard Webhooks 서명·공개 IP 검증)를 Rust로 직접 만드는 길이야.
+  사이드카가 안정되고 Python 의존을 없애야 할 때 다시 검토해.
+
+## 10. 작업 나누기(워커)
+- 2026-12-22 민감 리뷰 후속(0절 5번): Unix 소켓 전환, `serve.py` 실행기, Funnel 경로 한정, `bridge_python` 절대 경로, 테스트 소켓의 별도 DB·설정, 키 회전 문서,
+  빠진 테스트(심볼릭 링크 거절, 리다이렉트 미추종, TOML 인용, 테스트 계정 접미사, 키 생성 실패, 포트 선점 시 키 미전송)는 워커 한 명이 맡아.
+- 워커 1: `dots/{client,mod,settings}.rs`와 가짜 브리지 테스트, `providers/lib.rs` 등록.
+- 워커 2: `dots/keys.rs`와 `nunchi dots serve`(Keychain 키 생성·환경 변수 전달·`bridge.toml` 작성·자식 프로세스 종료 전달), AGENTS.md COMMANDS.
+  `docs/providers/pickle-inbox.md`의 Funnel 안내도 443 경로 분기(4절 1번)에 맞춰 고쳐.
+- 코디네이터: 스파이크 안내와 결과 기록, 게이트 4개·CLI QA, PR·리뷰. Keychain·외부 노출이 걸려서 민감 리뷰(fable·astra) 대상이야.
