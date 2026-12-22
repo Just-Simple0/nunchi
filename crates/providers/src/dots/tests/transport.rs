@@ -1,5 +1,6 @@
 use super::*;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
 
 #[tokio::test]
 async fn public_socket_parent_blocks_tasks_and_subscriptions_before_connect() {
@@ -179,6 +180,73 @@ async fn http_responses_are_not_retried_or_echoed() {
         assert_eq!(task.error.as_deref(), Some(expected));
         assert_eq!(rx.len(), 1);
     }
+}
+
+async fn request_line(stream: &mut UnixStream) -> String {
+    let mut bytes = Vec::new();
+    loop {
+        assert_ne!(stream.read_buf(&mut bytes).await.unwrap(), 0);
+        let Some(index) = bytes.windows(4).position(|b| b == b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8(bytes[..index].to_vec()).unwrap();
+        let length = head
+            .lines()
+            .find_map(|line| {
+                let lower = line.to_ascii_lowercase();
+                lower
+                    .strip_prefix("content-length:")
+                    .map(|v| v.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        if bytes.len() >= index + 4 + length {
+            return head.lines().next().unwrap().to_owned();
+        }
+    }
+}
+
+#[tokio::test]
+async fn dropped_status_request_retries_on_a_fresh_connection() {
+    let fake = Fake::new("").await;
+    let task = fake.hub.submit("dots", "go").await.unwrap();
+    let mut dropped = false;
+    let server = async {
+        loop {
+            let (mut stream, _) = fake.listener.accept().await.unwrap();
+            let line = request_line(&mut stream).await;
+            let (status, body) = if line.starts_with("POST ") {
+                (
+                    "202 Accepted",
+                    json!({"request_id":"req_1","delivery_status":"accepted"}),
+                )
+            } else if line.contains("/responses") {
+                (
+                    "200 OK",
+                    json!({"messages":[{"kind":"reply","sequence":1,"text":"done"}]}),
+                )
+            } else if !dropped {
+                dropped = true;
+                continue;
+            } else {
+                (
+                    "200 OK",
+                    json!({"delivery_status":"accepted","reply_status":"pending"}),
+                )
+            };
+            let body = body.to_string();
+            let head = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).await.unwrap();
+            stream.write_all(body.as_bytes()).await.unwrap();
+        }
+    };
+    let result = tokio::select! {
+        () = server => panic!("server stopped"),
+        result = fake.hub.wait(&task.id, Duration::from_secs(5)) => result.unwrap(),
+    };
+    assert_eq!(result.result.as_deref(), Some("done"));
 }
 
 #[tokio::test]

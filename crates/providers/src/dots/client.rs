@@ -153,7 +153,7 @@ impl<'a> Bridge<'a> {
             .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(15))
             .connect_timeout(Duration::from_secs(3))
-            .pool_max_idle_per_host(1)
+            .pool_max_idle_per_host(0)
             .build()
             .map_err(|_| ProviderError::Failed("cannot initialize dots-bridge client".into()))?;
         Ok(Self {
@@ -234,15 +234,16 @@ impl<'a> Bridge<'a> {
     }
 
     async fn get<T: DeserializeOwned>(&self, url: &str) -> Result<T, ProviderError> {
-        self.check_socket()?;
-        let response = self
-            .http
-            .get(url)
-            .bearer_auth(&self.key)
-            .send()
-            .await
-            .map_err(connection)?;
-        decode(response, StatusCode::OK).await
+        let mut retries = 3;
+        loop {
+            self.check_socket()?;
+            let result = self.http.get(url).bearer_auth(&self.key).send().await;
+            match result {
+                Ok(response) => return decode(response, StatusCode::OK).await,
+                Err(err) if retries > 0 && err.status().is_none() => retries -= 1,
+                Err(err) => return Err(connection(err)),
+            }
+        }
     }
 
     pub async fn status(&self, endpoint: &str) -> Result<Status, ProviderError> {
