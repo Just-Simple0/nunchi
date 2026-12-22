@@ -69,8 +69,8 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
    tailscale funnel --bg http://127.0.0.1:8765
    tailscale funnel status   # https://<기기>.<tailnet>.ts.net 아래 /v1과 / 두 줄
    ```
-   끝낼 때는 `tailscale funnel reset`. `--set-path`가 경로 앞부분을 떼는지는 문서에 없어서 대상에 `/v1`을 붙였어.
-   구현 때 tailnet 전용 `tailscale serve`로 `/v1/ping`이 inbox에 `/v1/ping`으로 도착하는지 먼저 확인해.
+   끝낼 때는 `tailscale funnel reset`. `--set-path=/v1`은 앞부분 `/v1`을 떼고 넘겨서 대상에 `/v1`을 다시 붙여.
+   2026-12-22 tailnet 전용 `tailscale serve`로 확인했어: `/v1/ping`·`/v1/inbox/count`는 inbox에 경로 그대로, `/mcp`·`/.well-known/*`·`/v10`은 브리지로 가.
 2. `nunchi dots serve` → `public_base_url = "https://<기기>.<tailnet>.ts.net"`(포트 없음)
 3. chatgpt.com/plugins에서 커스텀 MCP 서버를 등록해. URL은 `https://<기기>.<tailnet>.ts.net/mcp`야.
    - 인증 OAuth, 등록 방식 "사용자 정의 OAuth 클라이언트", 클라이언트 ID `dots-bridge`, 시크릿 비움, 토큰 엔드포인트 인증 `none`.
@@ -135,7 +135,7 @@ redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 �
 2. **어댑터:** 2·3·5·7절 구현. 루프백 가짜 브리지(axum)로 202·409·401·진행·답·취소·만료·연결 오류 재전송(같은 멱등 키)을 테스트해.
    Keychain은 테스트에서 가짜 저장소를 써. 운영 항목(`nunchi/*`)을 건드리지 않아.
 3. **실계정:** 운영 홈에서 CLI `nunchi ask --wait dots "…" --timeout 900`과 OMO MCP `send_task` → `get_result`가 `completed`면 연동 완료야.
-- 미확인(구현 뒤에도 남을 수 있음): OpenAI 쪽 정책 거절 응답 모양, refresh 토큰 만료 뒤 동작, 긴 작업의 보통 지연, `:8443` 실패 원인(ChatGPT가 비기본 포트를 거부하는지, 가는 길이 막혔는지), Funnel `--set-path`의 경로 처리.
+- 미확인(구현 뒤에도 남을 수 있음): OpenAI 쪽 정책 거절 응답 모양, refresh 토큰 만료 뒤 동작, 긴 작업의 보통 지연, `:8443` 실패 원인(ChatGPT가 비기본 포트를 거부하는지, 가는 길이 막혔는지).
 
 ## 9. 대체 경로 (이번 범위 아님)
 - Slack: Dots는 공식 Slack 연동을 지원해(`PROJECT_CONTEXT.md`). P6에서 `transport = "slack"`으로 추가해.
@@ -146,5 +146,4 @@ redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 �
 - 워커 1: `dots/{client,mod,settings}.rs`와 가짜 브리지 테스트, `providers/lib.rs` 등록.
 - 워커 2: `dots/keys.rs`와 `nunchi dots serve`(Keychain 키 생성·환경 변수 전달·`bridge.toml` 작성·자식 프로세스 종료 전달), AGENTS.md COMMANDS.
   `docs/providers/pickle-inbox.md`의 Funnel 안내도 443 경로 분기(4절 1번)에 맞춰 고쳐.
-- 코디네이터(구현 전): tailnet 전용 `tailscale serve`로 `--set-path=/v1` 경로 처리를 확인하고 4절 명령을 확정해.
 - 코디네이터: 스파이크 안내와 결과 기록, 게이트 4개·CLI QA, PR·리뷰. Keychain·외부 노출이 걸려서 민감 리뷰(fable·astra) 대상이야.
