@@ -1,0 +1,129 @@
+# Dots 어댑터 설계 (P4)
+
+상태: 사용자 확인 완료(2026-12-22) · 작성 2026-12-22
+근거: dots-bridge `v0.6.0` (`46010a7`, 2026-10-22, MIT) `README.md`·`docs/reference.md`·`src/dots_bridge/{config,auth,app,mcp,bridge}.py`,
+OpenAI MCP Events 문서(https://developers.openai.com/plugins/build/mcp-events).
+
+> **약관 위험 (낮음):** 이 경로는 OpenAI가 공개한 기능(ChatGPT 플러그인의 커스텀 MCP 서버, OAuth, MCP Events)만 써.
+> Pickle·Muse처럼 비공개 API를 다시 구현하지 않아. dots-bridge 자체는 비공식 프로젝트(OpenAI와 무관)야.
+> MCP Events는 대상 대화·dots에서만 쓸 수 있고, 워크스페이스의 플러그인·이벤트 작업 정책을 따라(문서 "Before you start").
+> 내 계정에서 쓸 수 있는지는 1단계 스파이크에서 확인해.
+
+## 0. 결정 (2026-12-22, 사용자 확인)
+1. **사이드카 실행 방식:** (A)로 정했어.
+   - (A) `nunchi dots serve`: 사람이 별도 터미널에서 띄워. Keychain의 키를 환경 변수로 넘기고, 고정 커밋으로 설치된 `dots-bridge serve`를 실행해. `nunchi inbox serve`와 같은 방식이야.
+   - (B) 데몬이 사이드카를 자식 프로세스로 띄우고 감시해. 데몬 안에 Python 수명주기 관리가 들어와서 장애 격리가 약해져.
+2. **공개 주소:** Funnel `8443` 포트로 정했어. Pickle inbox가 같은 기기의 `443`을 이미 쓰고 있어.
+   - dots-bridge는 공개 origin의 루트(`/.well-known/*`, `/authorize`, `/token`, `/consent`, `/mcp`)를 써야 해. 그래서 443을 경로로 나눠 함께 쓸 수 없어.
+   - ChatGPT 플러그인 등록이 `:8443` 주소를 받는지는 문서에 없어. 1단계에서 확인하고, 안 되면 ngrok 고정 도메인으로 바꿔.
+3. **dot이 먼저 보내는 메시지(`send_to_app`, push):** 이번 범위에서 빼.
+   원장에는 작업 없이 들어오는 메시지를 담을 자리가 없어. 후속 이슈로 남겨.
+4. **순서:** 스파이크(8절 1단계)를 먼저 하고, 통과하면 구현해.
+
+## 1. 구조
+```
+nunchi daemon ─(HTTP, Bearer api_key, 127.0.0.1:8765)─▶ dots-bridge (Python 사이드카)
+                                                          │  ▲
+                        MCP Events 웹훅(HTTPS, 서명) ──────┘  │ MCP 도구 호출(OAuth)
+                                                          ▼  │
+                                                       OpenAI dot
+dots-bridge ◀─ Tailscale Funnel https://<기기>.<tailnet>.ts.net:8443 ◀─ ChatGPT
+```
+- dot은 nunchi를 직접 보지 않아. dot에게 dots-bridge는 ChatGPT 플러그인(커스텀 MCP 서버)이야.
+- 요청: nunchi → `POST /api/messages` → 브리지가 `app.message.created` 이벤트를 dot의 웹훅으로 보내.
+- 응답: dot이 `report_progress`(진행)와 `reply_to_app`(최종 답) 도구를 불러. 브리지가 SQLite에 저장하고, 어댑터가 가져가.
+- 브리지는 dot을 이벤트로 깨울 수 있어(`wakeable = true`). 다만 웹훅 수락 뒤 처리는 비동기라서 짧은 요청도 몇 분 걸릴 수 있어.
+
+## 2. 위치와 출처
+- `crates/providers/src/dots/`
+  - `client.rs`: 브리지 HTTP API 클라이언트(`reqwest`, 루프백 전용, 리다이렉트 안 따라감, 응답 크기 상한).
+  - `mod.rs`: `Provider` 구현, polling, 상태 매핑.
+  - `settings.rs`: `[agents.dots]` 설정 파싱.
+  - `keys.rs`: Keychain 키 3개 생성·읽기.
+- `crates/cli/src/dots.rs`: `nunchi dots serve`(0절 A안일 때).
+- dots-bridge 코드는 옮기지 않아. 별도 프로세스로 실행만 하니 `THIRD_PARTY_NOTICES.md`에는 "실행 의존(벤더링 안 함)"으로 출처와 커밋만 적어.
+- 새 Rust 의존성은 없어(`reqwest`, `keyring`은 이미 있음).
+
+## 3. 사이드카 설치와 키
+- 설치(사람이 1회, 문서로 안내): Python 3.11+ 가상환경을 `$NUNCHI_HOME/dots/venv`에 만들고,
+  `pip install 'git+https://github.com/uezo/dots-bridge@46010a7'`로 커밋을 고정해 설치해.
+  의존성(fastmcp, mcp, httpx 등)은 dots-bridge의 버전 범위로 풀려. 공급망 위험으로 표시하고 설치 로그에 버전을 남겨.
+- 디렉터리 `$NUNCHI_HOME/dots/`(0700): `bridge.toml`(0600), `data/bridge.sqlite3`.
+- **키 3개는 Keychain에만 둬:** service `nunchi`, account `dots-owner-key`·`dots-api-key`·`dots-storage-key`.
+  기본 홈이 아니면 다른 Keychain 항목처럼 홈별로 account를 나눠.
+  `nunchi dots serve`가 없으면 만들고(owner·api는 `token_urlsafe(32)` 상당, storage는 Fernet 키), `DOTS_BRIDGE_*` 환경 변수로만 넘겨.
+  `bridge.toml`에는 키를 쓰지 않아. dots-bridge는 파일을 읽은 뒤 환경 변수 값으로 덮어쓰고 검증해(`config.py` `from_file`).
+- `storage_key`를 잃으면 기존 DB를 못 열어(웹훅 주소·서명 키가 Fernet 암호화). 키를 회전하려면 DB를 버리고 다시 연결해야 해.
+- DB의 메시지 본문·답은 암호화되지 않아. nunchi 원장과 같은 수준(소유자만 읽기)으로 다뤄.
+- `owner_key`는 OAuth 동의 페이지에서 한 번 입력하는 값이야. `nunchi dots owner-key`처럼 화면에만 보여 주는 명령을 둘지는 구현 때 정해(셸 기록에 남기지 않음).
+
+## 4. 연결 절차 (사람이 1회)
+1. `tailscale funnel --bg --https=8443 127.0.0.1:8765` (끝낼 때 `tailscale funnel --https=8443 off` 또는 `reset`)
+2. `nunchi dots serve` → `public_base_url = "https://<기기>.<tailnet>.ts.net:8443"`
+3. chatgpt.com/plugins에서 커스텀 MCP 서버를 등록해. URL은 `…:8443/mcp`, OAuth(client `dots-bridge`, secret 비움, `none`, scope `events:read messages:reply`)로 해.
+   등록 화면의 콜백 주소를 `[agents.dots] redirect_uri`에 넣고 serve를 재시작해.
+4. 동의 페이지에서 `owner_key`를 입력해.
+5. dot에게 구독과 응답 방식을 지시해. 아래 문장을 기본 안내로 문서에 넣어(dots-bridge README 4단계 기반).
+   "get_current_user로 연결을 확인하고 app.message.created(channel="default")를 구독해. 각 이벤트의 data.text는 내 요청이야.
+   진행은 report_progress로, 최종 답은 같은 request_id로 reply_to_app으로 보내. 행동은 평소 승인 규칙을 따라."
+6. `dots-bridge subscriptions`(또는 `GET /api/subscriptions`)로 활성 구독을 확인해.
+- 구독 기본 수명은 24시간이야(`subscription_ttl_seconds`). ChatGPT가 `refreshBefore` 전에 갱신해. 만료되면 dot에게 다시 구독을 부탁해야 해.
+- OAuth access 1시간, refresh 30일. 30일 넘게 안 쓰면 다시 연결해야 할 수 있어(미확인).
+
+## 5. 보내기와 응답 polling
+- `send`:
+  1. `POST /api/messages {"text": prompt, "channel": <설정>, "idempotency_key": <task id>, "metadata": {"nunchi_task": <task id>}}`
+     → 202 `request_id`. 작업 ID를 멱등 키로 넘겨서, 연결 오류로 다시 보내도 같은 요청 하나만 생겨(#34의 교훈을 처음부터 반영).
+     연결 오류(응답 없음)일 때만 같은 키로 최대 3회 다시 보내. 4xx는 다시 보내지 않아.
+  2. `poll_interval_secs`(기본 5초)마다 `GET /api/messages/{request_id}`와 `GET /api/messages/{request_id}/responses?after=<seq>`를 불러.
+  3. `delivery_status = accepted`가 처음 보이면 `Delivered`를 내보내.
+  4. `progress` → `Progress(text)`, `reply` → `Reply(text)`(작업 완료), `cancel` → `Failed("superseded by <id>")`.
+  5. `delivery_status = failed`·`cancelled` → `Failed(<error 코드>)`. `reply_status = expired` → `Failed("dots did not reply within …")`.
+  6. `max_wait_secs`(기본 3600, 브리지 `reply_timeout_seconds`와 같음)가 지나면 `Failed`.
+- 409(활성 구독 없음) → `Failed("no active dots subscription: ask the dot to subscribe to app.message.created")`.
+- 401(키 불일치) → `Failed("dots-bridge rejected the API key: restart nunchi dots serve")`. 연결 거부 → `Failed("dots-bridge is not running")`.
+- 프롬프트는 16,000자까지만 받아. 넘으면 보내지 않고 실패해(브리지 본문 상한 300 KiB 안쪽).
+- 답 텍스트는 최대 64,000자(브리지 도구 상한)야. 비서 응답이라 신뢰할 수 없는 데이터로 다뤄. MCP 울타리는 기존 그대로 적용돼.
+- 데몬 재시작: 허브가 끝나지 않은 작업을 실패로 기록해. 그 뒤 dot이 보낸 답은 브리지 DB에만 남아.
+  이를 원장에 늦게 붙이는 기능은 후속 이슈로 남겨(`state`에 `request_id`를 저장해 두면 나중에 붙일 수 있어).
+
+## 6. 승인과 kill switch
+- **승인 카드:** 없음(`approvals = false`). dot의 결제·발송 같은 확인은 ChatGPT 안에서 사람이 처리하고 브리지로 오지 않아.
+  nunchi는 그 대기를 볼 수 없어서 작업이 오래 `working`으로 보일 수 있어. 문서와 `list_agents`에 그대로 드러내.
+- **kill switch:** 공식 경로라 계정 정지·경고에 해당하는 신호를 이번 조사에서 찾지 못했어. `Blocked`로 매핑하는 응답은 두지 않아.
+  구독 만료·OAuth 해지·브리지 중단은 차단이 아니라 설정 문제라서 `Failed`와 안내 문구로 돌려줘.
+  실제 사용 중 OpenAI 쪽 정책 거절 응답 모양을 보면 그때 매핑을 추가해(8절 미확인).
+- 피드백 고리: dot의 행동이 다시 `app.message.created`를 만들지 않아(이벤트는 nunchi가 보낸 요청에서만 생겨).
+
+## 7. transport와 capability
+- `[agents.dots] transport = "official"`만 받아. 다른 transport는 시작 오류야.
+- capability: `delivery = poll`(어댑터가 로컬 브리지를 polling), `wakeable = true`, `files = false`, `approvals = false`, `transport = official`.
+```toml
+[agents.dots]
+transport = "official"
+public_base_url = "https://<기기>.<tailnet>.ts.net:8443"   # serve가 bridge.toml에 써
+redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 콜백 주소
+# 선택: bridge_port(8765), channel("default"), poll_interval_secs(5), max_wait_secs(3600),
+#       bridge_command("$NUNCHI_HOME/dots/venv/bin/dots-bridge")
+# bridge_url은 테스트 전용이야. http 루프백만 받아. 모르는 키는 시작 오류야.
+```
+- 브리지 주소는 항상 `http://127.0.0.1:<bridge_port>`야. 루프백이 아닌 주소로 api_key를 보내지 않아.
+
+## 8. 검증과 단계
+1. **스파이크(사람, Rust 코드 없음):** 3·4절 절차를 `dots-bridge` CLI로 직접 해 보고, `dots-bridge send "연결 확인. 짧게 답해 줘" --wait --timeout 600`이 답을 받는지 확인해.
+   이 단계에서 확인할 것: 내 계정의 MCP Events 사용 가능 여부, Funnel `:8443` 주소 등록 여부, 첫 답까지 걸린 시간.
+   스파이크용 키는 임시 `bridge.toml`에 두고, 끝나면 `dots-bridge revoke`와 플러그인 연결 해제로 폐기해.
+2. **어댑터:** 2·3·5·7절 구현. 루프백 가짜 브리지(axum)로 202·409·401·진행·답·취소·만료·연결 오류 재전송(같은 멱등 키)을 테스트해.
+   Keychain은 테스트에서 가짜 저장소를 써. 운영 항목(`nunchi/*`)을 건드리지 않아.
+3. **실계정:** 운영 홈에서 CLI `nunchi ask --wait dots "…" --timeout 900`과 OMO MCP `send_task` → `get_result`가 `completed`면 연동 완료야.
+- 미확인(구현 뒤에도 남을 수 있음): OpenAI 쪽 정책 거절 응답 모양, refresh 토큰 만료 뒤 동작, `:8443` 수용 여부(스파이크에서 확인), 웹훅 수락에서 첫 도구 호출까지의 보통 지연.
+
+## 9. 대체 경로 (이번 범위 아님)
+- Slack: Dots는 공식 Slack 연동을 지원해(`PROJECT_CONTEXT.md`). P6에서 `transport = "slack"`으로 추가해.
+- Rust 재구현: MCP Events 서버(OAuth·이벤트 3종·Standard Webhooks 서명·공개 IP 검증)를 Rust로 직접 만드는 길이야.
+  사이드카가 안정되고 Python 의존을 없애야 할 때 다시 검토해.
+
+## 10. 작업 나누기(워커)
+- 워커 1: `dots/{client,mod,settings}.rs`와 가짜 브리지 테스트, `providers/lib.rs` 등록.
+- 워커 2: `dots/keys.rs`와 `nunchi dots serve`(Keychain 키 생성·환경 변수 전달·`bridge.toml` 작성·자식 프로세스 종료 전달), AGENTS.md COMMANDS.
+- 코디네이터: 스파이크 안내와 결과 기록, 게이트 4개·CLI QA, PR·리뷰. Keychain·외부 노출이 걸려서 민감 리뷰(fable·astra) 대상이야.
