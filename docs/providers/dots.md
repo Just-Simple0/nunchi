@@ -13,9 +13,13 @@ OpenAI MCP Events 문서(https://developers.openai.com/plugins/build/mcp-events)
 1. **사이드카 실행 방식:** (A)로 정했어.
    - (A) `nunchi dots serve`: 사람이 별도 터미널에서 띄워. Keychain의 키를 환경 변수로 넘기고, 고정 커밋으로 설치된 `dots-bridge serve`를 실행해. `nunchi inbox serve`와 같은 방식이야.
    - (B) 데몬이 사이드카를 자식 프로세스로 띄우고 감시해. 데몬 안에 Python 수명주기 관리가 들어와서 장애 격리가 약해져.
-2. **공개 주소:** Funnel `8443` 포트로 정했어. Pickle inbox가 같은 기기의 `443`을 이미 쓰고 있어.
-   - dots-bridge는 공개 origin의 루트(`/.well-known/*`, `/authorize`, `/token`, `/consent`, `/mcp`)를 써야 해. 그래서 443을 경로로 나눠 함께 쓸 수 없어.
-   - ChatGPT 플러그인 등록이 `:8443` 주소를 받는지는 문서에 없어. 1단계에서 확인하고, 안 되면 ngrok 고정 도메인으로 바꿔.
+2. **공개 주소:** Funnel `443` 하나를 경로로 나눠 Pickle inbox와 같이 써(2026-12-22 스파이크 뒤 사용자 확인).
+   - 처음 정한 `:8443`은 스파이크에서 안 됐어. ChatGPT 등록 탐색이 "OAuth 설정을 찾지 못했습니다"로 끝나고 브리지에 요청이 한 건도 오지 않았어. 443으로 옮기자 바로 탐색됐어.
+   - Tailscale 기기의 공개 이름은 하나(`<기기>.<tailnet>.ts.net`)라서 두 서비스가 443을 나눠 써야 해.
+     경로가 겹치지 않아: inbox는 `/v1/*`, 브리지는 `/.well-known/*`·`/authorize`·`/token`·`/consent`·`/revoke`·`/mcp`·`/health`·`/api/*`야.
+   - `/v1`은 inbox(`127.0.0.1:8787/v1`), 나머지 `/`는 브리지(`127.0.0.1:8765`)로 보내. 443을 브리지에 통째로 주면
+     피클 `check.sh`의 `/v1/inbox/count` 요청과 그 Bearer 토큰이 브리지로 가(스파이크에서 실제로 봤어). `/v1` 규칙을 항상 같이 두면 inbox가 꺼져 있어도 브리지로 새지 않아.
+   - `/api/*`는 `api_key` Bearer로 막혀 있지만 공개할 이유가 없어. Funnel에서 경로를 막을 수 없으니 키를 Keychain에만 두는 것으로 지켜(3절).
 3. **dot이 먼저 보내는 메시지(`send_to_app`, push):** 이번 범위에서 빼.
    원장에는 작업 없이 들어오는 메시지를 담을 자리가 없어. 후속 이슈로 남겨.
 4. **순서:** 스파이크(8절 1단계)를 먼저 하고, 통과하면 구현해.
@@ -27,7 +31,8 @@ nunchi daemon ─(HTTP, Bearer api_key, 127.0.0.1:8765)─▶ dots-bridge (Pytho
                         MCP Events 웹훅(HTTPS, 서명) ──────┘  │ MCP 도구 호출(OAuth)
                                                           ▼  │
                                                        OpenAI dot
-dots-bridge ◀─ Tailscale Funnel https://<기기>.<tailnet>.ts.net:8443 ◀─ ChatGPT
+ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬─ /v1 ─▶ 127.0.0.1:8787/v1 (Pickle inbox)
+                                                           └─ /   ─▶ 127.0.0.1:8765   (dots-bridge)
 ```
 - dot은 nunchi를 직접 보지 않아. dot에게 dots-bridge는 ChatGPT 플러그인(커스텀 MCP 서버)이야.
 - 요청: nunchi → `POST /api/messages` → 브리지가 `app.message.created` 이벤트를 dot의 웹훅으로 보내.
@@ -58,10 +63,22 @@ dots-bridge ◀─ Tailscale Funnel https://<기기>.<tailnet>.ts.net:8443 ◀�
 - `owner_key`는 OAuth 동의 페이지에서 한 번 입력하는 값이야. `nunchi dots owner-key`처럼 화면에만 보여 주는 명령을 둘지는 구현 때 정해(셸 기록에 남기지 않음).
 
 ## 4. 연결 절차 (사람이 1회)
-1. `tailscale funnel --bg --https=8443 127.0.0.1:8765` (끝낼 때 `tailscale funnel --https=8443 off` 또는 `reset`)
-2. `nunchi dots serve` → `public_base_url = "https://<기기>.<tailnet>.ts.net:8443"`
-3. chatgpt.com/plugins에서 커스텀 MCP 서버를 등록해. URL은 `…:8443/mcp`, OAuth(client `dots-bridge`, secret 비움, `none`, scope `events:read messages:reply`)로 해.
-   등록 화면의 콜백 주소를 `[agents.dots] redirect_uri`에 넣고 serve를 재시작해.
+1. Funnel(사람이 직접):
+   ```sh
+   tailscale funnel --bg --set-path=/v1 http://127.0.0.1:8787/v1
+   tailscale funnel --bg http://127.0.0.1:8765
+   tailscale funnel status   # https://<기기>.<tailnet>.ts.net 아래 /v1과 / 두 줄
+   ```
+   끝낼 때는 `tailscale funnel reset`. `--set-path`가 경로 앞부분을 떼는지는 문서에 없어서 대상에 `/v1`을 붙였어.
+   구현 때 tailnet 전용 `tailscale serve`로 `/v1/ping`이 inbox에 `/v1/ping`으로 도착하는지 먼저 확인해.
+2. `nunchi dots serve` → `public_base_url = "https://<기기>.<tailnet>.ts.net"`(포트 없음)
+3. chatgpt.com/plugins에서 커스텀 MCP 서버를 등록해. URL은 `https://<기기>.<tailnet>.ts.net/mcp`야.
+   - 인증 OAuth, 등록 방식 "사용자 정의 OAuth 클라이언트", 클라이언트 ID `dots-bridge`, 시크릿 비움, 토큰 엔드포인트 인증 `none`.
+   - 필수 권한 범위는 한 줄에 하나씩 `events:read`, `messages:reply`. PKCE(S256) 체크를 켜.
+   - 인증·토큰 URL은 탐색으로 채워져(`/authorize`, `/token`). 권한 부여 서버 기본 URL은 `https://<기기>.<tailnet>.ts.net/`, 리소스는 `…/mcp`.
+   - 탐색 결과가 바뀌면 ChatGPT가 콜백 주소를 새로 만들고 클라이언트 ID를 비워. 마지막으로 보이는 콜백 주소를 써.
+   등록 화면의 콜백 주소를 `[agents.dots] redirect_uri`에 넣고 serve를 재시작한 뒤 "플러그인으로 생성"을 눌러.
+   브리지는 `redirect_uri`가 비면 `/authorize`에서 `Client ID 'dots-bridge' not found`(400)를 돌려줘.
 4. 동의 페이지에서 `owner_key`를 입력해.
 5. dot에게 구독과 응답 방식을 지시해. 아래 문장을 기본 안내로 문서에 넣어(dots-bridge README 4단계 기반).
    "get_current_user로 연결을 확인하고 app.message.created(channel="default")를 구독해. 각 이벤트의 data.text는 내 요청이야.
@@ -101,7 +118,7 @@ dots-bridge ◀─ Tailscale Funnel https://<기기>.<tailnet>.ts.net:8443 ◀�
 ```toml
 [agents.dots]
 transport = "official"
-public_base_url = "https://<기기>.<tailnet>.ts.net:8443"   # serve가 bridge.toml에 써
+public_base_url = "https://<기기>.<tailnet>.ts.net"        # serve가 bridge.toml에 써
 redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 콜백 주소
 # 선택: bridge_port(8765), channel("default"), poll_interval_secs(5), max_wait_secs(3600),
 #       bridge_command("$NUNCHI_HOME/dots/venv/bin/dots-bridge")
@@ -111,12 +128,14 @@ redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 �
 
 ## 8. 검증과 단계
 1. **스파이크(사람, Rust 코드 없음):** 3·4절 절차를 `dots-bridge` CLI로 직접 해 보고, `dots-bridge send "연결 확인. 짧게 답해 줘" --wait --timeout 600`이 답을 받는지 확인해.
-   이 단계에서 확인할 것: 내 계정의 MCP Events 사용 가능 여부, Funnel `:8443` 주소 등록 여부, 첫 답까지 걸린 시간.
    스파이크용 키는 임시 `bridge.toml`에 두고, 끝나면 `dots-bridge revoke`와 플러그인 연결 해제로 폐기해.
+   **결과(2026-12-22, 통과):** 내 계정에서 MCP Events가 동작해. 보낸 뒤 웹훅은 바로 `accepted`(200)이고, `reply_to_app` 답까지 약 21초 걸렸어.
+   `:8443`은 ChatGPT가 닿지 못해서 443 경로 분기로 바꿨어(0절 2번). 키와 연결은 폐기했어(`revoke`, 구독 0건).
+   참고: dots-bridge `serve`는 요청 로그를 끄고 덜(`access_log=False`). 연결 문제를 볼 때는 로그를 켜서 띄워.
 2. **어댑터:** 2·3·5·7절 구현. 루프백 가짜 브리지(axum)로 202·409·401·진행·답·취소·만료·연결 오류 재전송(같은 멱등 키)을 테스트해.
    Keychain은 테스트에서 가짜 저장소를 써. 운영 항목(`nunchi/*`)을 건드리지 않아.
 3. **실계정:** 운영 홈에서 CLI `nunchi ask --wait dots "…" --timeout 900`과 OMO MCP `send_task` → `get_result`가 `completed`면 연동 완료야.
-- 미확인(구현 뒤에도 남을 수 있음): OpenAI 쪽 정책 거절 응답 모양, refresh 토큰 만료 뒤 동작, `:8443` 수용 여부(스파이크에서 확인), 웹훅 수락에서 첫 도구 호출까지의 보통 지연.
+- 미확인(구현 뒤에도 남을 수 있음): OpenAI 쪽 정책 거절 응답 모양, refresh 토큰 만료 뒤 동작, 긴 작업의 보통 지연, `:8443` 실패 원인(ChatGPT가 비기본 포트를 거부하는지, 가는 길이 막혔는지), Funnel `--set-path`의 경로 처리.
 
 ## 9. 대체 경로 (이번 범위 아님)
 - Slack: Dots는 공식 Slack 연동을 지원해(`PROJECT_CONTEXT.md`). P6에서 `transport = "slack"`으로 추가해.
@@ -126,4 +145,6 @@ redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 �
 ## 10. 작업 나누기(워커)
 - 워커 1: `dots/{client,mod,settings}.rs`와 가짜 브리지 테스트, `providers/lib.rs` 등록.
 - 워커 2: `dots/keys.rs`와 `nunchi dots serve`(Keychain 키 생성·환경 변수 전달·`bridge.toml` 작성·자식 프로세스 종료 전달), AGENTS.md COMMANDS.
+  `docs/providers/pickle-inbox.md`의 Funnel 안내도 443 경로 분기(4절 1번)에 맞춰 고쳐.
+- 코디네이터(구현 전): tailnet 전용 `tailscale serve`로 `--set-path=/v1` 경로 처리를 확인하고 4절 명령을 확정해.
 - 코디네이터: 스파이크 안내와 결과 기록, 게이트 4개·CLI QA, PR·리뷰. Keychain·외부 노출이 걸려서 민감 리뷰(fable·astra) 대상이야.
