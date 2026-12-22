@@ -165,6 +165,9 @@ transport = "private"
 - **실계정 송수신 확인(2026-12-22, `bb62715`):** 운영 홈에서 사용자가 `nunchi login muse`로 쿠키를 넣었어.
   `nunchi ask --wait muse`가 약 65초 만에 completed, 답 `확인`을 받았고, OMO MCP `send_task` → `get_result`도 약 63초 만에 completed였어.
   원장에는 두 작업 모두 submitted → delivered → reply가 남았고, 경로는 계속 enabled였어. 증거는 `.omo/evidence/p3-muse-live.txt`야.
+- **재확인(2026-12-22, `f83e8f6`):** CodeAnt 반영으로 응답 분류가 엄격해진 뒤 `nunchi ask --wait muse`를 1회 다시 돌려 약 69초 만에 completed, 답 `확인`을 받았어.
+  VM이 깨어나며 서버 키가 바뀌어 회전 Progress(옛·새 지문 16자)가 한 번 남았고, 뮤즈가 먼저 보낸 글은 `[이전 작업의 늦은 답]` Progress로 기록돼 이번 답과 섞이지 않았어.
+  같은 문장을 CLI·MCP로 두 번 보낸 1차 검증에서 뮤즈가 두 번 실행한 점은 중복 방지 후속 이슈 #34로 남겼어.
   아직 확인하지 못한 것: 정지·경고 응답의 실제 모양, `reply_to_message_id` 짝짓기, hatch 토큰 실제 수명, wake 응답 모양, 승인 목록 모양,
   열린 승인 중 채팅 해석. 이 항목들이 확인되기 전까지 6절의 fail-closed 분류와 5절의 "열린 승인이 있으면 보내지 않음" 규칙을 유지해.
 
