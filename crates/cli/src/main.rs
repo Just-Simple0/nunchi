@@ -1,3 +1,4 @@
+mod dots;
 mod inbox;
 mod route;
 
@@ -36,6 +37,9 @@ enum Command {
     /// Issue a token or run a loopback inbox server
     #[command(subcommand)]
     Inbox(inbox::Command),
+    /// Start the Dots bridge or display its OAuth consent key
+    #[command(subcommand)]
+    Dots(dots::Command),
     /// List the agents the daemon can reach
     Agents,
     /// Send a task to an agent
@@ -113,6 +117,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let client = Client::new(nunchi_core::socket_path(&home));
     match cli.command {
         Command::Daemon => daemon(&home).await,
+        Command::Dots(command) => {
+            tokio::task::spawn_blocking(move || dots::run(command, &home)).await?
+        }
         Command::Inbox(command) => {
             tracing_subscriber::fmt()
                 .with_writer(std::io::stderr)

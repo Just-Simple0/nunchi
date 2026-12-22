@@ -1,0 +1,134 @@
+mod client;
+mod keys;
+mod settings;
+#[cfg(test)]
+mod tests;
+
+pub use keys::{KeyError, Keys};
+pub use settings::Settings;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use nunchi_core::model::{Capabilities, Delivery, Transport};
+use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
+use tokio::time::{sleep, timeout};
+
+use crate::keychain::SecretStore;
+use client::{Bridge, Content, DeliveryStatus, ReplyStatus, Status};
+
+pub(crate) struct Dots {
+    settings: Arc<Settings>,
+    store: Arc<dyn SecretStore>,
+    home: PathBuf,
+}
+
+impl Dots {
+    pub(crate) fn new(settings: Settings, store: Arc<dyn SecretStore>, home: &Path) -> Self {
+        Self {
+            settings: Arc::new(settings),
+            store,
+            home: home.to_owned(),
+        }
+    }
+
+    fn expired(&self) -> ProviderError {
+        let seconds = self.settings.max_wait.as_secs();
+        let unit = if seconds == 1 { "second" } else { "seconds" };
+        ProviderError::Failed(format!("dots did not reply within {seconds} {unit}"))
+    }
+
+    fn observe(
+        &self,
+        status: Status,
+        delivered: &mut bool,
+        sink: &EventSink,
+    ) -> Result<(), ProviderError> {
+        match status.delivery_status {
+            Some(DeliveryStatus::Accepted) if !*delivered => {
+                sink.emit(ProviderEvent::Delivered)?;
+                *delivered = true;
+            }
+            Some(DeliveryStatus::Failed | DeliveryStatus::Cancelled)
+                if status.superseded_by.is_none() =>
+            {
+                return Err(ProviderError::Failed(
+                    status
+                        .error
+                        .unwrap_or_else(|| "dots delivery failed".into()),
+                ));
+            }
+            _ => {}
+        }
+        if matches!(status.reply_status, Some(ReplyStatus::Expired)) {
+            return Err(self.expired());
+        }
+        Ok(())
+    }
+
+    async fn deliver(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        let store = self.store.clone();
+        let settings = self.settings.clone();
+        let home = self.home.clone();
+        let key =
+            tokio::task::spawn_blocking(move || keys::api_key(store.as_ref(), &home, &settings))
+                .await
+                .map_err(|_| ProviderError::Failed("cannot load dots API key".into()))?
+                .map_err(|e| ProviderError::Failed(e.to_string()))?;
+        let bridge = Bridge::new(&self.settings, key)?;
+        let saved = bridge.post(&task, &self.settings.channel).await?;
+        let endpoint = bridge.endpoint(&saved)?;
+        let mut delivered = false;
+        self.observe(saved.status, &mut delivered, &sink)?;
+        let mut after = 0;
+        loop {
+            sleep(self.settings.poll).await;
+            let status = bridge.status(&endpoint).await?;
+            self.observe(status, &mut delivered, &sink)?;
+            for message in bridge.responses(&endpoint, after).await? {
+                if message.sequence <= after {
+                    return Err(ProviderError::Failed("invalid dots-bridge sequence".into()));
+                }
+                after = message.sequence;
+                match message.content {
+                    Content::Progress { text } => sink.emit(ProviderEvent::Progress(text))?,
+                    Content::Reply { text } => return sink.emit(ProviderEvent::Reply(text)),
+                    Content::Cancel { superseded_by } => {
+                        return Err(ProviderError::Failed(format!(
+                            "superseded by {superseded_by}"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for Dots {
+    fn id(&self) -> &str {
+        "dots"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            delivery: Delivery::Poll,
+            transport: Transport::Official,
+            wakeable: true,
+            files: false,
+            approvals: false,
+        }
+    }
+
+    async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        if task.prompt.chars().nth(16_000).is_some() {
+            return Err(ProviderError::Failed(
+                "dots prompt exceeds 16000 characters".into(),
+            ));
+        }
+        timeout(self.settings.max_wait, self.deliver(task, sink))
+            .await
+            .map_err(|_| self.expired())?
+    }
+}

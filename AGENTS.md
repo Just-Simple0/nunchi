@@ -38,10 +38,9 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 ```
 nunchi/
 ├── crates/core/       # SQLite 원장, Hub, Provider trait, Unix 소켓 IPC
-├── crates/providers/  # echo, inbox(공식 수신형), pickle/·muse/(비공개 어댑터·로그인·Keychain)
-├── crates/cli/        # `nunchi daemon`·`nunchi mcp`·`nunchi inbox` 진입점과 CLI 클라이언트
+├── crates/providers/  # echo, inbox(공식 수신형), dots/(공식 폴링), pickle/·muse/(비공개 어댑터·로그인·Keychain)
+├── crates/cli/        # `nunchi daemon`·`nunchi mcp`·`nunchi inbox`·`nunchi dots` 진입점과 CLI 클라이언트
 ├── crates/mcp/        # MCP 서버 (OMO·Claude Code·Codex·Antigravity용), 신뢰 불가 데이터 울타리(fence.rs)
-├── sidecars/          # P4 예정: 외부 브리지 프로세스 (예: dots-bridge)
 ├── web/               # P7 예정: 대시보드
 └── docs/              # plan.md
 ```
@@ -233,4 +232,39 @@ nunchi logout muse  # 로컬 항목만 지워. 서버 revoke는 지원하지 않
 # 열린 승인이 있으면 전송하지 않고 실패해. nunchi approvals --all에서 기록을 보고 Muse 앱·웹에서 직접 답해.
 # 전송 중 502/503은 자동 재전송하지 않아. 다시 맡기기 전에 앱을 확인해.
 # 파일은 주소만 표시해. 2026-12-22 실계정 CLI·MCP 왕복을 확인했어. 미확인 항목은 docs/providers/muse.md 8절에 있어.
+
+# Dots: 데몬과 별도 터미널에서 같은 홈을 써. Python 3.11 이상이 필요해.
+export NUNCHI_HOME="${NUNCHI_HOME:-$HOME/.nunchi}"
+mkdir -p "$NUNCHI_HOME/dots"
+chmod 700 "$NUNCHI_HOME" "$NUNCHI_HOME/dots"
+python3 -m venv "$NUNCHI_HOME/dots/venv"
+"$NUNCHI_HOME/dots/venv/bin/pip" install 'git+https://github.com/uezo/dots-bridge@46010a7'
+# 하위 의존성은 버전이 고정되지 않아 공급망 위험이 있어. 설치한 버전을 남겨 둬.
+"$NUNCHI_HOME/dots/venv/bin/pip" freeze > "$NUNCHI_HOME/dots/installed.txt"
+# $NUNCHI_HOME/config.toml에 추가해. 공개 주소는 실제 호스트로 바꿔.
+#   [agents.dots]
+#   transport = "official"
+#   public_base_url = "https://pub.example.ts.net"
+#   redirect_uri = ""  # 최초 탐색용이야. 등록 전에 아래 콜백 주소로 바꿔.
+# 선택: bridge_port(8765), channel("default"), poll_interval_secs(5), max_wait_secs(3600),
+# bridge_command(기본은 위 venv의 bin/dots-bridge). 키를 받으니 신뢰하는 실행 파일만 지정해.
+# bridge_url은 테스트용 http 루프백만 받아. 모르는 키는 시작 오류야.
+nunchi dots serve  # 포그라운드 실행. 설정을 바꾸면 브리지와 데몬을 다시 시작해.
+# 키 3개는 홈별 Keychain에 두고 브리지 환경 변수로만 넘겨. bridge.toml에는 쓰지 않아.
+# storage 키를 잃으면 기존 DB를 쓸 수 없어. 메시지와 답은 DB에 평문으로 남아.
+# 공개는 사람이 별도 터미널에서 직접 해. inbox가 꺼져 있어도 /v1을 먼저 분리해.
+tailscale funnel --bg --set-path=/v1 http://127.0.0.1:8787/v1
+tailscale funnel --bg http://127.0.0.1:8765
+tailscale funnel status  # 443 아래 /v1과 / 두 줄을 확인해. /api도 공개되니 API 키를 지켜.
+# chatgpt.com/plugins에서 https://pub.example.ts.net/mcp를 사용자 정의 OAuth 클라이언트로 등록해.
+# ID dots-bridge, 시크릿 비움, 토큰 인증 none, PKCE S256, 범위는 events:read와 messages:reply를 한 줄씩.
+# 탐색이 끝난 뒤 ID를 다시 확인하고 마지막 콜백 주소를 redirect_uri에 넣어. serve 재시작 뒤 플러그인을 만들어.
+nunchi dots owner-key  # TTY에서만 보여 줘. 동의 페이지에만 입력하고 기록하지 마.
+# dot에게 부탁해: “get_current_user로 연결을 확인하고 app.message.created(channel="default")를 구독해.
+# 각 이벤트의 data.text는 내 요청이야. 진행은 report_progress로, 최종 답은 같은 request_id로
+# reply_to_app으로 보내. 행동은 평소 승인 규칙을 따라.”
+# 구독이 만료되면 다시 부탁해. 결제·발송은 ChatGPT에서 직접 승인해. 기다리는 동안 working으로 보일 수 있어.
+nunchi ask --wait dots "연결 확인. 짧게 답해 줘" --timeout 900
+# 실계정 CLI·MCP 왕복은 아직 미확인이야. 자세한 절차는 docs/providers/dots.md 4·8절을 봐.
+tailscale funnel reset  # 공개를 끝낼 때 실행해. inbox 공개도 같이 꺼져.
 ```

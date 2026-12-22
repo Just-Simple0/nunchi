@@ -56,6 +56,11 @@ SOFTWARE.
   iOS client header profile and API paths, and the Pickle app's public Kakao native app key
   and `KA` header. No openpickle code is copied.
 
+## dots-bridge
+
+- 출처: https://github.com/uezo/dots-bridge, 커밋 `46010a7` (MIT)
+- Dots의 실행 의존성이야. 별도 프로세스로 실행하고 코드는 저장소에 옮겨 넣지 않아(벤더링 안 함).
+
 ## Not used
 
 - puyokura/pickle-cli is AGPL-licensed. nunchi copies none of its code.

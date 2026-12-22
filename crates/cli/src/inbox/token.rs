@@ -6,8 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, ensure};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use nunchi_providers::keychain::{Keychain, SecretStore};
-use sha2::{Digest, Sha256};
+use nunchi_providers::keychain::{Keychain, SecretStore, account_home};
 use subtle::ConstantTimeEq;
 
 pub(super) struct Token {
@@ -64,11 +63,8 @@ impl Token {
     pub fn for_home(agent: String, home: &Path) -> anyhow::Result<Self> {
         let mut token = Self::new(agent, Arc::new(Keychain))?;
         nunchi_core::prepare_home(home)?;
-        let home = home.canonicalize()?;
-        let default = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".nunchi"));
-        if default.and_then(|d| d.canonicalize().ok()).as_deref() != Some(&home) {
-            token.suffix = format!("@{:x}", Sha256::digest(home.as_os_str().as_encoded_bytes()));
-        }
+        let (home, suffix) = account_home(home)?;
+        token.suffix = suffix;
         token.lock = Some(home.join("inbox.lock"));
         Ok(token)
     }
@@ -196,6 +192,24 @@ mod tests {
     use nunchi_providers::keychain::MemoryStore;
 
     mod locking;
+
+    #[test]
+    fn inbox_accounts_hash_the_canonical_home_not_its_alias() {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let alias = dir.path().join("alias");
+        std::fs::create_dir(&home).unwrap();
+        std::os::unix::fs::symlink(&home, &alias).unwrap();
+        let token = Token::for_home("alpha".into(), &alias).unwrap();
+        let canonical = home.canonicalize().unwrap();
+        let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
+        assert_eq!(token.account(), format!("inbox-alpha@{digest:x}"));
+        assert_eq!(
+            token.bootstrap_account(),
+            format!("bootstrap-inbox-alpha@{digest:x}")
+        );
+    }
 
     #[test]
     fn token_home_is_private_on_creation_and_reuse() {
