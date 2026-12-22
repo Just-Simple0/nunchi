@@ -185,39 +185,60 @@ async fn accepted_once_then_progress_and_reply_with_sequence_cursor() {
 
 #[tokio::test]
 async fn terminal_status_and_response_failures_reach_the_ledger() {
-    for (status, messages, expected) in [
+    const CANCELLED: &str = "dots request was cancelled: the subscription was removed or authorization revoked; reconnect the plugin and ask the dot to subscribe again";
+    for (delivery, code) in [
+        ("failed", "webhook_http_410"),
+        ("cancelled", "authorization_revoked"),
+        ("cancelled", "subscription_removed"),
+        ("cancelled", "subscription_expired"),
+    ] {
+        let status = json!({"delivery_status":delivery,"reply_status":"cancelled","error":code});
+        let (task, _) = Fake::new("")
+            .await
+            .run(routes(status, json!([])), "go")
+            .await;
+        assert_eq!(
+            task.error.as_deref(),
+            Some(
+                format!("{code}: reconnect the plugin and ask the dot to subscribe again").as_str()
+            )
+        );
+    }
+    let cancelled = |delivery: &str, error: Value| json!({"delivery_status":delivery,"reply_status":"cancelled","error":error});
+    for (status, expected) in [
+        (cancelled("failed", json!("")), CANCELLED),
+        (cancelled("cancelled", Value::Null), CANCELLED),
+        (json!({"delivery_status":"failed"}), "dots delivery failed"),
         (
             json!({"delivery_status":"failed","error":"delivery_error"}),
-            json!([]),
             "delivery_error",
         ),
         (
             json!({"delivery_status":"cancelled","error":"revoked"}),
-            json!([]),
             "revoked",
         ),
         (
             json!({"reply_status":"expired"}),
-            json!([]),
             "dots did not reply within 3600 seconds",
         ),
         (
             json!({"delivery_status":"accepted","reply_status":"cancelled"}),
-            json!([]),
-            "dots request was cancelled: the subscription was removed or authorization revoked; reconnect the plugin and ask the dot to subscribe again",
-        ),
-        (
-            json!({"reply_status":"cancelled","superseded_by":"req_2"}),
-            json!([{"kind":"cancel","sequence":1,"superseded_by":"req_2"}]),
-            "superseded by req_2",
+            CANCELLED,
         ),
     ] {
         let (task, _) = Fake::new("")
             .await
-            .run(routes(status, messages), "go")
+            .run(routes(status, json!([])), "go")
             .await;
         assert_eq!(task.error.as_deref(), Some(expected));
     }
+    let status = json!({"delivery_status":"cancelled","error":"request_superseded","reply_status":"cancelled","superseded_by":"req_2"});
+    let messages = json!([{"kind":"cancel","sequence":1,"superseded_by":"req_2"}]);
+    let (task, _) = Fake::new("")
+        .await
+        .run(routes(status, messages), "go")
+        .await;
+    assert_eq!(task.error.as_deref(), Some("superseded by req_2"));
 }
 
 #[tokio::test]

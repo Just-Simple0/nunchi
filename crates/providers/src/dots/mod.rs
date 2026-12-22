@@ -51,14 +51,27 @@ impl Dots {
                 *delivered = true;
             }
             Some(DeliveryStatus::Failed | DeliveryStatus::Cancelled)
-                if status.superseded_by.is_none()
-                    && !matches!(status.reply_status, Some(ReplyStatus::Cancelled)) =>
+                if status.superseded_by.is_none() =>
             {
-                return Err(ProviderError::Failed(
-                    status
-                        .error
-                        .unwrap_or_else(|| "dots delivery failed".into()),
-                ));
+                // Revocation can cancel replies without clearing the delivery error.
+                if let Some(code) = status.error.filter(|code| !code.trim().is_empty()) {
+                    let message = match code.as_str() {
+                        "authorization_revoked"
+                        | "subscription_removed"
+                        | "subscription_expired"
+                        | "webhook_http_410" => format!(
+                            "{code}: reconnect the plugin and ask the dot to subscribe again"
+                        ),
+                        _ => code,
+                    };
+                    return Err(ProviderError::Failed(message));
+                }
+                if !matches!(
+                    status.reply_status,
+                    Some(ReplyStatus::Cancelled | ReplyStatus::Expired)
+                ) {
+                    return Err(ProviderError::Failed("dots delivery failed".into()));
+                }
             }
             _ => {}
         }
