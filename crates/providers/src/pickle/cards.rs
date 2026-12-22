@@ -70,18 +70,23 @@ pub(crate) fn key(item: &Value) -> Option<String> {
         Value::Number(id) => id.to_string(),
         _ => return None,
     };
-    let short = id.len() <= 64
+    Some(card_key(id))
+}
+
+pub(crate) fn card_key(id: String) -> String {
+    let short = !id.is_empty()
+        && id.len() <= 64
         && id
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
     if short {
-        return Some(id);
+        return id;
     }
     let digest = Sha256::digest(id.as_bytes());
-    Some(digest[..8].iter().fold("h-".to_owned(), |mut key, byte| {
+    digest[..8].iter().fold("h-".to_owned(), |mut key, byte| {
         write!(key, "{byte:02x}").expect("writing to a String");
         key
-    }))
+    })
 }
 
 pub(crate) fn parse(item: &Value) -> Option<Card> {

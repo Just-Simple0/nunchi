@@ -82,7 +82,9 @@ pub async fn enable(client: &Client, agent: &str) -> anyhow::Result<()> {
     if answer.trim() != "yes" {
         bail!("not confirmed; the route stays disabled");
     }
-    let route = client.enable_route(agent, block.changed_ms).await?;
+    let route = client
+        .enable_route(agent, block.changed_ms, block.confirm)
+        .await?;
     match route.disabled {
         None => println!(
             "agent `{}` route `{}` enabled",

@@ -29,9 +29,14 @@ use nunchi_core::model::{Capabilities, Delivery, Transport};
 use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
 
 use self::api::Api;
+pub(crate) use self::cards::card_key;
 use self::keychain::SecretStore;
 use self::session::Session;
 pub use self::settings::Settings;
+pub(crate) use self::settings::{seconds, text as setting_text};
+pub(crate) use self::text::scrub;
+pub(crate) use self::text::untrusted;
+pub(crate) use self::turn::{Seen, still_working};
 
 pub struct Pickle {
     session: Session,
@@ -75,13 +80,7 @@ impl Provider for Pickle {
     }
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
-        let _turn = match self.queue.try_lock() {
-            Ok(turn) => turn,
-            Err(_) => {
-                sink.emit(ProviderEvent::Progress("앞 작업 대기 중".into()))?;
-                self.queue.lock().await
-            }
-        };
+        let _turn = serial(&self.queue, |event| sink.emit(event)).await?;
         if let Some(reason) = self.latch.reason() {
             return Err(ProviderError::Blocked {
                 reason: format!("not sent: an earlier Pickle task hit a block signal ({reason})"),
@@ -102,22 +101,35 @@ impl Provider for Pickle {
 /// The first block signal, held until a person re-enables the route. A task that passed
 /// the hub's route check before the hub recorded the block still finds it here.
 #[derive(Default)]
-struct Latch(Mutex<Option<String>>);
+pub(crate) struct Latch(Mutex<Option<String>>);
 
 impl Latch {
-    fn reason(&self) -> Option<String> {
+    pub(crate) fn reason(&self) -> Option<String> {
         self.lock().clone()
     }
 
-    fn raise(&self, reason: &str) {
+    pub(crate) fn raise(&self, reason: &str) {
         self.lock().get_or_insert_with(|| reason.to_owned());
     }
 
-    fn clear(&self) {
+    pub(crate) fn clear(&self) {
         *self.lock() = None;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<String>> {
         self.0.lock().unwrap_or_else(|err| err.into_inner())
+    }
+}
+
+pub(crate) async fn serial<'a, T>(
+    queue: &'a tokio::sync::Mutex<T>,
+    emit: impl FnOnce(ProviderEvent) -> Result<(), ProviderError>,
+) -> Result<tokio::sync::MutexGuard<'a, T>, ProviderError> {
+    match queue.try_lock() {
+        Ok(turn) => Ok(turn),
+        Err(_) => {
+            emit(ProviderEvent::Progress("앞 작업 대기 중".into()))?;
+            Ok(queue.lock().await)
+        }
     }
 }

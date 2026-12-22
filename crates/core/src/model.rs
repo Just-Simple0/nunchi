@@ -218,6 +218,9 @@ pub struct Route {
 pub struct RouteBlock {
     pub reason: String,
     pub changed_ms: i64,
+    /// Identity of the reviewed reasons and transport, independent of persistence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm: Option<String>,
     pub source: BlockSource,
 }
 

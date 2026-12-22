@@ -1,3 +1,5 @@
+mod block;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -7,7 +9,7 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::inbox::{Action, Outcome};
-use crate::ledger::{Ledger, now_ms};
+use crate::ledger::{BlockSignal, Ledger, PendingBlock, now_ms};
 use crate::model::{
     AgentInfo, Approval, BlockSource, Event, HistoryQuery, Route, RouteBlock, Task, Transport,
 };
@@ -26,9 +28,9 @@ pub struct Hub {
     unrecorded_blocks: UnrecordedBlocks,
 }
 
-/// Blocks by agent whose `disable_route` the ledger refused. Their submissions are rejected
+/// Blocks by agent and transport whose `disable_route` the ledger refused. Their submissions are rejected
 /// until a confirmed `enable_route` clears them or the daemon restarts.
-type UnrecordedBlocks = Arc<Mutex<BTreeMap<String, RouteBlock>>>;
+pub(crate) type UnrecordedBlocks = Arc<Mutex<block::MemoryRoutes>>;
 
 impl Hub {
     pub fn new(ledger: Ledger, providers: Vec<Arc<dyn Provider>>) -> Result<Self> {
@@ -80,20 +82,20 @@ impl Hub {
         let provider = self.provider(agent)?;
         let transport = provider.capabilities().transport;
         let inbox = provider.inbox();
-        let unrecorded = lock(&self.unrecorded_blocks).get(agent).cloned();
-        if let Some(block) = unrecorded {
-            return Err(Error::RouteDisabled {
-                agent: agent.to_owned(),
-                transport,
-                reason: block.reason,
-            });
-        }
+        let blocks = Arc::clone(&self.unrecorded_blocks);
         let (id, text) = (agent.to_owned(), prompt.to_owned());
         let task = self
             .ledger
             .blocking(move |ledger| {
                 // Shutdown waits for this guard, so it must live until the insert finishes.
                 let _admission = admission;
+                if let Some(pending) = lock(&blocks).active.get(&(id.clone(), transport.as_str())) {
+                    return Err(Error::RouteDisabled {
+                        agent: id,
+                        transport,
+                        reason: pending.reason(),
+                    });
+                }
                 ledger.submit(&id, (transport, inbox), &text)
             })
             .await?;
@@ -111,16 +113,15 @@ impl Hub {
             id: task.id.clone(),
             prompt: task.prompt.clone(),
         };
+        let state = self.state(agent, transport);
         let recorder = Recorder {
             ledger: self.ledger.clone(),
             changed: self.changed.clone(),
             task_id: task.id.clone(),
-            agent: task.agent.clone(),
-            transport,
+            state: state.clone(),
             shutdown: self.shutdown.subscribe(),
-            unrecorded_blocks: Arc::clone(&self.unrecorded_blocks),
         };
-        let sink = EventSink::new(sender, StateStore::new(self.ledger.clone(), agent));
+        let sink = EventSink::new(sender, state);
         let mut drivers = self.drivers.lock().unwrap_or_else(|err| err.into_inner());
         while let Some(result) = drivers.try_join_next() {
             report_driver(result);
@@ -234,32 +235,40 @@ impl Hub {
         self.effective_routes(current).await
     }
 
-    /// Turns the agent's active route back on. `changed_ms` must match the block
-    /// the person was shown, so a newer block is never cleared unseen. Returns the
-    /// route's state afterwards, which stays disabled while another block remains.
-    pub async fn enable_route(&self, agent: &str, changed_ms: i64) -> Result<Route> {
+    /// A restart can reuse a lost memory block's timestamp. Check the identity
+    /// returned before the person confirmed, never one fetched on their behalf.
+    pub async fn enable_route(
+        &self,
+        agent: &str,
+        changed_ms: i64,
+        confirm: Option<String>,
+    ) -> Result<Route> {
         let provider = self.provider(agent)?;
+        let confirm = confirm.ok_or_else(|| Error::RouteNotConfirmed(agent.to_owned()))?;
         let transport = provider.capabilities().transport;
-        let cleared_in_memory = {
-            let mut blocks = lock(&self.unrecorded_blocks);
-            let confirmed = blocks
-                .get(agent)
-                .is_some_and(|block| block.changed_ms == changed_ms);
-            if confirmed {
-                blocks.remove(agent);
-            }
-            confirmed
-        };
-        if !cleared_in_memory {
-            let id = agent.to_owned();
-            let enabled = self
-                .ledger
-                .blocking(move |ledger| ledger.enable_route(&id, transport, changed_ms))
-                .await?;
-            if !enabled {
-                return Err(Error::RouteNotConfirmed(agent.to_owned()));
-            }
-        }
+        let key = (agent.to_owned(), transport.as_str());
+        let blocks = Arc::clone(&self.unrecorded_blocks);
+        self.ledger
+            .blocking(move |ledger| {
+                let mut blocks = lock(&blocks);
+                if let Some(pending) = blocks.active.get(&key) {
+                    if !pending.matches(transport, changed_ms, &confirm) {
+                        return Err(Error::RouteNotConfirmed(key.0));
+                    }
+                    if let Some(version) = pending.covered {
+                        if !ledger.enable_confirmed(&key.0, transport, (version, changed_ms))? {
+                            return Err(Error::RouteNotConfirmed(key.0));
+                        }
+                    } else {
+                        blocks.cleared.insert(key.clone(), changed_ms);
+                    }
+                    blocks.active.remove(&key);
+                } else if !ledger.enable_reviewed(&key.0, transport, (changed_ms, &confirm))? {
+                    return Err(Error::RouteNotConfirmed(key.0));
+                }
+                Ok(())
+            })
+            .await?;
         tracing::warn!(agent, %transport, "route block cleared after confirmation");
         let route = self
             .effective_routes(vec![(agent.to_owned(), transport)])
@@ -273,15 +282,17 @@ impl Hub {
 
     /// An in-memory block wins over the ledger; a ledger that cannot be read counts as blocked.
     async fn effective_routes(&self, current: Vec<(String, Transport)>) -> Result<Vec<Route>> {
-        let unrecorded = lock(&self.unrecorded_blocks).clone();
+        let blocks = Arc::clone(&self.unrecorded_blocks);
         self.ledger
             .blocking(move |ledger| {
+                let unrecorded = lock(&blocks);
                 Ok(current
                     .into_iter()
                     .map(|(agent, transport)| {
                         let disabled = unrecorded
-                            .get(&agent)
-                            .cloned()
+                            .active
+                            .get(&(agent.clone(), transport.as_str()))
+                            .map(|pending| pending.render(BlockSource::Memory, transport))
                             .or_else(|| stored_block(ledger, &agent, transport));
                         Route {
                             agent,
@@ -308,6 +319,7 @@ fn stored_block(ledger: &Ledger, agent: &str, transport: Transport) -> Option<Ro
         Some(RouteBlock {
             reason: format!("route state could not be read: {err}"),
             changed_ms: now_ms(),
+            confirm: None,
             source: BlockSource::Unreadable,
         })
     })
@@ -337,10 +349,8 @@ struct Recorder {
     ledger: Arc<Ledger>,
     changed: Arc<watch::Sender<u64>>,
     task_id: String,
-    agent: String,
-    transport: Transport,
+    state: StateStore,
     shutdown: watch::Receiver<()>,
-    unrecorded_blocks: UnrecordedBlocks,
 }
 
 impl Recorder {
@@ -361,38 +371,16 @@ impl Recorder {
     async fn record_outcome(&self, outcome: Result<Result<(), ProviderError>, JoinError>) {
         let reason = match outcome {
             Ok(Ok(())) => return,
-            Ok(Err(err)) => {
-                if let ProviderError::Blocked { reason } = &err {
-                    self.disable_route(reason.clone()).await;
-                }
-                err.to_string()
+            Ok(Err(ProviderError::Blocked { reason })) => {
+                let display = crate::ledger::display_text(&reason);
+                self.state.disable_route(reason).await;
+                ProviderError::Blocked { reason: display }.to_string()
             }
+            Ok(Err(err)) => err.to_string(),
             Err(err) if err.is_panic() => "agent adapter panicked".to_owned(),
             Err(_) => "agent adapter was cancelled".to_owned(),
         };
         self.record(ProviderEvent::Failed(reason)).await;
-    }
-
-    async fn disable_route(&self, reason: String) {
-        let (agent, transport) = (self.agent.clone(), self.transport);
-        tracing::warn!(agent = %self.agent, %transport, %reason, "kill switch disabled the route");
-        let recorded = reason.clone();
-        if let Err(err) = self
-            .ledger
-            .blocking(move |ledger| ledger.disable_route(&agent, transport, &recorded))
-            .await
-        {
-            tracing::error!(
-                agent = %self.agent, %err,
-                "could not record the route block; rejecting this agent's tasks until restart"
-            );
-            let block = RouteBlock {
-                reason,
-                changed_ms: now_ms(),
-                source: BlockSource::Memory,
-            };
-            lock(&self.unrecorded_blocks).insert(self.agent.clone(), block);
-        }
     }
 
     /// Records what was queued before the channel closed; later emits get `SinkClosed`.

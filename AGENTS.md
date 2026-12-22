@@ -20,6 +20,8 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 - Pickle 비공개 경로는 2026-12-19부터 로그인이 막혔어(`app_proof_required`). 대체 경로는 P2b Pickle inbox야(Pickle은 MCP 서버 등록 불가, `docs/providers/pickle-inbox.md`).
 - P2b Pickle inbox 연동 완료(2026-12-21). OMO `send_task` → 피클(5분 예약 작업) → `get_result` 실계정 왕복을 확인했어.
   부작용이 있는 작업을 맡기기 전에 #20의 9·14·15번을 먼저 처리해.
+- P3 Muse 비공개 경로 연동 완료(2026-12-22, PR #27). 쿠키 붙여넣기 로그인 뒤 CLI `ask --wait`와 OMO MCP `send_task` → `get_result` 실계정 왕복을 확인했어.
+  약관 위험(Meta 약관의 무허가 자동 접근 금지)을 본인 계정으로 감수하는 경로야. 정지·경고 응답 모양 등은 아직 미확인이라 fail-closed로 둬(`docs/providers/muse.md` 8절).
 - 작업 상태: `TASK_STATE.md` 인덱스와 관련 항목, 그 항목의 증거 링크만 읽어.
   `.local-work/archive/`는 요청이 있을 때만 열어.
 
@@ -36,7 +38,7 @@ AI 비서를 직접 만들지 않아. Rust 중심, macOS 우선.
 ```
 nunchi/
 ├── crates/core/       # SQLite 원장, Hub, Provider trait, Unix 소켓 IPC
-├── crates/providers/  # echo, inbox(공식 수신형), pickle/(비공개 API 어댑터·로그인·Keychain)
+├── crates/providers/  # echo, inbox(공식 수신형), pickle/·muse/(비공개 어댑터·로그인·Keychain)
 ├── crates/cli/        # `nunchi daemon`·`nunchi mcp`·`nunchi inbox` 진입점과 CLI 클라이언트
 ├── crates/mcp/        # MCP 서버 (OMO·Claude Code·Codex·Antigravity용), 신뢰 불가 데이터 울타리(fence.rs)
 ├── sidecars/          # P4 예정: 외부 브리지 프로세스 (예: dots-bridge)
@@ -212,4 +214,23 @@ nunchi logout pickle          # revoke 뒤 Keychain 항목을 지워. 세션이 
 nunchi login echo             # 로그인이 없는 비서는 "unsupported"와 종료 코드 1이야.
 # 확인: 루프백 가짜 서버(base_url)로 phone 로그인 → ask --wait pickle → 토큰 회전 → logout을 돌려 봤어.
 # 실제 Pickle 계정 검증은 아직이야(docs/providers/pickle.md 8절).
+
+# Muse(약관 위반·계정 제한 위험, 본인 계정 전용): $NUNCHI_HOME/config.toml
+#   [agents.muse]
+#   transport = "private"
+#   # 선택: user_agent, poll_interval_secs(20), quiet_secs(30), max_wait_secs(1800),
+#   #       card_ttl_secs(21600), approvals_interval_secs(15), strict_pin(false)
+#   # 테스트용 base_url·gateway_url은 http·ws 루프백으로 둘 다 지정해. 모르는 키는 시작 오류야.
+nunchi login muse -- --help
+nunchi login muse   # 브라우저 개발자도구의 Cookie 한 줄을 TTY에 붙여 넣어. 입력은 보이지 않아.
+                    # --user-agent '브라우저 UA'로 설정값이나 기본 macOS Chrome UA를 바꿀 수 있어.
+                    # 파이프와 --cookie-stdin은 받지 않아. 브라우저 쿠키를 자동으로 읽지 않아.
+                    # 검증 뒤 hatch_sess·UA·origin만 Keychain(nunchi/muse-session)에 둬.
+                    # 로그인 차단 신호는 데몬이 기록해. 소켓이 없고 daemon.lock을 잡은 경우에만 CLI가 직접 기록해.
+                    # "not persisted"면 데몬 메모리에만 차단됐으니 재시작 전에 계정을 확인해.
+                    # IPC 오류는 최대 10초간 재시도해. "block was not recorded"면 데몬을 멈추고 표시된 차단 사유를 확인해.
+nunchi logout muse  # 로컬 항목만 지워. 서버 revoke는 지원하지 않아. 브라우저에서도 로그아웃해.
+# 열린 승인이 있으면 전송하지 않고 실패해. nunchi approvals --all에서 기록을 보고 Muse 앱·웹에서 직접 답해.
+# 전송 중 502/503은 자동 재전송하지 않아. 다시 맡기기 전에 앱을 확인해.
+# 파일은 주소만 표시해. 2026-12-22 실계정 CLI·MCP 왕복을 확인했어. 미확인 항목은 docs/providers/muse.md 8절에 있어.
 ```

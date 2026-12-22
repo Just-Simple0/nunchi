@@ -55,7 +55,7 @@ fn invalid(key: &str, why: &str) -> Error {
     Error::Config(format!("[agents.pickle] {key}: {why}"))
 }
 
-fn text(key: &str, value: &toml::Value) -> Result<String, Error> {
+pub(crate) fn text(key: &str, value: &toml::Value) -> Result<String, Error> {
     match value.as_str() {
         Some(text) if !text.trim().is_empty() && !text.chars().any(char::is_control) => {
             Ok(text.trim().to_owned())
@@ -64,7 +64,7 @@ fn text(key: &str, value: &toml::Value) -> Result<String, Error> {
     }
 }
 
-fn seconds(key: &str, value: &toml::Value) -> Result<Duration, Error> {
+pub(crate) fn seconds(key: &str, value: &toml::Value) -> Result<Duration, Error> {
     let secs = match value {
         toml::Value::Integer(n) => *n as f64,
         toml::Value::Float(f) => *f,

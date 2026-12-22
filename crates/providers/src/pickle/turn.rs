@@ -96,7 +96,7 @@ pub(crate) async fn run(
     }
 }
 
-enum Seen {
+pub(crate) enum Seen {
     Progress,
     Reply(String),
     Card,
@@ -211,7 +211,7 @@ impl<'s> Watch<'s> {
 
 /// Pickle is still busy when nothing came back, when a delegated job has no reply after
 /// it, or when every reply only announces a result ("정리해서 보내 드릴게요").
-fn still_working(seen: &[Seen]) -> bool {
+pub(crate) fn still_working(seen: &[Seen]) -> bool {
     static ANNOUNCE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(할게|줄게|올게|볼게|드릴게|할게요|줄게요|올게요|볼게요|드릴게요|하겠습니다|드리겠습니다)\s*[!.~]*\s*$")
             .expect("announce rule")

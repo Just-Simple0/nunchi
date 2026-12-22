@@ -9,6 +9,15 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+pub(crate) fn account(name: &str, base: &reqwest::Url, production: &str) -> String {
+    if base.as_str().trim_end_matches('/') == production {
+        return name.to_owned();
+    }
+    let host = base.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    let port = base.port_or_known_default().unwrap_or_default();
+    format!("{name}@{host}:{port}")
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("secret store: {0}")]
 pub struct StoreError(String);

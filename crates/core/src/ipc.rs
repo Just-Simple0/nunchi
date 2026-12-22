@@ -1,5 +1,9 @@
 //! Daemon IPC: one newline-delimited JSON request and one reply per Unix-socket connection.
 
+mod offline;
+
+pub use offline::block_login;
+use offline::daemon_lock;
 use std::fs::{File, Permissions, TryLockError};
 use std::future::Future;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -48,11 +52,17 @@ pub enum Request {
         all: bool,
     },
     Routes {},
+    DisableRoute {
+        agent: String,
+        reason: String,
+    },
     /// Re-enables a route the kill switch turned off. Only the CLI's interactive
     /// confirmation sends this; MCP must never expose it.
     EnableRoute {
         agent: String,
         changed_ms: i64,
+        #[serde(default)]
+        confirm: Option<String>,
     },
 }
 
@@ -96,14 +106,8 @@ fn remove_same_socket(path: &Path, original: &std::fs::Metadata) -> std::io::Res
 
 impl Server {
     pub async fn bind(path: &Path) -> Result<Self> {
-        let lock = File::options()
-            .create(true)
-            .append(true)
-            .open(path.with_file_name("daemon.lock"))?;
-        lock.try_lock().map_err(|err| match err {
-            TryLockError::WouldBlock => Error::Config("a daemon is already running".into()),
-            TryLockError::Error(err) => Error::Io(err),
-        })?;
+        let lock = daemon_lock(path)?
+            .ok_or_else(|| Error::Config("a daemon is already running".into()))?;
         if let Ok(existing) = std::fs::symlink_metadata(path) {
             if !existing.file_type().is_socket() {
                 return Err(Error::Config(format!("not a socket: {}", path.display())));
@@ -249,9 +253,17 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
         Request::Inbox { agent, action } => hub.inbox(agent, action).await.map(Reply::Inbox),
         Request::Approvals { all } => hub.approvals(!all).await.map(Reply::Approvals),
         Request::Routes {} => hub.routes().await.map(Reply::Routes),
-        Request::EnableRoute { agent, changed_ms } => {
-            hub.enable_route(&agent, changed_ms).await.map(Reply::Route)
+        Request::DisableRoute { agent, reason } => {
+            hub.disable_route(agent, reason).await.map(Reply::Route)
         }
+        Request::EnableRoute {
+            agent,
+            changed_ms,
+            confirm,
+        } => hub
+            .enable_route(&agent, changed_ms, confirm)
+            .await
+            .map(Reply::Route),
     };
     reply.unwrap_or_else(|err| Reply::Error(err.to_string()))
 }
@@ -329,10 +341,27 @@ impl Client {
         }
     }
 
-    pub async fn enable_route(&self, agent: &str, changed_ms: i64) -> Result<Route> {
+    pub async fn disable_route(&self, agent: &str, reason: &str) -> Result<Route> {
+        let request = Request::DisableRoute {
+            agent: agent.to_owned(),
+            reason: reason.to_owned(),
+        };
+        match self.call(&request).await? {
+            Reply::Route(route) => Ok(route),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn enable_route(
+        &self,
+        agent: &str,
+        changed_ms: i64,
+        confirm: Option<String>,
+    ) -> Result<Route> {
         let request = Request::EnableRoute {
             agent: agent.to_owned(),
             changed_ms,
+            confirm,
         };
         match self.call(&request).await? {
             Reply::Route(route) => Ok(route),
