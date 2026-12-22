@@ -2,6 +2,66 @@ use super::*;
 use tokio::io::AsyncReadExt;
 
 #[tokio::test]
+async fn http_responses_are_not_retried_or_echoed() {
+    let conflict = |code: &str| json!({"code":code,"message":"private error body"}).to_string();
+    for (status, body, expected) in [
+        (
+            401,
+            "private error body".into(),
+            "dots-bridge rejected the API key: restart nunchi dots serve",
+        ),
+        (
+            503,
+            "private error body".into(),
+            "dots-bridge returned HTTP 503",
+        ),
+        (
+            409,
+            conflict("no_subscription"),
+            "no active dots subscription: ask the dot to subscribe to app.message.created",
+        ),
+        (
+            409,
+            conflict("idempotency_conflict"),
+            "dots-bridge returned HTTP 409: idempotency_conflict",
+        ),
+        (
+            409,
+            conflict("subscription_required"),
+            "dots-bridge returned HTTP 409: subscription_required",
+        ),
+        (409, conflict("bad\ncode"), "dots-bridge returned HTTP 409"),
+        (
+            409,
+            conflict(&"a".repeat(65)),
+            "dots-bridge returned HTTP 409",
+        ),
+        (
+            409,
+            "private error body".into(),
+            "dots-bridge returned HTTP 409",
+        ),
+        (
+            409,
+            "x".repeat((4 << 20) + 1),
+            "dots-bridge response too large",
+        ),
+    ] {
+        let (tx, rx) = mpsc::channel(8);
+        let router = Router::new().route(
+            "/api/messages",
+            post(async move || {
+                tx.try_send(()).unwrap();
+                (StatusCode::from_u16(status).unwrap(), body)
+            }),
+        );
+        let (task, _) = Fake::new("").await.run(router, "go").await;
+        assert_eq!(task.error.as_deref(), Some(expected));
+        assert_eq!(rx.len(), 1);
+    }
+}
+
+#[tokio::test]
 async fn lost_post_response_reuses_task_id_and_stops_after_three_retries() {
     let fake = Fake::new("").await;
     let task = fake.hub.submit("dots", "go").await.unwrap();

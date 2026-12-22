@@ -96,8 +96,10 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
   3. `delivery_status = accepted`가 처음 보이면 `Delivered`를 내보내.
   4. `progress` → `Progress(text)`, `reply` → `Reply(text)`(작업 완료), `cancel` → `Failed("superseded by <id>")`.
   5. `delivery_status = failed`·`cancelled` → `Failed(<error 코드>)`. `reply_status = expired` → `Failed("dots did not reply within …")`.
+     `reply_status = cancelled`인데 `superseded_by`가 없으면 응답을 더 기다리지 않고 플러그인 재연결과 재구독을 안내해.
   6. `max_wait_secs`(기본 3600, 브리지 `reply_timeout_seconds`와 같음)가 지나면 `Failed`.
-- 409(활성 구독 없음) → `Failed("no active dots subscription: ask the dot to subscribe to app.message.created")`.
+- 수락 뒤 구독(4절, 기본 24시간)이 단순 만료되면 브리지가 별도 신호를 보내지 않아. 답이 없으면 `max_wait_secs`에 이르러서야 실패하니 dot에게 다시 구독해 달라고 해.
+- 409 중 `no_subscription`일 때만 `Failed("no active dots subscription: ask the dot to subscribe to app.message.created")`. 다른 409는 검증한 오류 코드만 HTTP 상태와 함께 보여 줘.
 - 401(키 불일치) → `Failed("dots-bridge rejected the API key: restart nunchi dots serve")`. 연결 거부 → `Failed("dots-bridge is not running")`.
 - 프롬프트는 16,000자까지만 받아. 넘으면 보내지 않고 실패해(브리지 본문 상한 300 KiB 안쪽).
 - 답 텍스트는 최대 64,000자(브리지 도구 상한)야. 비서 응답이라 신뢰할 수 없는 데이터로 다뤄. MCP 울타리는 기존 그대로 적용돼.

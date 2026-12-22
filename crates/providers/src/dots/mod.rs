@@ -51,7 +51,8 @@ impl Dots {
                 *delivered = true;
             }
             Some(DeliveryStatus::Failed | DeliveryStatus::Cancelled)
-                if status.superseded_by.is_none() =>
+                if status.superseded_by.is_none()
+                    && !matches!(status.reply_status, Some(ReplyStatus::Cancelled)) =>
             {
                 return Err(ProviderError::Failed(
                     status
@@ -61,10 +62,15 @@ impl Dots {
             }
             _ => {}
         }
-        if matches!(status.reply_status, Some(ReplyStatus::Expired)) {
-            return Err(self.expired());
+        match status.reply_status {
+            Some(ReplyStatus::Expired) => Err(self.expired()),
+            Some(ReplyStatus::Cancelled) if status.superseded_by.is_none() => {
+                Err(ProviderError::Failed(
+                    "dots request was cancelled: the subscription was removed or authorization revoked; reconnect the plugin and ask the dot to subscribe again".into(),
+                ))
+            }
+            Some(ReplyStatus::Pending | ReplyStatus::Replied | ReplyStatus::Cancelled) | None => Ok(()),
         }
-        Ok(())
     }
 
     async fn deliver(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {

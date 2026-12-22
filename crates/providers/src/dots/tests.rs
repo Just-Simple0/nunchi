@@ -184,33 +184,6 @@ async fn accepted_once_then_progress_and_reply_with_sequence_cursor() {
 }
 
 #[tokio::test]
-async fn http_responses_are_not_retried_or_echoed() {
-    for (status, expected) in [
-        (
-            401,
-            "dots-bridge rejected the API key: restart nunchi dots serve",
-        ),
-        (
-            409,
-            "no active dots subscription: ask the dot to subscribe to app.message.created",
-        ),
-        (503, "dots-bridge returned HTTP 503"),
-    ] {
-        let (tx, rx) = mpsc::channel(8);
-        let router = Router::new().route(
-            "/api/messages",
-            post(async move || {
-                tx.try_send(()).unwrap();
-                (StatusCode::from_u16(status).unwrap(), "private error body")
-            }),
-        );
-        let (task, _) = Fake::new("").await.run(router, "go").await;
-        assert_eq!(task.error.as_deref(), Some(expected));
-        assert_eq!(rx.len(), 1);
-    }
-}
-
-#[tokio::test]
 async fn terminal_status_and_response_failures_reach_the_ledger() {
     for (status, messages, expected) in [
         (
@@ -227,6 +200,11 @@ async fn terminal_status_and_response_failures_reach_the_ledger() {
             json!({"reply_status":"expired"}),
             json!([]),
             "dots did not reply within 3600 seconds",
+        ),
+        (
+            json!({"delivery_status":"accepted","reply_status":"cancelled"}),
+            json!([]),
+            "dots request was cancelled: the subscription was removed or authorization revoked; reconnect the plugin and ask the dot to subscribe again",
         ),
         (
             json!({"reply_status":"cancelled","superseded_by":"req_2"}),

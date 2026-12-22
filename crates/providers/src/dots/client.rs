@@ -72,21 +72,44 @@ fn connection(error: reqwest::Error) -> ProviderError {
 }
 
 async fn decode<T: DeserializeOwned>(
-    mut response: Response,
+    response: Response,
     expected: StatusCode,
 ) -> Result<T, ProviderError> {
     if response.status() != expected {
         return Err(ProviderError::Failed(match response.status() {
-            StatusCode::CONFLICT => {
-                "no active dots subscription: ask the dot to subscribe to app.message.created"
-                    .into()
-            }
+            StatusCode::CONFLICT => conflict(&bounded_body(response).await?),
             StatusCode::UNAUTHORIZED => {
                 "dots-bridge rejected the API key: restart nunchi dots serve".into()
             }
             status => format!("dots-bridge returned HTTP {}", status.as_u16()),
         }));
     }
+    serde_json::from_slice(&bounded_body(response).await?)
+        .map_err(|_| ProviderError::Failed("invalid dots-bridge response".into()))
+}
+
+fn conflict(body: &[u8]) -> String {
+    #[derive(Deserialize)]
+    struct Conflict {
+        code: String,
+    }
+    match serde_json::from_slice::<Conflict>(body) {
+        Ok(Conflict { code }) if code == "no_subscription" => {
+            "no active dots subscription: ask the dot to subscribe to app.message.created".into()
+        }
+        Ok(Conflict { code })
+            if (1..=64).contains(&code.len())
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') =>
+        {
+            format!("dots-bridge returned HTTP 409: {code}")
+        }
+        Ok(_) | Err(_) => "dots-bridge returned HTTP 409".into(),
+    }
+}
+
+async fn bounded_body(mut response: Response) -> Result<Vec<u8>, ProviderError> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(connection)? {
         if chunk.len() > MAX_BYTES.saturating_sub(body.len()) {
@@ -96,8 +119,7 @@ async fn decode<T: DeserializeOwned>(
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body)
-        .map_err(|_| ProviderError::Failed("invalid dots-bridge response".into()))
+    Ok(body)
 }
 
 pub(super) struct Bridge {
