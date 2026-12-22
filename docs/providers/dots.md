@@ -118,8 +118,13 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
   2. `poll_interval_secs`(기본 5초)마다 `GET /api/messages/{request_id}`와 `GET /api/messages/{request_id}/responses?after=<seq>`를 불러.
   3. `delivery_status = accepted`가 처음 보이면 `Delivered`를 내보내.
   4. `progress` → `Progress(text)`, `reply` → `Reply(text)`(작업 완료), `cancel` → `Failed("superseded by <id>")`.
-  5. `delivery_status = failed`·`cancelled` → `Failed(<error 코드>)`. `reply_status = expired` → `Failed("dots did not reply within …")`.
-     `reply_status = cancelled`인데 `superseded_by`가 없으면 응답을 더 기다리지 않고 플러그인 재연결과 재구독을 안내해.
+  5. 상태로 바로 끝내는 경우(위에서부터 먼저 맞는 것 하나만 적용):
+     - `superseded_by`가 있으면 상태만으로 끝내지 않고 `cancel` 응답 메시지를 기다려 4번처럼 `Failed("superseded by <id>")`로 끝내.
+     - `delivery_status = failed`·`cancelled`이고 비어 있지 않은 `error` 코드가 있으면 `Failed(<코드>)`. `reply_status`보다 먼저 봐.
+       `authorization_revoked`·`subscription_removed`·`subscription_expired`·`webhook_http_410`은 뒤에 "reconnect the plugin and ask the dot to subscribe again"을 붙여.
+     - `delivery_status = failed`·`cancelled`인데 코드가 없고 `reply_status`가 `cancelled`·`expired`가 아니면 `Failed("dots delivery failed")`.
+     - `reply_status = expired` → `Failed("dots did not reply within …")`.
+     - `reply_status = cancelled`(코드 없음) → 응답을 더 기다리지 않고 플러그인 재연결과 재구독을 안내해.
   6. `max_wait_secs`(기본 3600, 브리지 `reply_timeout_seconds`와 같음)가 지나면 `Failed`.
 - 수락 뒤 구독(4절, 기본 24시간)이 단순 만료되면 브리지가 별도 신호를 보내지 않아. 답이 없으면 `max_wait_secs`에 이르러서야 실패하니 dot에게 다시 구독해 달라고 해.
 - 409 중 `no_subscription`일 때만 `Failed("no active dots subscription: ask the dot to subscribe to app.message.created")`. 다른 409는 검증한 오류 코드만 HTTP 상태와 함께 보여 줘.
