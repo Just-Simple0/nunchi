@@ -1,6 +1,6 @@
 # Dots 어댑터 설계 (P4)
 
-상태: 사용자 확인 완료(2026-12-22) · 작성 2026-12-22
+상태: **연동 완료(2026-12-22, 운영 홈 CLI·MCP 실계정 왕복)** · 설계 사용자 확인 2026-12-22
 근거: dots-bridge `v0.6.0` (`46010a7`, 2026-10-22, MIT) `README.md`·`docs/reference.md`·`src/dots_bridge/{config,auth,app,mcp,bridge}.py`,
 OpenAI MCP Events 문서(https://developers.openai.com/plugins/build/mcp-events).
 
@@ -163,7 +163,11 @@ redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 �
 2. **어댑터:** 2·3·5·7절 구현. Unix 소켓 가짜 브리지(axum)로 202·409·401·진행·답·취소·만료·연결 오류 재전송(같은 멱등 키)을 테스트해.
    Keychain은 테스트에서 가짜 저장소를 써. 운영 항목(`nunchi/*`)을 건드리지 않아.
 3. **실계정:** 운영 홈에서 CLI `nunchi ask --wait dots "…" --timeout 900`과 OMO MCP `send_task` → `get_result`가 `completed`면 연동 완료야.
-- 미확인: 4절의 Funnel 여섯 경로를 실제 공개 주소에서 검증해야 해. OpenAI 쪽 정책 거절 응답 모양, refresh 토큰 만료 뒤 동작, 긴 작업의 보통 지연, `:8443` 실패 원인도 아직 몰라.
+- **3단계 결과(2026-12-22, 통과):** 운영 홈에서 Funnel 7규칙(`/v1` + 브리지 6경로, 루트 없음)으로 등록·OAuth·구독이 됐어.
+  CLI `ask --wait dots` completed(약 25초), OMO MCP `send_task` completed(약 15초), 진행 보고가 있는 작업도 delivered → progress → reply로 끝났어(약 75초).
+  첫 MCP 시도는 polling(5초)과 uvicorn keep-alive(5초)가 겹쳐 닫힌 연결을 재사용하다 실패했어. 연결 재사용을 끄고 조회 GET을 재시도하도록 고친 뒤 통과했어.
+  dot이 "기존 구독 유지"라고 답해도 실제 구독은 없을 수 있어(스파이크 때 폐기한 옛 연결). `nunchi dots subscriptions`로 확인해.
+- 미확인: OpenAI 쪽 정책 거절 응답 모양, refresh 토큰 만료 뒤 동작, 긴 작업의 보통 지연, `:8443` 실패 원인도 아직 몰라.
 
 ## 9. 대체 경로 (이번 범위 아님)
 - Slack: Dots는 공식 Slack 연동을 지원해(`PROJECT_CONTEXT.md`). P6에서 `transport = "slack"`으로 추가해.
