@@ -246,16 +246,25 @@ python3 -m venv "$NUNCHI_HOME/dots/venv"
 #   transport = "official"
 #   public_base_url = "https://pub.example.ts.net"
 #   redirect_uri = ""  # 최초 탐색용이야. 등록 전에 아래 콜백 주소로 바꿔.
-# 선택: bridge_port(8765), channel("default"), poll_interval_secs(5), max_wait_secs(3600),
-# bridge_command(기본은 위 venv의 bin/dots-bridge). 키를 받으니 신뢰하는 실행 파일만 지정해.
-# bridge_url은 테스트용 http 루프백만 받아. 모르는 키는 시작 오류야.
+# 선택: bridge_port(8765, Funnel 전용), channel("default"), poll_interval_secs(5), max_wait_secs(3600),
+# bridge_python(기본은 위 venv의 bin/python). 키를 받으니 신뢰하는 Python 절대 경로만 지정해.
+# 데몬은 $NUNCHI_HOME/dots/bridge.sock으로만 연결해. 모르는 키는 시작 오류야.
+# bridge_socket은 테스트 전용이야. 소유자만 접근하는 별도 0700 디렉터리 안의 절대 경로를 써.
+# 테스트 키와 설정·DB는 운영과 분리돼. 소켓 경로가 길면 짧은 전용 홈을 써.
 nunchi dots serve  # 포그라운드 실행. 설정을 바꾸면 브리지와 데몬을 다시 시작해.
 # 키 3개는 홈별 Keychain에 두고 브리지 환경 변수로만 넘겨. bridge.toml에는 쓰지 않아.
 # storage 키를 잃으면 기존 DB를 쓸 수 없어. 메시지와 답은 DB에 평문으로 남아.
-# 공개는 사람이 별도 터미널에서 직접 해. inbox가 꺼져 있어도 /v1을 먼저 분리해.
+# 키가 샜거나 의심되면 serve를 멈추고 키체인 접근에서 서비스 nunchi의 해당 홈 항목만 지워.
+# dots-api-key 또는 dots-owner-key를 지우고 serve를 다시 띄우면 새 키가 생겨. owner 키를 바꿨으면 플러그인도 다시 연결해.
+# dots-storage-key는 단독으로 지우지 마. 기존 키가 있을 때 먼저 dots-bridge revoke로 연결을 해지해.
+# revoke도 세 키가 있는 격리된 실행 환경과 같은 bridge.toml이 필요해. 키를 설정 파일이나 명령줄에 쓰지 마.
+# 해지를 확인하고 data/bridge.sqlite3와 부속 파일, storage 키를 함께 폐기해. serve를 다시 띄우고 처음부터 연결해.
+# 공개는 사람이 별도 터미널에서 직접 해. 기존 루트 / 규칙이 있으면 먼저 tailscale funnel reset으로 지워(다른 공개도 꺼져).
 tailscale funnel --bg --set-path=/v1 http://127.0.0.1:8787/v1
-tailscale funnel --bg http://127.0.0.1:8765
-tailscale funnel status  # 443 아래 /v1과 / 두 줄을 확인해. /api도 공개되니 API 키를 지켜.
+for p in /.well-known /authorize /token /revoke /consent /mcp; do
+  tailscale funnel --bg --set-path=$p http://127.0.0.1:8765$p
+done
+tailscale funnel status  # 443 아래 /v1과 브리지 6개 경로만 확인해. 루트 /, /api, /health는 열지 마.
 # chatgpt.com/plugins에서 https://pub.example.ts.net/mcp를 사용자 정의 OAuth 클라이언트로 등록해.
 # ID dots-bridge, 시크릿 비움, 토큰 인증 none, PKCE S256, 범위는 events:read와 messages:reply를 한 줄씩.
 # 탐색이 끝난 뒤 ID를 다시 확인하고 마지막 콜백 주소를 redirect_uri에 넣어. serve 재시작 뒤 플러그인을 만들어.

@@ -9,7 +9,7 @@ use nunchi_core::hub::Hub;
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{EventKind, HistoryQuery, Task};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
+use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 
 use super::*;
@@ -18,55 +18,21 @@ use crate::keychain::MemoryStore;
 const CONFIG: &str = "[agents.dots]\ntransport='official'\npublic_base_url='https://test.example'\nredirect_uri='https://chatgpt.com/callback'\n";
 
 pub(super) fn parse(extra: &str) -> Settings {
-    Settings::parse(&Config::parse(&format!("{CONFIG}{extra}")).unwrap().agents["dots"]).unwrap()
+    settings(Path::new("/nonexistent"), extra)
 }
 
-#[test]
-fn registration_validates_transport_and_loopback_before_dispatch() {
-    let s = parse("");
-    assert_eq!(s.base.as_str(), "http://127.0.0.1:8765/");
-    assert_eq!(s.channel, "default");
-    assert_eq!(s.poll.as_secs(), 5);
-    assert_eq!(s.max_wait.as_secs(), 3600);
-    assert!(s.bridge_command.is_none());
-    let build = |raw: &str| crate::build(&Config::parse(raw).unwrap(), Path::new("/nonexistent"));
-    assert!(build(CONFIG).unwrap().iter().any(|p| p.id() == "dots"));
-    for bad in [
-        "typo=1",
-        "bridge_url='http://example.com'",
-        "bridge_url='https://localhost'",
-        "bridge_url='http://localhost@remote.example'",
-        "bridge_port=0",
-        "poll_interval_secs=0",
-        "max_wait_secs=0",
-    ] {
-        assert!(build(&format!("{CONFIG}{bad}")).is_err(), "{bad}");
-    }
-    for transport in ["private", "slack", "local"] {
-        assert!(build(&CONFIG.replace("official", transport)).is_err());
-    }
+fn settings(home: &Path, extra: &str) -> Settings {
+    Settings::parse(
+        &Config::parse(&format!("{CONFIG}{extra}")).unwrap().agents["dots"],
+        home,
+    )
+    .unwrap()
 }
 
-#[test]
-fn config_round_trips_only_public_bridge_fields() {
-    let s = parse("bridge_port=12345\nchannel='other'\nbridge_command='/tmp/bridge'");
-    let config: toml::Table = toml::from_str(&s.bridge_config()).unwrap();
-    assert_eq!(config.len(), 5);
-    assert_eq!(
-        config["public_base_url"].as_str(),
-        Some("https://test.example")
-    );
-    assert_eq!(
-        config["redirect_uri"].as_str(),
-        Some("https://chatgpt.com/callback")
-    );
-    assert_eq!(config["host"].as_str(), Some("127.0.0.1"));
-    assert_eq!(config["port"].as_integer(), Some(12345));
-    assert_eq!(config["db_path"].as_str(), Some("data/bridge.sqlite3"));
-}
+mod configuration;
 
 struct Fake {
-    listener: TcpListener,
+    listener: UnixListener,
     hub: Hub,
     api: String,
     _home: tempfile::TempDir,
@@ -74,13 +40,14 @@ struct Fake {
 
 impl Fake {
     async fn new(extra: &str) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let mut s = parse(&format!(
-            "bridge_url='http://{}'\n{extra}",
-            listener.local_addr().unwrap()
-        ));
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let socket = home.path().join("fake.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let mut s = settings(
+            home.path(),
+            &format!("bridge_socket='{}'\n{extra}", socket.display()),
+        );
         s.poll = Duration::from_millis(1);
-        let home = tempfile::tempdir().unwrap();
         let store = Arc::new(MemoryStore::default());
         Keys::load_or_create(store.as_ref(), home.path(), &s).unwrap();
         let api = keys::api_key(store.as_ref(), home.path(), &s).unwrap();
@@ -136,6 +103,7 @@ async fn accepted_once_then_progress_and_reply_with_sequence_cursor() {
             "/api/messages",
             post(async move |headers: HeaderMap, Json(body): Json<Value>| {
                 assert!(headers["authorization"] == auth);
+                assert_eq!(headers["host"], "127.0.0.1");
                 tx.send(body).await.unwrap();
                 accepted()
             }),

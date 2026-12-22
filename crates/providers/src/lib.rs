@@ -41,7 +41,7 @@ pub fn build(config: &Config, home: &Path) -> Result<Vec<Arc<dyn Provider>>> {
                 home,
             ))),
             ("dots", Transport::Official) => providers.push(Arc::new(dots::Dots::new(
-                dots::Settings::parse(agent)?,
+                dots::Settings::parse(agent, home)?,
                 Arc::new(keychain::Keychain),
                 home,
             ))),

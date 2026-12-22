@@ -8,6 +8,8 @@ use super::Settings;
 
 const MAX_BYTES: usize = 4 << 20;
 const OFFLINE: &str = "dots-bridge is not running";
+// HTTP Host for TrustedHostMiddleware; the connection only uses the Unix socket.
+const MESSAGES: &str = "http://127.0.0.1/api/messages";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -124,7 +126,6 @@ async fn bounded_body(mut response: Response) -> Result<Vec<u8>, ProviderError> 
 
 pub(super) struct Bridge {
     http: Client,
-    messages: String,
     key: String,
 }
 
@@ -132,6 +133,7 @@ impl Bridge {
     pub fn new(settings: &Settings, key: String) -> Result<Self, ProviderError> {
         let http = Client::builder()
             .no_proxy()
+            .unix_socket(settings.socket.as_path())
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(15))
@@ -139,11 +141,7 @@ impl Bridge {
             .pool_max_idle_per_host(1)
             .build()
             .map_err(|_| ProviderError::Failed("cannot initialize dots-bridge client".into()))?;
-        Ok(Self {
-            http,
-            messages: format!("{}api/messages", settings.base),
-            key,
-        })
+        Ok(Self { http, key })
     }
 
     pub async fn post(&self, task: &OutboundTask, channel: &str) -> Result<Saved, ProviderError> {
@@ -155,7 +153,7 @@ impl Bridge {
         loop {
             let result = self
                 .http
-                .post(&self.messages)
+                .post(MESSAGES)
                 .bearer_auth(&self.key)
                 .json(&body)
                 .send()
@@ -174,7 +172,7 @@ impl Bridge {
         }
     }
 
-    pub fn endpoint(&self, saved: &Saved) -> Result<String, ProviderError> {
+    pub fn endpoint(saved: &Saved) -> Result<String, ProviderError> {
         let id = &saved.request_id;
         if id.is_empty()
             || id.len() > 200
@@ -186,7 +184,7 @@ impl Bridge {
                 "invalid dots-bridge request id".into(),
             ));
         }
-        Ok(format!("{}/{id}", self.messages))
+        Ok(format!("{MESSAGES}/{id}"))
     }
 
     async fn get<T: DeserializeOwned>(&self, url: &str) -> Result<T, ProviderError> {

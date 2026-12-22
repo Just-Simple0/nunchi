@@ -97,7 +97,7 @@ impl Dots {
                 .map_err(|e| ProviderError::Failed(e.to_string()))?;
         let bridge = Bridge::new(&self.settings, key)?;
         let saved = bridge.post(&task, &self.settings.channel).await?;
-        let endpoint = bridge.endpoint(&saved)?;
+        let endpoint = Bridge::endpoint(&saved)?;
         let mut delivered = false;
         self.observe(saved.status, &mut delivered, &sink)?;
         let mut after = 0;

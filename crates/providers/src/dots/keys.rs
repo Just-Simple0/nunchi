@@ -20,6 +20,8 @@ pub enum KeyError {
     Missing,
     #[error("Keychain did not keep the new dots key")]
     NotPersisted,
+    #[error("refusing symlinked dots socket or directory")]
+    UnsafeSocket,
 }
 
 /// Intentionally neither Debug nor serializable.
@@ -31,8 +33,9 @@ pub struct Keys {
 
 fn suffix(home: &Path, settings: &Settings) -> Result<String, KeyError> {
     let (_, mut suffix) = crate::keychain::account_home(home)?;
-    if settings.testing {
-        suffix.push_str(&crate::keychain::account("", &settings.base, ""));
+    if let Some(scope) = &settings.test_scope {
+        suffix.push('@');
+        suffix.push_str(scope);
     }
     Ok(suffix)
 }
@@ -58,16 +61,12 @@ impl Keys {
             }
             let mut bytes = [0; 32];
             getrandom::fill(&mut bytes).map_err(|_| KeyError::Random)?;
-            let created = store.create(&account, &encoding.encode(bytes));
-            // security -i may report success for a failed insert, or another
-            // launcher may have won the race. Use only the persisted value.
-            match store.get(&account)? {
-                Some(value) => checked(value, encoding),
-                None => {
-                    created?;
-                    Err(KeyError::NotPersisted)
-                }
-            }
+            store.create(&account, &encoding.encode(bytes))?;
+            // security -i can report success without persisting the item.
+            checked(
+                store.get(&account)?.ok_or(KeyError::NotPersisted)?,
+                encoding,
+            )
         };
         let owner = issue("owner", &URL_SAFE_NO_PAD)?;
         let api = issue("api", &URL_SAFE_NO_PAD)?;
@@ -99,6 +98,10 @@ pub(super) fn api_key(
     home: &Path,
     settings: &Settings,
 ) -> Result<String, KeyError> {
+    // The sidecar may have been replaced since the daemon loaded config.toml.
+    if home.join("dots").is_symlink() || settings.socket.is_symlink() {
+        return Err(KeyError::UnsafeSocket);
+    }
     let account = format!("dots-api-key{}", suffix(home, settings)?);
     checked(
         store.get(&account)?.ok_or(KeyError::Missing)?,
@@ -110,6 +113,54 @@ pub(super) fn api_key(
 mod tests {
     use super::*;
     use crate::keychain::MemoryStore;
+
+    enum Fault {
+        CreateError(MemoryStore),
+        LostWrite,
+    }
+
+    impl SecretStore for Fault {
+        fn get(&self, account: &str) -> Result<Option<String>, StoreError> {
+            match self {
+                Self::CreateError(store) => store.get(account),
+                Self::LostWrite => Ok(None),
+            }
+        }
+
+        fn create(&self, account: &str, value: &str) -> Result<(), StoreError> {
+            match self {
+                Self::CreateError(store) => {
+                    // A competing insert makes create fail despite a readable value.
+                    store.create(account, value)?;
+                    store.create(account, value)
+                }
+                Self::LostWrite => Ok(()),
+            }
+        }
+
+        fn set(&self, _: &str, _: &str) -> Result<(), StoreError> {
+            panic!("must not overwrite keys")
+        }
+
+        fn delete(&self, _: &str) -> Result<bool, StoreError> {
+            panic!("must not delete keys")
+        }
+    }
+
+    #[test]
+    fn failed_create_or_lost_write_never_returns_credentials() {
+        let home = tempfile::tempdir().unwrap();
+        let settings = super::super::tests::parse("");
+        let load = |store: &Fault| Keys::load_or_create(store, home.path(), &settings);
+        assert!(matches!(
+            load(&Fault::CreateError(MemoryStore::default())),
+            Err(KeyError::Store(_))
+        ));
+        assert!(matches!(
+            load(&Fault::LostWrite),
+            Err(KeyError::NotPersisted)
+        ));
+    }
 
     #[test]
     fn generated_keys_survive_restart_and_are_scoped_to_home() {

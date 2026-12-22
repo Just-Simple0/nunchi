@@ -2,6 +2,54 @@ use super::*;
 use tokio::io::AsyncReadExt;
 
 #[tokio::test]
+async fn missing_default_socket_never_contacts_the_funnel_port() {
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    tcp.set_nonblocking(true).unwrap();
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let s = settings(
+        home.path(),
+        &format!("bridge_port={}", tcp.local_addr().unwrap().port()),
+    );
+    nunchi_core::prepare_home(&s.directory).unwrap();
+    let store = Arc::new(MemoryStore::default());
+    Keys::load_or_create(store.as_ref(), home.path(), &s).unwrap();
+    let dots = Dots::new(s, store, home.path());
+    let hub = Hub::new(
+        Ledger::open(Path::new(":memory:")).unwrap(),
+        vec![Arc::new(dots)],
+    )
+    .unwrap();
+    let task = hub.submit("dots", "private request").await.unwrap();
+    let result = hub.wait(&task.id, Duration::from_secs(5)).await.unwrap();
+    // No pending TCP connection at all, even if the client already hung up.
+    assert_eq!(
+        tcp.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(result.error.as_deref(), Some("dots-bridge is not running"));
+}
+
+#[tokio::test]
+async fn bridge_redirect_never_reaches_target() {
+    let (tx, rx) = mpsc::channel(1);
+    let router = Router::new()
+        .route(
+            "/api/messages",
+            post(async || (StatusCode::FOUND, [("location", "/target")])),
+        )
+        .route(
+            "/target",
+            axum::routing::any(async move || {
+                tx.try_send(()).unwrap();
+                StatusCode::OK
+            }),
+        );
+    let (task, _) = Fake::new("").await.run(router, "go").await;
+    assert_eq!(rx.len(), 0);
+    assert_eq!(task.error.as_deref(), Some("dots-bridge returned HTTP 302"));
+}
+
+#[tokio::test]
 async fn http_responses_are_not_retried_or_echoed() {
     let conflict = |code: &str| json!({"code":code,"message":"private error body"}).to_string();
     for (status, body, expected) in [
