@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import signal
 import socket
@@ -48,29 +49,43 @@ def main() -> None:
     parser.add_argument("--socket", required=True, type=Path)
     args = parser.parse_args()
     path: Path = args.socket
-    settings = Settings.from_file(args.config)
-    app = create_app(settings)
-    server = uvicorn.Server(uvicorn.Config(app, workers=1, access_log=False, log_level="info"))
-    signal.signal(signal.SIGTERM, terminate)
-    with socket.socket() as tcp, socket.socket(socket.AF_UNIX) as unix:
-        tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        tcp.bind(("127.0.0.1", settings.port))
-        tcp.listen()
-        clear_stale(path)
-        mask = os.umask(0o177)
-        try:
-            unix.bind(os.fspath(path))
-        finally:
-            os.umask(mask)
-        bound = path.lstat()
-        try:
-            path.chmod(0o600)
-            unix.listen()
-            server.run(sockets=[tcp, unix])
-        finally:
-            with suppress(FileNotFoundError):
-                if os.path.samestat(bound, path.lstat()):
-                    path.unlink()
+    lock_path = path.parent / "bridge.lock"
+    lock_fd = os.open(
+        lock_path,
+        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+        0o600,
+    )
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock_fd)
+        raise SystemExit("dots-bridge is already running for this home") from None
+    try:
+        settings = Settings.from_file(args.config)
+        app = create_app(settings)
+        server = uvicorn.Server(uvicorn.Config(app, workers=1, access_log=False, log_level="info"))
+        signal.signal(signal.SIGTERM, terminate)
+        with socket.socket() as tcp, socket.socket(socket.AF_UNIX) as unix:
+            tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            tcp.bind(("127.0.0.1", settings.port))
+            tcp.listen()
+            clear_stale(path)
+            mask = os.umask(0o177)
+            try:
+                unix.bind(os.fspath(path))
+            finally:
+                os.umask(mask)
+            bound = path.lstat()
+            try:
+                path.chmod(0o600)
+                unix.listen()
+                server.run(sockets=[tcp, unix])
+            finally:
+                with suppress(FileNotFoundError):
+                    if os.path.samestat(bound, path.lstat()):
+                        path.unlink()
+    finally:
+        os.close(lock_fd)
 
 
 if __name__ == "__main__":

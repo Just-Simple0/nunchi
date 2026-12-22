@@ -53,7 +53,7 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
   - `keys.rs`: Keychain 키 3개 생성·읽기.
 - `crates/cli/src/dots.rs`: `nunchi dots serve`(0절 A안일 때).
 - `crates/cli/src/dots/serve.py`(작은 실행기, 바이너리에 `include_str!`로 넣음): dots-bridge의 `Settings`·`create_app`을 불러 TCP와 Unix 소켓에서 함께 서빙해.
-  `serve`가 실행 때마다 `$NUNCHI_HOME/dots/serve.py`(0600)로 쓰고 `<venv>/bin/python -I`로 실행해.
+  `serve`가 실행 때마다 `$NUNCHI_HOME/dots/serve.py`(0600)로 쓰고 `<venv>/bin/python -I`로 실행해. 실행 중에는 `dots/bridge.lock`을 배타 잠금해 겹치는 재시작이 서로의 소켓을 지우지 못하게 해.
 - dots-bridge 코드는 옮기지 않아. 별도 프로세스로 실행만 하니 `THIRD_PARTY_NOTICES.md`에는 "실행 의존(벤더링 안 함)"으로 출처와 커밋만 적어.
 - 새 Rust 의존성은 없어(`reqwest`, `keyring`은 이미 있음).
 
