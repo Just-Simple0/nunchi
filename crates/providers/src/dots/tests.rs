@@ -41,6 +41,7 @@ struct Fake {
 impl Fake {
     async fn new(extra: &str) -> Self {
         let home = tempfile::tempdir_in("/tmp").unwrap();
+        nunchi_core::prepare_home(home.path()).unwrap();
         let socket = home.path().join("fake.sock");
         let listener = UnixListener::bind(&socket).unwrap();
         let mut s = settings(

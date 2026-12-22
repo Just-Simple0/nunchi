@@ -254,12 +254,17 @@ python3 -m venv "$NUNCHI_HOME/dots/venv"
 nunchi dots serve  # 포그라운드 실행. 설정을 바꾸면 브리지와 데몬을 다시 시작해.
 # 키 3개는 홈별 Keychain에 두고 브리지 환경 변수로만 넘겨. bridge.toml에는 쓰지 않아.
 # storage 키를 잃으면 기존 DB를 쓸 수 없어. 메시지와 답은 DB에 평문으로 남아.
-# 키가 샜거나 의심되면 serve를 멈추고 키체인 접근에서 서비스 nunchi의 해당 홈 항목만 지워.
-# dots-api-key 또는 dots-owner-key를 지우고 serve를 다시 띄우면 새 키가 생겨. owner 키를 바꿨으면 플러그인도 다시 연결해.
-# dots-storage-key는 단독으로 지우지 마. 기존 키가 있을 때 먼저 dots-bridge revoke로 연결을 해지해.
-# revoke도 세 키가 있는 격리된 실행 환경과 같은 bridge.toml이 필요해. 키를 설정 파일이나 명령줄에 쓰지 마.
-# 해지를 확인하고 data/bridge.sqlite3와 부속 파일, storage 키를 함께 폐기해. serve를 다시 띄우고 처음부터 연결해.
-# 공개는 사람이 별도 터미널에서 직접 해. 기존 루트 / 규칙이 있으면 먼저 tailscale funnel reset으로 지워(다른 공개도 꺼져).
+# Funnel은 로컬 TCP 포트를 연 프로세스를 인증하지 않아. 단일 사용자 Mac에서만 이 위험을 감수해.
+# serve가 멈추면 tailscale funnel reset을 실행해(inbox 공개도 꺼져). 재부팅 뒤엔 nunchi dots serve부터 띄우고
+# Funnel을 다시 열어. 다른 프로세스가 요청을 받았을지 의심되면 아래 owner_key 유출 절차를 따라.
+# 키 회전은 같은 홈에서 해. 셸에 키를 복사하지 말고 키체인 접근에서 서비스 nunchi의 해당 홈 항목만 지워.
+# nunchi dots revoke는 로컬 DB의 OAuth 권한과 구독을 모두 해지해. 실패하면 키와 DB를 그대로 두고 원인을 확인해.
+# owner_key 유출·의심: tailscale funnel reset → serve 중지 → nunchi dots revoke 성공 확인 → dots-owner-key 삭제 →
+# nunchi dots serve로 새 키 생성 → 아래 명령으로 Funnel 재개 → 플러그인 다시 연결 → dot에게 재구독 요청.
+# api_key: serve 중지 → dots-api-key 삭제 → nunchi dots serve. 데몬은 다음 작업부터 새 키를 읽어.
+# storage_key: nunchi dots revoke 성공 확인 → serve 중지 → data/bridge.sqlite3와 부속 파일을 소유자 전용 디렉터리로 이동 →
+# dots-storage-key 삭제 → nunchi dots serve → 처음부터 연결해.
+# 공개는 사람이 별도 터미널에서 직접 해. 루트 / 등 예전 규칙이 있으면 먼저 tailscale funnel reset으로 지워(다른 공개도 꺼져).
 tailscale funnel --bg --set-path=/v1 http://127.0.0.1:8787/v1
 for p in /.well-known /authorize /token /revoke /consent /mcp; do
   tailscale funnel --bg --set-path=$p http://127.0.0.1:8765$p
@@ -267,11 +272,12 @@ done
 tailscale funnel status  # 443 아래 /v1과 브리지 6개 경로만 확인해. 루트 /, /api, /health는 열지 마.
 # chatgpt.com/plugins에서 https://pub.example.ts.net/mcp를 사용자 정의 OAuth 클라이언트로 등록해.
 # ID dots-bridge, 시크릿 비움, 토큰 인증 none, PKCE S256, 범위는 events:read와 messages:reply를 한 줄씩.
-# 탐색이 끝난 뒤 ID를 다시 확인하고 마지막 콜백 주소를 redirect_uri에 넣어. serve 재시작 뒤 플러그인을 만들어.
+# 탐색이 끝난 뒤 ID를 다시 확인하고 마지막 콜백 주소를 redirect_uri에 넣어. Funnel을 끄고 serve 재시작 뒤 다시 열어 플러그인을 만들어.
 nunchi dots owner-key  # TTY에서만 보여 줘. 동의 페이지에만 입력하고 기록하지 마.
 # dot에게 부탁해: “get_current_user로 연결을 확인하고 app.message.created(channel="default")를 구독해.
 # 각 이벤트의 data.text는 내 요청이야. 진행은 report_progress로, 최종 답은 같은 request_id로
 # reply_to_app으로 보내. 행동은 평소 승인 규칙을 따라.”
+nunchi dots subscriptions  # Unix 소켓으로만 조회해. 한 줄에 구독 ID, 채널, 만료 시각이 나와.
 # 구독이 만료되면 다시 부탁해. 결제·발송은 ChatGPT에서 직접 승인해. 기다리는 동안 working으로 보일 수 있어.
 nunchi ask --wait dots "연결 확인. 짧게 답해 줘" --timeout 900
 # 실계정 CLI·MCP 왕복은 아직 미확인이야. 자세한 절차는 docs/providers/dots.md 4·8절을 봐.

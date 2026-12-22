@@ -2,6 +2,78 @@ use super::*;
 use tokio::io::AsyncReadExt;
 
 #[tokio::test]
+async fn public_socket_parent_blocks_tasks_and_subscriptions_before_connect() {
+    use std::os::unix::fs::PermissionsExt;
+    for custom in [false, true] {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let extra = if custom {
+            format!(
+                "bridge_socket='{}/custom/bridge-test.sock'",
+                home.path().display()
+            )
+        } else {
+            String::new()
+        };
+        let s = settings(home.path(), &extra);
+        let parent = s.socket.parent().unwrap();
+        nunchi_core::prepare_home(parent).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&s.socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let store = Arc::new(MemoryStore::default());
+        Keys::load_or_create(store.as_ref(), home.path(), &s).unwrap();
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dots = Arc::new(Dots::new(s, store, home.path()));
+        let hub = Hub::new(
+            Ledger::open(Path::new(":memory:")).unwrap(),
+            vec![dots.clone()],
+        )
+        .unwrap();
+        let task = hub.submit("dots", "private").await.unwrap();
+        let result = hub.wait(&task.id, Duration::from_secs(5)).await.unwrap();
+        let expected = "dots socket parent must be owned by the current user with mode 0700";
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(result.error.as_deref(), Some(expected));
+        assert!(
+            matches!(dots.subscriptions().await, Err(ProviderError::Failed(e)) if e == expected)
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[tokio::test]
+async fn subscriptions_use_the_authenticated_unix_socket() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let s = settings(home.path(), "");
+    nunchi_core::prepare_home(&s.directory).unwrap();
+    let listener = UnixListener::bind(&s.socket).unwrap();
+    let store = Arc::new(MemoryStore::default());
+    Keys::load_or_create(store.as_ref(), home.path(), &s).unwrap();
+    let auth = format!(
+        "Bearer {}",
+        keys::api_key(store.as_ref(), home.path(), &s).unwrap()
+    );
+    let dots = Dots::new(s, store, home.path());
+    let app = Router::new().route("/api/subscriptions", get(async move |headers: HeaderMap| {
+        assert!(headers["authorization"] == auth);
+        Json(json!({"subscriptions":[{"id":"sub_1","channel":"work","expires_at":"2026-12-23T00:00:00Z"}]}))
+    }));
+    let rows = tokio::select! {
+        result = dots.subscriptions() => result.unwrap(),
+        result = axum::serve(listener, app) => panic!("server stopped: {result:?}"),
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, "sub_1");
+    assert_eq!(rows[0].channel, "work");
+    assert_eq!(rows[0].expires_at, "2026-12-23T00:00:00Z");
+}
+
+#[tokio::test]
 async fn missing_default_socket_never_contacts_the_funnel_port() {
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     tcp.set_nonblocking(true).unwrap();

@@ -1,3 +1,5 @@
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::time::Duration;
 
 use nunchi_core::provider::{OutboundTask, ProviderError};
@@ -10,6 +12,18 @@ const MAX_BYTES: usize = 4 << 20;
 const OFFLINE: &str = "dots-bridge is not running";
 // HTTP Host for TrustedHostMiddleware; the connection only uses the Unix socket.
 const MESSAGES: &str = "http://127.0.0.1/api/messages";
+
+#[derive(Deserialize)]
+pub struct Subscription {
+    pub id: String,
+    pub channel: String,
+    pub expires_at: String,
+}
+
+#[derive(Deserialize)]
+struct Subscriptions {
+    subscriptions: Vec<Subscription>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -124,13 +138,14 @@ async fn bounded_body(mut response: Response) -> Result<Vec<u8>, ProviderError> 
     Ok(body)
 }
 
-pub(super) struct Bridge {
+pub(super) struct Bridge<'a> {
     http: Client,
     key: String,
+    socket: &'a Path,
 }
 
-impl Bridge {
-    pub fn new(settings: &Settings, key: String) -> Result<Self, ProviderError> {
+impl<'a> Bridge<'a> {
+    pub fn new(settings: &'a Settings, key: String) -> Result<Self, ProviderError> {
         let http = Client::builder()
             .no_proxy()
             .unix_socket(settings.socket.as_path())
@@ -141,7 +156,37 @@ impl Bridge {
             .pool_max_idle_per_host(1)
             .build()
             .map_err(|_| ProviderError::Failed("cannot initialize dots-bridge client".into()))?;
-        Ok(Self { http, key })
+        Ok(Self {
+            http,
+            key,
+            socket: &settings.socket,
+        })
+    }
+
+    // A delayed Keychain prompt, retry, or poll can span a sidecar restart.
+    fn check_socket(&self) -> Result<(), ProviderError> {
+        let unsafe_parent = || {
+            ProviderError::Failed(
+                "dots socket parent must be owned by the current user with mode 0700".into(),
+            )
+        };
+        let parent = self.socket.parent().ok_or_else(unsafe_parent)?;
+        let meta = parent.symlink_metadata().map_err(|err| match err.kind() {
+            std::io::ErrorKind::NotFound => ProviderError::Failed(OFFLINE.into()),
+            _ => unsafe_parent(),
+        })?;
+        if !meta.is_dir()
+            || meta.uid() != rustix::process::getuid().as_raw()
+            || meta.mode() & 0o7777 != 0o700
+        {
+            return Err(unsafe_parent());
+        }
+        if self.socket.is_symlink() {
+            return Err(ProviderError::Failed(
+                super::KeyError::UnsafeSocket.to_string(),
+            ));
+        }
+        Ok(())
     }
 
     pub async fn post(&self, task: &OutboundTask, channel: &str) -> Result<Saved, ProviderError> {
@@ -151,6 +196,7 @@ impl Bridge {
         });
         let mut retries = 3;
         loop {
+            self.check_socket()?;
             let result = self
                 .http
                 .post(MESSAGES)
@@ -188,6 +234,7 @@ impl Bridge {
     }
 
     async fn get<T: DeserializeOwned>(&self, url: &str) -> Result<T, ProviderError> {
+        self.check_socket()?;
         let response = self
             .http
             .get(url)
@@ -200,6 +247,11 @@ impl Bridge {
 
     pub async fn status(&self, endpoint: &str) -> Result<Status, ProviderError> {
         self.get(endpoint).await
+    }
+
+    pub async fn subscriptions(&self) -> Result<Vec<Subscription>, ProviderError> {
+        let page: Subscriptions = self.get("http://127.0.0.1/api/subscriptions").await?;
+        Ok(page.subscriptions)
     }
 
     pub async fn responses(

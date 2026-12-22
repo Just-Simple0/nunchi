@@ -4,6 +4,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
+pub use client::Subscription;
 pub use keys::{KeyError, Keys};
 pub use settings::Settings;
 
@@ -18,14 +19,14 @@ use tokio::time::{sleep, timeout};
 use crate::keychain::SecretStore;
 use client::{Bridge, Content, DeliveryStatus, ReplyStatus, Status};
 
-pub(crate) struct Dots {
+pub struct Dots {
     settings: Arc<Settings>,
     store: Arc<dyn SecretStore>,
     home: PathBuf,
 }
 
 impl Dots {
-    pub(crate) fn new(settings: Settings, store: Arc<dyn SecretStore>, home: &Path) -> Self {
+    pub fn new(settings: Settings, store: Arc<dyn SecretStore>, home: &Path) -> Self {
         Self {
             settings: Arc::new(settings),
             store,
@@ -86,7 +87,7 @@ impl Dots {
         }
     }
 
-    async fn deliver(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+    async fn bridge(&self) -> Result<Bridge<'_>, ProviderError> {
         let store = self.store.clone();
         let settings = self.settings.clone();
         let home = self.home.clone();
@@ -95,7 +96,16 @@ impl Dots {
                 .await
                 .map_err(|_| ProviderError::Failed("cannot load dots API key".into()))?
                 .map_err(|e| ProviderError::Failed(e.to_string()))?;
-        let bridge = Bridge::new(&self.settings, key)?;
+        Bridge::new(&self.settings, key)
+    }
+
+    /// List active subscriptions without creating credentials or changing permissions.
+    pub async fn subscriptions(&self) -> Result<Vec<Subscription>, ProviderError> {
+        self.bridge().await?.subscriptions().await
+    }
+
+    async fn deliver(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        let bridge = self.bridge().await?;
         let saved = bridge.post(&task, &self.settings.channel).await?;
         let endpoint = Bridge::endpoint(&saved)?;
         let mut delivered = false;
