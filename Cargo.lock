@@ -1579,6 +1579,8 @@ dependencies = [
  "nunchi-mcp",
  "nunchi-providers",
  "reqwest",
+ "rusqlite",
+ "rustix",
  "serde_json",
  "sha2 0.10.9",
  "subtle",

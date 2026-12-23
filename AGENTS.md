@@ -259,13 +259,18 @@ nunchi dots serve  # 포그라운드 실행. 설정을 바꾸면 브리지와 �
 # Funnel은 로컬 TCP 포트를 연 프로세스를 인증하지 않아. 단일 사용자 Mac에서만 이 위험을 감수해.
 # serve가 멈추면 tailscale funnel reset을 실행해(inbox 공개도 꺼져). 재부팅 뒤엔 nunchi dots serve부터 띄우고
 # Funnel을 다시 열어. 다른 프로세스가 요청을 받았을지 의심되면 아래 owner_key 유출 절차를 따라.
-# 키 회전은 같은 홈에서 해. 셸에 키를 복사하지 말고 키체인 접근에서 서비스 nunchi의 해당 홈 항목만 지워.
+# 키 회전은 같은 홈에서 nunchi dots rotate-key <owner|api|storage>로 해. 이 홈의 Keychain 항목만 지우고 계정과 남은 단계를 출력해.
+# serve가 실행 중이면(bridge.lock) 거절하고, 항목이 없으면 종료 코드 1이야.
 # nunchi dots revoke는 로컬 DB의 OAuth 권한과 구독을 모두 해지해. 실패하면 키와 DB를 그대로 두고 원인을 확인해.
-# owner_key 유출·의심: tailscale funnel reset → serve 중지 → nunchi dots revoke 성공 확인 → dots-owner-key 삭제 →
+# owner_key 유출·의심: tailscale funnel reset → serve 중지 → nunchi dots revoke 성공 확인 → nunchi dots rotate-key owner →
 # nunchi dots serve로 새 키 생성 → 아래 명령으로 Funnel 재개 → 플러그인 다시 연결 → dot에게 재구독 요청.
-# api_key: serve 중지 → dots-api-key 삭제 → nunchi dots serve. 데몬은 다음 작업부터 새 키를 읽어.
-# storage_key: nunchi dots revoke 성공 확인 → serve 중지 → data/bridge.sqlite3와 부속 파일을 소유자 전용 디렉터리로 이동 →
-# dots-storage-key 삭제 → nunchi dots serve → 처음부터 연결해.
+# rotate-key owner는 DB에 OAuth·구독 행이 남아 있으면 거절해.
+# api_key: tailscale funnel reset → serve 중지 → nunchi dots rotate-key api → nunchi dots serve → 아래 명령으로 Funnel 재개.
+# 데몬은 다음 작업부터 새 키를 읽어.
+# storage_key: tailscale funnel reset → nunchi dots revoke 성공 확인 → serve 중지 → data/bridge.sqlite3와 부속 파일(-wal·-shm·-journal)을
+# 소유자 전용 디렉터리로 이동 → nunchi dots rotate-key storage(DB 파일이 남아 있으면 거절) → nunchi dots serve →
+# 아래 명령으로 Funnel 재개 → 처음부터 연결해.
+# revoke 통합 테스트는 NUNCHI_DOTS_BRIDGE_PYTHON에 고정 커밋 venv의 python을 지정해야 돌아가(없으면 건너뛰어).
 # 공개는 사람이 별도 터미널에서 직접 해. 루트 / 등 예전 규칙이 있으면 먼저 tailscale funnel reset으로 지워(다른 공개도 꺼져).
 tailscale funnel --bg --set-path=/v1 http://127.0.0.1:8787/v1
 for p in /.well-known /authorize /token /revoke /consent /mcp; do
