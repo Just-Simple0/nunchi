@@ -1579,8 +1579,11 @@ dependencies = [
  "nunchi-mcp",
  "nunchi-providers",
  "reqwest",
+ "rmcp",
  "rusqlite",
  "rustix",
+ "schemars",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "subtle",
@@ -2091,22 +2094,31 @@ version = "3.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0bd0df65c02a8f9ea22a93879a9dffb1636f1ec5fb248b932067c1f2d7e7e50"
 dependencies = [
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
  "futures",
+ "http",
+ "http-body",
+ "http-body-util",
  "indexmap",
  "jiff",
  "libc",
  "pastey",
  "percent-encoding",
  "pin-project-lite",
+ "rand 0.10.5",
  "rmcp-macros",
  "schemars",
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sse-stream",
  "thiserror",
  "tokio",
  "tokio-stream",
  "tokio-util",
+ "tower-service",
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
@@ -2583,6 +2595,19 @@ checksum = "96a699020b511fe064f00451f05c8730f19da4d06a1c979e601737569e8ab468"
 dependencies = [
  "cc",
  "rsqlite-vfs",
+]
+
+[[package]]
+name = "sse-stream"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c25ac7aff0abd1dbc474536e40416e1102c7dd9bfba0b9861c6d357f835dcfb4"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "http-body",
+ "http-body-util",
+ "pin-project-lite",
 ]
 
 [[package]]

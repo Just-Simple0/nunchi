@@ -74,7 +74,7 @@ async fn status(io: &mut BufReader<DuplexStream>) -> u16 {
 }
 
 async fn exercise_limits(scenario: impl AsyncFnOnce(Requests)) {
-    let (app, _, bearer) = test_router(Client::new("/missing".into()), POLICY).await;
+    let (app, _, bearer) = test_router(Client::new("/missing".into()), rest(POLICY)).await;
     let (connections, incoming) = mpsc::channel(1);
     let (stop, shutdown) = oneshot::channel();
     let server = axum::serve(Connections(incoming), app)

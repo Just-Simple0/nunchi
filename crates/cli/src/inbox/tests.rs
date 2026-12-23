@@ -9,6 +9,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 mod limits;
+mod mcp;
 mod reply_size;
 
 const PUBLIC: &str = "agent.example.org";
@@ -32,22 +33,31 @@ impl Probe {
     }
 }
 
-async fn test_router(client: Client, policy: Policy) -> (Router, Token, String) {
+fn rest(policy: Policy) -> Settings {
+    Settings {
+        public_host: PUBLIC.into(),
+        listen_port: 8787,
+        policy,
+        front_end: FrontEnd::Rest,
+        approval: "ask first",
+    }
+}
+
+async fn test_router(client: Client, settings: Settings) -> (Router, Token, String) {
     let store = Arc::new(MemoryStore::default());
     let issuer = Token::new("alpha".into(), store.clone()).unwrap();
     let value = issuer.issue(false, false).unwrap();
     let token = Token::new("alpha".into(), store).unwrap();
-    let settings = Settings {
-        public_host: PUBLIC.into(),
-        listen_port: 8787,
-        policy,
-    };
     let app = router(token, settings, client).await.unwrap();
     (app, issuer, value)
 }
 
 async fn exercise(client: Client, policy: Policy, scenario: impl AsyncFnOnce(Probe)) {
-    let (app, issuer, value) = test_router(client, policy).await;
+    exercise_with(client, rest(policy), scenario).await;
+}
+
+async fn exercise_with(client: Client, settings: Settings, scenario: impl AsyncFnOnce(Probe)) {
+    let (app, issuer, value) = test_router(client, settings).await;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let probe = Probe {
         http: reqwest::Client::builder()

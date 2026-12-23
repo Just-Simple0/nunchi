@@ -6,10 +6,58 @@ use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError};
 use nunchi_core::{Error, Result};
 use serde::Deserialize;
 
+/// How an agent reaches its inbox over HTTP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrontEnd {
+    /// The `/v1` JSON routes and the one-time token exchange.
+    Rest,
+    /// Only an MCP Streamable HTTP endpoint at this path.
+    Mcp { path: &'static str },
+}
+
+/// What differs between the agents that share this adapter.
+struct Profile {
+    front_end: FrontEnd,
+    approval: &'static str,
+    listen_port: u16,
+    lease_secs: u32,
+    expire_secs: u32,
+}
+
+const PICKLE: Profile = Profile {
+    front_end: FrontEnd::Rest,
+    approval: "결제·메시지 발송·통화는 반드시 피클 승인 카드로 사용자에게 확인받으세요.",
+    listen_port: 8787,
+    lease_secs: 600,
+    expire_secs: DEFAULT_EXPIRE_SECS,
+};
+
+// Duet checks in every few hours and pauses at its usage limit, so it gets longer deadlines.
+const DUET: Profile = Profile {
+    front_end: FrontEnd::Mcp { path: "/duet/mcp" },
+    approval: "메일·메시지 발송, 결제, 삭제는 실행 전에 반드시 사용자에게 직접 확인받으세요.",
+    listen_port: 8788,
+    lease_secs: 3600,
+    expire_secs: 259_200,
+};
+
+fn profile(agent: &str) -> Result<Profile> {
+    match agent {
+        "pickle" => Ok(PICKLE),
+        "duet" => Ok(DUET),
+        _ => Err(Error::Config(format!(
+            "unsupported: agent `{agent}` has no inbox"
+        ))),
+    }
+}
+
 pub struct Settings {
     pub public_host: String,
     pub listen_port: u16,
     pub policy: Policy,
+    pub front_end: FrontEnd,
+    /// Tells the agent how to get the user's approval; put ahead of every delegated task.
+    pub approval: &'static str,
 }
 
 #[derive(Deserialize)]
@@ -24,7 +72,8 @@ struct Options {
 }
 
 impl Settings {
-    pub fn parse(agent: &AgentConfig) -> Result<Self> {
+    pub fn parse(id: &str, agent: &AgentConfig) -> Result<Self> {
+        let profile = profile(id)?;
         if agent.transport != Transport::Official {
             return Err(Error::Config(
                 "unsupported: inbox requires official transport".into(),
@@ -50,11 +99,11 @@ impl Settings {
                 "expected a public_host without scheme, port or path".into(),
             ));
         }
-        let listen_port = opts.listen_port.unwrap_or(8787);
+        let listen_port = opts.listen_port.unwrap_or(profile.listen_port);
         let policy = Policy {
             max_claims: opts.max_claims.unwrap_or(3),
-            lease_secs: opts.lease_secs.unwrap_or(600),
-            expire_secs: opts.expire_secs.unwrap_or(DEFAULT_EXPIRE_SECS),
+            lease_secs: opts.lease_secs.unwrap_or(profile.lease_secs),
+            expire_secs: opts.expire_secs.unwrap_or(profile.expire_secs),
             max_reply_bytes: opts.max_reply_bytes.unwrap_or(65536),
         };
         if policy.max_claims == 0 {
@@ -72,6 +121,8 @@ impl Settings {
             public_host,
             listen_port,
             policy,
+            front_end: profile.front_end,
+            approval: profile.approval,
         })
     }
 }
@@ -113,12 +164,40 @@ impl Provider for Inbox {
 mod tests {
     use super::*;
     use nunchi_core::config::Config;
+
+    fn parse_for(agent: &str, extra: &str) -> Result<Settings> {
+        let config = Config::parse(&format!("[agents.{agent}]\ntransport='official'\n{extra}"))?;
+        Settings::parse(agent, &config.agents[agent])
+    }
+
+    #[test]
+    fn each_agent_gets_its_own_front_end_and_defaults() {
+        for (agent, front_end, port, lease, expire) in [
+            ("pickle", FrontEnd::Rest, 8787, 600, 86_400),
+            (
+                "duet",
+                FrontEnd::Mcp { path: "/duet/mcp" },
+                8788,
+                3600,
+                259_200,
+            ),
+        ] {
+            let settings = parse_for(agent, "public_host='x'").unwrap();
+            assert_eq!(settings.front_end, front_end);
+            assert_eq!(settings.listen_port, port);
+            assert_eq!(settings.policy.lease_secs, lease);
+            assert_eq!(settings.policy.expire_secs, expire);
+            assert_eq!(settings.policy.max_claims, 3);
+            assert_eq!(settings.policy.max_reply_bytes, 65536);
+        }
+        let custom = parse_for("duet", "public_host='x'\nlisten_port=9000\nlease_secs=60").unwrap();
+        assert_eq!((custom.listen_port, custom.policy.lease_secs), (9000, 60));
+        assert!(parse_for("dots", "public_host='x'").is_err());
+    }
+
     #[test]
     fn normalizes_dns_names_and_rejects_invalid_inbox_settings() {
-        let parse = |extra: &str| {
-            let config = Config::parse(&format!("[agents.alpha]\ntransport='official'\n{extra}"))?;
-            Settings::parse(&config.agents["alpha"])
-        };
+        let parse = |extra: &str| parse_for("pickle", extra);
         let valid = parse("public_host='PuB.Example'").unwrap();
         assert_eq!(valid.public_host, "pub.example");
         assert_eq!(valid.listen_port, 8787);

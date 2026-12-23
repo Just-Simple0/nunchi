@@ -1,5 +1,6 @@
 mod api;
 mod auth;
+mod mcp;
 mod token;
 
 #[cfg(test)]
@@ -18,11 +19,12 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::{
     Json, Router,
-    routing::{get, post},
+    routing::{get, post, post_service},
 };
 use nunchi_core::config::Config;
+use nunchi_core::inbox::{Action, Outcome};
 use nunchi_core::ipc::Client;
-use nunchi_providers::inbox::Settings;
+use nunchi_providers::inbox::{FrontEnd, Settings};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -36,6 +38,7 @@ const BOOTSTRAP: &str = "/v1/bootstrap/{code}";
 const LEASE: &str = "x-nunchi-lease";
 const MAX_IN_FLIGHT: usize = 8;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const DAEMON_TIMEOUT: Duration = Duration::from_secs(5);
 const CLAIM_BODY_LIMIT: usize = 1024;
 
 #[derive(clap::Subcommand)]
@@ -69,6 +72,7 @@ pub(super) async fn run(command: Command, client: Client) -> anyhow::Result<()> 
         Command::Serve { agent } => {
             let config = Config::load(&home)?;
             let settings = Settings::parse(
+                &agent,
                 config
                     .agents
                     .get(&agent)
@@ -96,8 +100,25 @@ struct Inbox {
     client: Client,
 }
 
+impl Inbox {
+    /// Returns `None` when the daemon gave no usable answer in time.
+    async fn call(&self, action: Action) -> Option<Outcome> {
+        let query = self.client.inbox(&self.agent, action);
+        tokio::time::timeout(DAEMON_TIMEOUT, query).await.ok()?.ok()
+    }
+}
+
+/// The task text as the agent sees it, headed by where it came from and what needs approval.
+fn delegated(approval: &str, claims: u32, text: &str) -> String {
+    let warning = if claims >= 2 {
+        "\n이전에 수령한 작업입니다. 통화·메시지 발송·예약·결제 내역을 먼저 확인하고 이미 처리한 일은 반복하지 마세요."
+    } else {
+        ""
+    };
+    format!("다른 에이전트가 nunchi를 통해 위임한 작업입니다. {approval}{warning}\n\n{text}")
+}
+
 async fn router(token: Token, settings: Settings, client: Client) -> anyhow::Result<Router> {
-    let reply_limit = settings.policy.reply_body_limit();
     let inbox = Arc::new(Inbox {
         agent: token.agent.clone(),
         auth: Auth::new(token).await?,
@@ -105,7 +126,20 @@ async fn router(token: Token, settings: Settings, client: Client) -> anyhow::Res
         settings,
         client,
     });
-    Ok(Router::new()
+    let routes = match inbox.settings.front_end {
+        FrontEnd::Rest => rest_routes(inbox.settings.policy.reply_body_limit()),
+        FrontEnd::Mcp { path } => {
+            Router::new().route(path, post_service(mcp::service(inbox.clone())))
+        }
+    };
+    Ok(routes
+        .fallback(async || StatusCode::NOT_FOUND)
+        .layer(from_fn_with_state(inbox.clone(), guard))
+        .with_state(inbox))
+}
+
+fn rest_routes(reply_limit: usize) -> Router<Arc<Inbox>> {
+    Router::new()
         .route(PING, get(async || Json(json!({"ok": true}))))
         .route(COUNT, get(api::count))
         .route("/v1/inbox", get(api::list))
@@ -119,9 +153,6 @@ async fn router(token: Token, settings: Settings, client: Client) -> anyhow::Res
             post(api::reply).layer(DefaultBodyLimit::max(reply_limit)),
         )
         .route(BOOTSTRAP, get(api::bootstrap))
-        .fallback(async || StatusCode::NOT_FOUND)
-        .layer(from_fn_with_state(inbox.clone(), guard))
-        .with_state(inbox))
 }
 
 fn single(headers: &HeaderMap, name: HeaderName) -> Option<&str> {

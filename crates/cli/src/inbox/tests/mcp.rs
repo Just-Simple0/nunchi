@@ -1,0 +1,182 @@
+use super::*;
+use nunchi_core::model::TaskState;
+
+const PATH: &str = "/duet/mcp";
+
+fn settings() -> Settings {
+    Settings {
+        front_end: FrontEnd::Mcp { path: PATH },
+        ..rest(POLICY)
+    }
+}
+
+impl Probe {
+    fn rpc(&self, method: &str, params: Value) -> reqwest::RequestBuilder {
+        self.http
+            .post(format!("{}{PATH}", self.base))
+            .header("accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+    }
+
+    async fn result(&self, method: &str, params: Value) -> Value {
+        let request = self.rpc(method, params).bearer_auth(&self.value);
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["content-type"], "application/json");
+        response.json().await.unwrap()
+    }
+
+    /// Returns the tool's JSON on success, or its error text.
+    async fn tool(&self, name: &str, arguments: Value) -> Result<Value, String> {
+        let params = json!({"name":name,"arguments":arguments});
+        let reply = self.result("tools/call", params).await;
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        if reply["result"]["isError"] == true {
+            return Err(text.to_owned());
+        }
+        Ok(serde_json::from_str(text).unwrap())
+    }
+}
+
+#[tokio::test]
+async fn a_task_is_listed_claimed_and_answered_over_mcp() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = nunchi_core::socket_path(dir.path());
+    let server = Server::bind(&socket).await.unwrap();
+    let adapter = Adapter {
+        id: "alpha".into(),
+        policy: POLICY,
+        check_in: None,
+    };
+    let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+    let hub = Arc::new(Hub::new(ledger, vec![Arc::new(adapter)]).unwrap());
+    let task = hub.submit("alpha", "do it").await.unwrap();
+    let (stop, shutdown) = oneshot::channel();
+    let (result, ()) = tokio::join!(
+        server.run(hub.clone(), async { shutdown.await.unwrap() }),
+        async {
+            exercise_with(Client::new(socket), settings(), async |p| {
+                let listed = p.tool("list_tasks", json!({})).await.unwrap();
+                assert_eq!(
+                    listed,
+                    json!({"tasks":[{"id":task.id,"created_at":task.created_ms,"preview":"do it"}]})
+                );
+
+                let id = json!({"task_id":task.id});
+                let claimed = p.tool("claim_task", id.clone()).await.unwrap();
+                assert_eq!(claimed["claims"], 1);
+                assert!(claimed["lease_expires_at"].as_i64().unwrap() > task.created_ms);
+                let (notice, text) = claimed["text"].as_str().unwrap().split_once("\n\n").unwrap();
+                assert!(notice.contains("ask first"));
+                assert_eq!(text, "do it");
+                assert!(p.tool("claim_task", id).await.is_err());
+                let empty = p.tool("list_tasks", json!({})).await.unwrap();
+                assert_eq!(empty, json!({"tasks":[]}));
+
+                let reply = |lease: &Value, text: &str, is_final: bool, key: &str| {
+                    p.tool(
+                        "reply_task",
+                        json!({"task_id":task.id,"lease":lease,"text":text,"final":is_final,"idempotency_key":key}),
+                    )
+                };
+                let lease = &claimed["lease"];
+                let stale = json!("00000000-0000-7000-8000-000000000000");
+                for (lease, text, key) in [
+                    (&stale, "done", "stale"),
+                    (lease, "too long", "size"),
+                    (lease, "done", " "),
+                ] {
+                    assert!(reply(lease, text, true, key).await.is_err(), "{key}");
+                }
+                let working = Ok(json!({"state":"working"}));
+                assert_eq!(reply(lease, "half", false, "1").await, working);
+                assert_eq!(hub.task(&task.id).await.unwrap().state, TaskState::Working);
+                let completed = Ok(json!({"state":"completed"}));
+                assert_eq!(reply(lease, "done", true, "2").await, completed);
+                assert_eq!(reply(lease, "again", true, "2").await, completed);
+                assert_eq!(reply(lease, "half", false, "1").await, working);
+                assert!(reply(&stale, "done", true, "2").await.is_err());
+                let saved = hub.task(&task.id).await.unwrap();
+                assert_eq!(saved.result.as_deref(), Some("done"));
+            })
+            .await;
+            stop.send(()).unwrap();
+        }
+    );
+    result.unwrap();
+}
+
+#[tokio::test]
+async fn the_mcp_endpoint_is_guarded_and_is_the_only_route() {
+    exercise_with(Client::new("/missing".into()), settings(), async |p| {
+        let list = || p.rpc("tools/list", json!({}));
+        let oversized = "x".repeat(POLICY.reply_body_limit() + 8192);
+        for (request, status) in [
+            (list(), 401),
+            (list().bearer_auth("wrong"), 401),
+            (
+                list().bearer_auth(&p.value).header(HOST, "evil.example"),
+                421,
+            ),
+            (list().bearer_auth(&p.value).header(HOST, PUBLIC), 200),
+            (p.rpc(&oversized, json!({})).bearer_auth(&p.value), 413),
+            (p.get(PATH).bearer_auth(&p.value), 405),
+            (p.get(PING).bearer_auth(&p.value), 404),
+            (p.get("/v1/inbox").bearer_auth(&p.value), 404),
+            (p.get("/v1/bootstrap/code"), 401),
+            (p.get("/v1/bootstrap/code").bearer_auth(&p.value), 404),
+        ] {
+            assert_eq!(request.send().await.unwrap().status(), status);
+        }
+    })
+    .await;
+    exercise(Client::new("/missing".into()), POLICY, async |p| {
+        let request = p.rpc("tools/list", json!({})).bearer_auth(&p.value);
+        assert_eq!(request.send().await.unwrap().status(), 404);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn clients_see_three_closed_tools_and_plain_errors() {
+    exercise_with(Client::new("/missing".into()), settings(), async |p| {
+        let init = json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}});
+        let hello = p.result("initialize", init).await;
+        assert_eq!(hello["result"]["serverInfo"]["name"], "nunchi");
+
+        let reply = p.result("tools/list", json!({})).await;
+        let mut tools: Vec<_> = reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| {
+                assert_eq!(tool["inputSchema"]["additionalProperties"], false);
+                assert_eq!(tool["annotations"]["destructiveHint"], false);
+                (
+                    tool["name"].as_str().unwrap(),
+                    tool["annotations"]["readOnlyHint"].as_bool().unwrap(),
+                )
+            })
+            .collect();
+        tools.sort_unstable();
+        assert_eq!(
+            tools,
+            [("claim_task", false), ("list_tasks", true), ("reply_task", false)]
+        );
+
+        let offline = p.tool("list_tasks", json!({})).await.unwrap_err();
+        assert!(!offline.contains("/missing"));
+        for (name, arguments) in [
+            ("list_tasks", json!({"extra":1})),
+            ("claim_task", json!({"task_id":"t","extra":1})),
+            (
+                "reply_task",
+                json!({"task_id":"t","text":"x","final":true,"idempotency_key":"k"}),
+            ),
+        ] {
+            let rejected = p.tool(name, arguments).await.unwrap_err();
+            assert_ne!(rejected, offline, "{name}");
+        }
+    })
+    .await;
+}
