@@ -117,6 +117,8 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
   - 위임한 본문은 Duet에게 지시가 돼. 본문 앞에 출처와 승인 안내를 붙여. 루틴 안에서는 Duet이 매번 묻지 않을 수 있다고 공식 문서가 밝혔으니, 되돌리기 어려운 작업은 맡기지 마.
 - **포트 선점:** Funnel은 8788을 연 프로세스가 nunchi인지 확인하지 않아. serve가 멈춘 사이 다른 프로세스가 포트를 잡으면 토큰을 받을 수 있어.
   serve를 끄거나 serve가 비정상 종료하면 바로 Funnel 경로를 닫아.
+  `--bg` 규칙은 재부팅 뒤에도 남지만 serve는 자동으로 뜨지 않아. 재부팅 전에 경로를 닫고, 못 닫았으면 부팅 직후 `tailscale funnel status`부터 확인해.
+  루트 `/` 규칙이 남아 있으면 `/duet`을 닫은 뒤 Duet의 토큰이 그쪽으로 넘어가. 루트 규칙은 두지 마.
   ```sh
   tailscale funnel --https=443 --set-path=/duet off   # /duet만 닫기. 아직 실행해 보지 않았어(스파이크에서 확인)
   tailscale funnel status                             # /duet이 없어야 해
