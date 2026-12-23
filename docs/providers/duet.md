@@ -1,6 +1,6 @@
 # Duet 어댑터 설계 (P5)
 
-상태: **설계 사용자 확인(2026-12-23), 실계정 스파이크 통과(2026-12-24).** 전용 홈에서 직접 요청과 무인 루틴 왕복을 확인했어(7절). 운영 홈의 OMO MCP 왕복은 아직이야.
+상태: **연동 완료(2026-12-24, 운영 홈 OMO MCP 실계정 왕복).** 설계는 2026-12-23에 사용자가 확인했어. 상시 공개는 아직 하지 마(6절).
 근거: claude-duet-bridge `78591ad`(2026-12-17, MIT)의 `README.md`·`worker/src/{index,authorize,mcp,bridge,catalog,mailbox}.ts`, 아래 공식 문서(2026-12-23 확인).
 - 커넥터 추가·요청 헤더: https://claude.com/docs/connectors/custom/add-unlisted
 - 커넥터 인증: https://claude.com/docs/connectors/building/authentication
@@ -102,6 +102,8 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
 3. claude.ai의 커넥터 화면에서 **Add custom connector**를 누르고 `https://<기기>.<tailnet>.ts.net/duet/mcp`를 넣어.
    로그인 방식은 **API key**, 보내는 헤더는 **Authorization: Bearer**로 골라. 화면에 API key가 없으면 **No sign-in**을 고르고
    **Request headers**의 `authorization`에 `Bearer <토큰>`을 넣어. Dots도 켜져 있으면 OAuth가 "Detected"로 뜰 수 있는데 그건 고르지 마.
+   "연결할 수 없습니다"가 나오면 `serve` 로그를 봐. `/duet/mcp` 요청이 401이면 주소는 맞고 토큰이 안 왔거나 틀린 거야.
+   로그인 방식과 `Bearer`가 두 번 들어가거나 빠지지 않았는지 확인하고, `--rotate`로 새 토큰을 받은 뒤 커넥터를 지우고 다시 추가해(새 토큰은 30초 안에 반영돼).
 4. 도구 권한에서 세 도구를 **Always allow**로 둬. 묻게 두면 자리에 없을 때 수령이 멈출 수 있어. 이 권한은 nunchi 원장에만 닿아.
 5. Duet에게 루틴을 부탁해. 문구 예:
    "매시간 nunchi 커넥터의 list_tasks를 확인해. 작업이 있으면 claim_task로 전문을 읽고 처리한 뒤 reply_task로 final=true 답을 보내.
@@ -151,6 +153,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
    - (d)·(e)는 확인하지 않았어.
 2. **구현(완료, 2026-12-24):** 2~4절. 도구 3개, 본문 상한, 401·408·413·421·429·503, 옛 리스 거절, 같은 키 재시도를 자동 테스트로, 데몬 재시작 뒤 이어짐을 바이너리로 확인했어.
 3. **실계정 완료 기준:** OMO `send_task` → Duet 수령(`delivered`) → `get_result`에서 `completed`. 부작용 없는 작업으로 확인해.
+   **결과(2026-12-24, 커밋 `a002c33`): 통과.** 운영 홈에서 직접 요청으로 확인했어. 작업을 넣고 수령까지 19.5초(사람이 Duet에게 말한 시간 포함), 답까지 22.8초야.
 - **미확인:** claude.ai가 도구 결과를 어디서 자르는지(긴 작업을 맡기기 전에 끝에 표식을 둔 한글 본문으로 확인해), 기본 배경 확인의 커스텀 커넥터 사용 여부, Dots 경로와 함께 열었을 때의 연결, 시각을 엇갈리게 한 루틴 여러 개로 1시간보다 자주 확인할 수 있는지.
 
 ## 8. 이번 범위 아님
