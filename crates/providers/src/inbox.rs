@@ -51,6 +51,11 @@ fn profile(agent: &str) -> Result<Profile> {
     }
 }
 
+/// The agent's front end, or `None` when it has no inbox profile.
+pub fn front_end(agent: &str) -> Option<FrontEnd> {
+    profile(agent).ok().map(|profile| profile.front_end)
+}
+
 pub struct Settings {
     pub public_host: String,
     pub listen_port: u16,

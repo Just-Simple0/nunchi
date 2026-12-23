@@ -1,6 +1,7 @@
 //! MCP front end: the same claim and reply operations as the REST routes, as three tools.
 use super::{Arc, Inbox, delegated};
 use nunchi_core::inbox::{Action, Answer, Outcome};
+use nunchi_core::model::TaskState;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
@@ -79,26 +80,24 @@ impl Tools {
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn claim_task(&self, Parameters(args): Parameters<ClaimArgs>) -> CallToolResult {
-        let (lease, lease_expires_at, claims) =
-            match self.0.call(Action::Claim(args.task_id.clone())).await {
-                Some(Outcome::Claimed {
-                    lease_expires_at,
-                    lease,
-                    claims,
-                }) => (lease, lease_expires_at, claims),
-                other => return failure(other),
-            };
-        let Some(Outcome::Task { text, .. }) = self.0.call(Action::Get(args.task_id)).await else {
-            return error(
-                "the task was claimed but its text could not be read; it is listed again after the lease expires",
-            );
+        // Read first: a failed read must not use up a claim or lock the task.
+        let text = match self.0.call(Action::Get(args.task_id.clone())).await {
+            Some(Outcome::Task { text, .. }) => text,
+            other => return failure(other),
         };
-        success(&json!({
-            "text": delegated(self.0.settings.approval, claims, &text),
-            "lease": lease,
-            "lease_expires_at": lease_expires_at,
-            "claims": claims,
-        }))
+        match self.0.call(Action::Claim(args.task_id)).await {
+            Some(Outcome::Claimed {
+                lease_expires_at,
+                lease,
+                claims,
+            }) => success(&json!({
+                "text": delegated(self.0.settings.approval, claims, &text),
+                "lease": lease,
+                "lease_expires_at": lease_expires_at,
+                "claims": claims,
+            })),
+            other => failure(other),
+        }
     }
 
     #[tool(
@@ -116,6 +115,12 @@ impl Tools {
             },
         };
         match self.0.call(action).await {
+            // The ledger answers a reused key with the state its first reply left.
+            Some(Outcome::Replied(state)) if args.is_final && state != TaskState::Completed => {
+                error(
+                    "the final answer was not recorded: this idempotency_key was already used for a progress reply; send it again with a new idempotency_key and the same lease",
+                )
+            }
             Some(Outcome::Replied(state)) => success(&json!({ "state": state })),
             other => failure(other),
         }

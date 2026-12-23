@@ -1,5 +1,6 @@
 use super::*;
 use nunchi_core::model::TaskState;
+use nunchi_core::provider::Provider;
 
 const PATH: &str = "/duet/mcp";
 
@@ -38,72 +39,158 @@ impl Probe {
     }
 }
 
-#[tokio::test]
-async fn a_task_is_listed_claimed_and_answered_over_mcp() {
+/// Serves `alpha` over MCP from a real daemon that also has an inbox for `beta`.
+async fn exercise_hub(scenario: impl AsyncFnOnce(Arc<Hub>, Client, Probe)) {
     let dir = tempfile::tempdir().unwrap();
     let socket = nunchi_core::socket_path(dir.path());
     let server = Server::bind(&socket).await.unwrap();
-    let adapter = Adapter {
-        id: "alpha".into(),
-        policy: POLICY,
-        check_in: None,
-    };
+    let adapters = ["alpha", "beta"].map(|id| {
+        Arc::new(Adapter {
+            id: id.into(),
+            policy: POLICY,
+            check_in: None,
+        }) as Arc<dyn Provider>
+    });
     let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
-    let hub = Arc::new(Hub::new(ledger, vec![Arc::new(adapter)]).unwrap());
-    let task = hub.submit("alpha", "do it").await.unwrap();
+    let hub = Arc::new(Hub::new(ledger, adapters.into()).unwrap());
+    let client = Client::new(socket);
     let (stop, shutdown) = oneshot::channel();
     let (result, ()) = tokio::join!(
         server.run(hub.clone(), async { shutdown.await.unwrap() }),
         async {
-            exercise_with(Client::new(socket), settings(), async |p| {
-                let listed = p.tool("list_tasks", json!({})).await.unwrap();
-                assert_eq!(
-                    listed,
-                    json!({"tasks":[{"id":task.id,"created_at":task.created_ms,"preview":"do it"}]})
-                );
-
-                let id = json!({"task_id":task.id});
-                let claimed = p.tool("claim_task", id.clone()).await.unwrap();
-                assert_eq!(claimed["claims"], 1);
-                assert!(claimed["lease_expires_at"].as_i64().unwrap() > task.created_ms);
-                let (notice, text) = claimed["text"].as_str().unwrap().split_once("\n\n").unwrap();
-                assert!(notice.contains("ask first"));
-                assert_eq!(text, "do it");
-                assert!(p.tool("claim_task", id).await.is_err());
-                let empty = p.tool("list_tasks", json!({})).await.unwrap();
-                assert_eq!(empty, json!({"tasks":[]}));
-
-                let reply = |lease: &Value, text: &str, is_final: bool, key: &str| {
-                    p.tool(
-                        "reply_task",
-                        json!({"task_id":task.id,"lease":lease,"text":text,"final":is_final,"idempotency_key":key}),
-                    )
-                };
-                let lease = &claimed["lease"];
-                let stale = json!("00000000-0000-7000-8000-000000000000");
-                for (lease, text, key) in [
-                    (&stale, "done", "stale"),
-                    (lease, "too long", "size"),
-                    (lease, "done", " "),
-                ] {
-                    assert!(reply(lease, text, true, key).await.is_err(), "{key}");
-                }
-                let working = Ok(json!({"state":"working"}));
-                assert_eq!(reply(lease, "half", false, "1").await, working);
-                assert_eq!(hub.task(&task.id).await.unwrap().state, TaskState::Working);
-                let completed = Ok(json!({"state":"completed"}));
-                assert_eq!(reply(lease, "done", true, "2").await, completed);
-                assert_eq!(reply(lease, "again", true, "2").await, completed);
-                assert_eq!(reply(lease, "half", false, "1").await, working);
-                assert!(reply(&stale, "done", true, "2").await.is_err());
-                let saved = hub.task(&task.id).await.unwrap();
-                assert_eq!(saved.result.as_deref(), Some("done"));
+            exercise_with(client.clone(), settings(), async |p| {
+                scenario(hub, client, p).await;
             })
             .await;
             stop.send(()).unwrap();
         }
     );
     result.unwrap();
+}
+
+#[tokio::test]
+async fn a_task_is_listed_claimed_and_answered_over_mcp() {
+    exercise_hub(async |hub, _, p| {
+        let task = hub.submit("alpha", "do it").await.unwrap();
+        let listed = p.tool("list_tasks", json!({})).await.unwrap();
+        assert_eq!(
+            listed,
+            json!({"tasks":[{"id":task.id,"created_at":task.created_ms,"preview":"do it"}]})
+        );
+
+        let id = json!({"task_id":task.id});
+        let claimed = p.tool("claim_task", id.clone()).await.unwrap();
+        assert_eq!(claimed["claims"], 1);
+        assert!(claimed["lease_expires_at"].as_i64().unwrap() > task.created_ms);
+        let (notice, text) = claimed["text"].as_str().unwrap().split_once("\n\n").unwrap();
+        assert!(notice.contains("ask first"));
+        assert_eq!(text, "do it");
+        let again = json!({"name":"claim_task","arguments":id});
+        let refused = p.result("tools/call", again).await;
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(!refused.to_string().contains("do it"));
+        let empty = p.tool("list_tasks", json!({})).await.unwrap();
+        assert_eq!(empty, json!({"tasks":[]}));
+
+        let reply = |lease: &Value, text: &str, is_final: bool, key: &str| {
+            p.tool(
+                "reply_task",
+                json!({"task_id":task.id,"lease":lease,"text":text,"final":is_final,"idempotency_key":key}),
+            )
+        };
+        let lease = &claimed["lease"];
+        let stale = json!("00000000-0000-7000-8000-000000000000");
+        for (lease, text, key) in [
+            (&stale, "done", "stale"),
+            (lease, "too long", "size"),
+            (lease, "done", " "),
+        ] {
+            assert!(reply(lease, text, true, key).await.is_err(), "{key}");
+        }
+        let working = Ok(json!({"state":"working"}));
+        assert_eq!(reply(lease, "half", false, "1").await, working);
+        assert_eq!(hub.task(&task.id).await.unwrap().state, TaskState::Working);
+        let completed = Ok(json!({"state":"completed"}));
+        assert_eq!(reply(lease, "done", true, "2").await, completed);
+        assert_eq!(reply(lease, "again", true, "2").await, completed);
+        assert_eq!(reply(lease, "half", false, "1").await, working);
+        assert!(reply(&stale, "done", true, "2").await.is_err());
+        let saved = hub.task(&task.id).await.unwrap();
+        assert_eq!(saved.result.as_deref(), Some("done"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_final_reply_with_a_progress_key_is_an_error_not_a_lost_answer() {
+    exercise_hub(async |hub, _, p| {
+        let task = hub.submit("alpha", "do it").await.unwrap();
+        let claimed = p.tool("claim_task", json!({"task_id":task.id})).await.unwrap();
+        let reply = |text: &str, is_final: bool, key: &str| {
+            p.tool(
+                "reply_task",
+                json!({"task_id":task.id,"lease":claimed["lease"],"text":text,"final":is_final,"idempotency_key":key}),
+            )
+        };
+        let working = Ok(json!({"state":"working"}));
+        assert_eq!(reply("half", false, "1").await, working);
+        assert!(reply("done", true, "1").await.is_err());
+        assert_eq!(reply("half", false, "1").await, working);
+        let saved = hub.task(&task.id).await.unwrap();
+        assert_eq!((saved.state, saved.result), (TaskState::Working, None));
+        let completed = Ok(json!({"state":"completed"}));
+        assert_eq!(reply("done", true, "2").await, completed);
+        let saved = hub.task(&task.id).await.unwrap();
+        assert_eq!(saved.result.as_deref(), Some("done"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_task_whose_text_cannot_be_read_is_not_claimed() {
+    exercise_hub(async |hub, _, p| {
+        // JSON escapes each control byte to six, which exceeds the daemon's 16 MiB reply limit.
+        let unreadable = "\u{1}".repeat(3 << 20);
+        let task = hub.submit("alpha", &unreadable).await.unwrap();
+        let claim = p.tool("claim_task", json!({"task_id":task.id})).await;
+        assert!(claim.is_err());
+        let saved = hub.task(&task.id).await.unwrap();
+        assert_eq!(saved.state, TaskState::Submitted);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn another_agents_task_looks_like_one_that_does_not_exist() {
+    exercise_hub(async |hub, client, p| {
+        let other = hub.submit("beta", "private").await.unwrap();
+        let missing = "00000000-0000-7000-8000-000000000000";
+        let listed = p.tool("list_tasks", json!({})).await.unwrap();
+        assert_eq!(listed, json!({"tasks":[]}));
+
+        let claim = |id: &str| p.tool("claim_task", json!({"task_id":id}));
+        let refused = claim(&other.id).await.unwrap_err();
+        assert_eq!(refused, claim(missing).await.unwrap_err());
+        let saved = hub.task(&other.id).await.unwrap();
+        assert_eq!(saved.state, TaskState::Submitted);
+
+        // Even the current lease does not let a different agent reply.
+        let claimed = client.inbox("beta", Action::Claim(other.id.clone())).await;
+        let Ok(Outcome::Claimed { lease, .. }) = claimed else {
+            panic!("beta could not claim its own task");
+        };
+        let reply = |id: &str| {
+            p.tool(
+                "reply_task",
+                json!({"task_id":id,"lease":lease,"text":"done","final":true,"idempotency_key":"1"}),
+            )
+        };
+        let refused = reply(&other.id).await.unwrap_err();
+        assert_eq!(refused, reply(missing).await.unwrap_err());
+        let saved = hub.task(&other.id).await.unwrap();
+        assert_eq!((saved.state, saved.result), (TaskState::Working, None));
+    })
+    .await;
 }
 
 #[tokio::test]

@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, ensure};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use nunchi_providers::inbox::{FrontEnd, front_end};
 use nunchi_providers::keychain::{Keychain, SecretStore, account_home};
 use subtle::ConstantTimeEq;
 
@@ -88,6 +89,11 @@ impl Token {
     }
 
     pub fn issue(&self, rotate: bool, bootstrap: bool) -> anyhow::Result<String> {
+        ensure!(
+            !(bootstrap && matches!(front_end(&self.agent), Some(FrontEnd::Mcp { .. }))),
+            "unsupported: agent `{}` connects over MCP, which has no bootstrap path; run this without --bootstrap",
+            self.agent
+        );
         let _lock = self.exclusive()?;
         if rotate {
             self.store.delete(&self.bootstrap_account())?;
@@ -236,6 +242,29 @@ mod tests {
         assert!(store.get(&account).unwrap().is_some());
         token.issue(true, false).unwrap();
         assert!(store.get(&account).unwrap().is_none());
+    }
+
+    #[test]
+    fn bootstrap_for_an_mcp_agent_is_unsupported_and_leaves_secrets_untouched() {
+        let store = Arc::new(MemoryStore::default());
+        let token = Token::new("duet".into(), store.clone()).unwrap();
+        let refuse = || {
+            for rotate in [false, true] {
+                let err = token.issue(rotate, true).unwrap_err();
+                assert!(err.to_string().contains("unsupported"));
+            }
+        };
+        refuse();
+        assert!(store.get(&token.account()).unwrap().is_none());
+        assert!(store.get(&token.bootstrap_account()).unwrap().is_none());
+
+        let first = token.issue(false, false).unwrap();
+        store.set(&token.bootstrap_account(), "0:old").unwrap();
+        refuse();
+        assert!(store.get(&token.account()).unwrap().as_ref() == Some(&first));
+        let record = store.get(&token.bootstrap_account()).unwrap();
+        assert_eq!(record.as_deref(), Some("0:old"));
+        assert!(token.issue(true, false).unwrap() != first);
     }
 
     #[test]
