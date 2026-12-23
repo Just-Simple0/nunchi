@@ -18,6 +18,7 @@ const POLICY: Policy = Policy {
     lease_secs: 600,
     expire_secs: 86400,
     max_reply_bytes: 6,
+    max_task_chars: None,
 };
 
 struct Probe {

@@ -105,6 +105,7 @@ impl Tools {
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn reply_task(&self, Parameters(args): Parameters<ReplyArgs>) -> CallToolResult {
+        let too_large = args.text.len() > self.0.settings.policy.max_reply_bytes;
         let action = Action::Reply {
             id: args.task_id,
             lease: Some(args.lease),
@@ -118,10 +119,12 @@ impl Tools {
             // The ledger answers a reused key with the state its first reply left.
             Some(Outcome::Replied(state)) if args.is_final && state != TaskState::Completed => {
                 error(
-                    "the final answer was not recorded: this idempotency_key was already used for a progress reply; send it again with a new idempotency_key and the same lease",
+                    "the final answer was not recorded: this idempotency_key was already used for a progress reply; send it again with a new idempotency_key and the same lease. If that is refused, the lease expired or the task is finished: call claim_task for a new lease, and stop if that is refused too",
                 )
             }
             Some(Outcome::Replied(state)) => success(&json!({ "state": state })),
+            // Past the IPC request limit the ledger never sees the reply to refuse it.
+            None if too_large => failure(Some(Outcome::TooLarge)),
             other => failure(other),
         }
     }

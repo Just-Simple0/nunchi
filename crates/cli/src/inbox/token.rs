@@ -268,6 +268,18 @@ mod tests {
     }
 
     #[test]
+    fn pickle_still_gets_a_bootstrap_path_for_its_token() {
+        let store = Arc::new(MemoryStore::default());
+        let token = Token::new("pickle".into(), store).unwrap();
+        for rotate in [false, true] {
+            let path = token.issue(rotate, true).unwrap();
+            let code = path.strip_prefix("/v1/bootstrap/").unwrap();
+            let bearer = token.load().unwrap();
+            assert!(token.consume(code).unwrap() == Some(bearer));
+        }
+    }
+
+    #[test]
     fn only_explicit_rotation_replaces_the_stored_token() {
         let store = Arc::new(MemoryStore::default());
         let token = Token::new("alpha".into(), store.clone()).unwrap();

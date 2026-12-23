@@ -22,6 +22,7 @@ struct Profile {
     listen_port: u16,
     lease_secs: u32,
     expire_secs: u32,
+    max_task_chars: Option<usize>,
 }
 
 const PICKLE: Profile = Profile {
@@ -30,6 +31,7 @@ const PICKLE: Profile = Profile {
     listen_port: 8787,
     lease_secs: 600,
     expire_secs: DEFAULT_EXPIRE_SECS,
+    max_task_chars: None,
 };
 
 // Duet checks in every few hours and pauses at its usage limit, so it gets longer deadlines.
@@ -39,6 +41,8 @@ const DUET: Profile = Profile {
     listen_port: 8788,
     lease_secs: 3600,
     expire_secs: 259_200,
+    // claude.ai cuts tool results at about 150,000 characters; the rest is room for the notice.
+    max_task_chars: Some(100_000),
 };
 
 fn profile(agent: &str) -> Result<Profile> {
@@ -110,6 +114,7 @@ impl Settings {
             lease_secs: opts.lease_secs.unwrap_or(profile.lease_secs),
             expire_secs: opts.expire_secs.unwrap_or(profile.expire_secs),
             max_reply_bytes: opts.max_reply_bytes.unwrap_or(65536),
+            max_task_chars: profile.max_task_chars,
         };
         if policy.max_claims == 0 {
             return Err(Error::Config("max_claims must be positive".into()));
@@ -177,14 +182,15 @@ mod tests {
 
     #[test]
     fn each_agent_gets_its_own_front_end_and_defaults() {
-        for (agent, front_end, port, lease, expire) in [
-            ("pickle", FrontEnd::Rest, 8787, 600, 86_400),
+        for (agent, front_end, port, lease, expire, max_task_chars) in [
+            ("pickle", FrontEnd::Rest, 8787, 600, 86_400, None),
             (
                 "duet",
                 FrontEnd::Mcp { path: "/duet/mcp" },
                 8788,
                 3600,
                 259_200,
+                Some(100_000),
             ),
         ] {
             let settings = parse_for(agent, "public_host='x'").unwrap();
@@ -194,6 +200,7 @@ mod tests {
             assert_eq!(settings.policy.expire_secs, expire);
             assert_eq!(settings.policy.max_claims, 3);
             assert_eq!(settings.policy.max_reply_bytes, 65536);
+            assert_eq!(settings.policy.max_task_chars, max_task_chars);
         }
         let custom = parse_for("duet", "public_host='x'\nlisten_port=9000\nlease_secs=60").unwrap();
         assert_eq!((custom.listen_port, custom.policy.lease_secs), (9000, 60));
@@ -238,6 +245,7 @@ mod tests {
             "max_claims=-1",
             "max_reply_bytes=0",
             "max_reply_bytes=173398",
+            "max_task_chars=1",
         ] {
             assert!(parse(&format!("public_host='x'\n{extra}")).is_err());
         }

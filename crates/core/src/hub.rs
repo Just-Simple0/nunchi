@@ -76,7 +76,8 @@ impl Hub {
     }
 
     /// Records the task and hands it to the agent's adapter in the background.
-    /// Fails with [`Error::RouteDisabled`] while the kill switch holds the agent's route off.
+    /// Fails with [`Error::RouteDisabled`] while the kill switch holds the agent's route off,
+    /// and with [`Error::TaskTooLong`] when the prompt exceeds the agent's inbox limit.
     pub async fn submit(&self, agent: &str, prompt: &str) -> Result<Task> {
         let admission = enter(&self.accepting)?;
         let provider = self.provider(agent)?;

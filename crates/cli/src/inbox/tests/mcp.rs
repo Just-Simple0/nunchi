@@ -2,9 +2,9 @@ use super::*;
 use nunchi_core::model::TaskState;
 use nunchi_core::provider::Provider;
 
-const PATH: &str = "/duet/mcp";
+pub(super) const PATH: &str = "/duet/mcp";
 
-fn settings() -> Settings {
+pub(super) fn settings() -> Settings {
     Settings {
         front_end: FrontEnd::Mcp { path: PATH },
         ..rest(POLICY)
@@ -41,13 +41,20 @@ impl Probe {
 
 /// Serves `alpha` over MCP from a real daemon that also has an inbox for `beta`.
 async fn exercise_hub(scenario: impl AsyncFnOnce(Arc<Hub>, Client, Probe)) {
+    exercise_hub_with(settings(), scenario).await;
+}
+
+async fn exercise_hub_with(
+    settings: Settings,
+    scenario: impl AsyncFnOnce(Arc<Hub>, Client, Probe),
+) {
     let dir = tempfile::tempdir().unwrap();
     let socket = nunchi_core::socket_path(dir.path());
     let server = Server::bind(&socket).await.unwrap();
     let adapters = ["alpha", "beta"].map(|id| {
         Arc::new(Adapter {
             id: id.into(),
-            policy: POLICY,
+            policy: settings.policy,
             check_in: None,
         }) as Arc<dyn Provider>
     });
@@ -58,7 +65,7 @@ async fn exercise_hub(scenario: impl AsyncFnOnce(Arc<Hub>, Client, Probe)) {
     let (result, ()) = tokio::join!(
         server.run(hub.clone(), async { shutdown.await.unwrap() }),
         async {
-            exercise_with(client.clone(), settings(), async |p| {
+            exercise_with(client.clone(), settings, async |p| {
                 scenario(hub, client, p).await;
             })
             .await;
@@ -161,6 +168,63 @@ async fn a_task_whose_text_cannot_be_read_is_not_claimed() {
 }
 
 #[tokio::test]
+async fn a_task_at_duets_limit_fits_in_one_claude_tool_result() {
+    let config = Config::parse(&format!(
+        "[agents.duet]\ntransport='official'\npublic_host='{PUBLIC}'"
+    ))
+    .unwrap();
+    let duet = Settings::parse("duet", &config.agents["duet"]).unwrap();
+    let limit = duet.policy.max_task_chars.unwrap();
+    exercise_hub_with(duet, async |hub, _, p| {
+        for (ch, escaped) in [("가", 1), ("🌊", 2), ("\"", 2), ("\u{1}", 6)] {
+            let prompt = ch.repeat(limit / escaped);
+            let task = hub.submit("alpha", &prompt).await.unwrap();
+            let params = json!({"name":"claim_task","arguments":{"task_id":task.id}});
+            let reply = p.result("tools/call", params).await;
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.encode_utf16().count() < 150_000);
+            let claimed: Value = serde_json::from_str(text).unwrap();
+            assert!(claimed["text"].as_str().unwrap().ends_with(&prompt));
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_reply_too_large_for_the_daemon_socket_is_reported_as_too_large() {
+    let mut settings = settings();
+    settings.policy.max_reply_bytes = nunchi_core::inbox::MAX_REPLY_TEXT_BYTES;
+    let limit = settings.policy.max_reply_bytes;
+    exercise_hub_with(settings, async |hub, client, p| {
+        let task = hub.submit("alpha", "do it").await.unwrap();
+        let claimed = p.tool("claim_task", json!({"task_id":task.id})).await.unwrap();
+        let lease = claimed["lease"].as_str().unwrap();
+        // JSON escapes each byte to six, so this alone nearly fills the 1 MiB IPC request.
+        let unsendable = "\u{1}".repeat((1 << 20) / 6);
+        let action = Action::Reply {
+            id: task.id.clone(),
+            lease: Some(lease.into()),
+            answer: nunchi_core::inbox::Answer {
+                text: unsendable.clone(),
+                is_final: true,
+                idempotency_key: "1".into(),
+            },
+        };
+        assert!(client.inbox("alpha", action).await.is_err());
+        let reply = |text: &str| {
+            p.tool(
+                "reply_task",
+                json!({"task_id":task.id,"lease":lease,"text":text,"final":true,"idempotency_key":"1"}),
+            )
+        };
+        let refused_by_ledger = reply(&"x".repeat(limit + 1)).await.unwrap_err();
+        assert_eq!(reply(&unsendable).await.unwrap_err(), refused_by_ledger);
+        assert!(reply(&"x".repeat(limit)).await.is_ok());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn another_agents_task_looks_like_one_that_does_not_exist() {
     exercise_hub(async |hub, client, p| {
         let other = hub.submit("beta", "private").await.unwrap();
@@ -201,6 +265,14 @@ async fn the_mcp_endpoint_is_guarded_and_is_the_only_route() {
         for (request, status) in [
             (list(), 401),
             (list().bearer_auth("wrong"), 401),
+            (list().bearer_auth(&p.value).bearer_auth(&p.value), 401),
+            (
+                list()
+                    .bearer_auth(&p.value)
+                    .header(HOST, PUBLIC)
+                    .header(HOST, PUBLIC),
+                421,
+            ),
             (
                 list().bearer_auth(&p.value).header(HOST, "evil.example"),
                 421,
