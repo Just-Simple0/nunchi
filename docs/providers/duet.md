@@ -1,6 +1,6 @@
 # Duet 어댑터 설계 (P5)
 
-상태: **설계 사용자 확인(2026-12-23), 스파이크 전.** 구현하지 않았고 실계정으로 확인한 것도 없어.
+상태: **설계 사용자 확인(2026-12-23), 최소 구현 완료, 실계정 스파이크 전.** 루프백에서만 왕복을 확인했고 Funnel과 실제 Duet으로 확인한 것은 아직 없어.
 근거: claude-duet-bridge `78591ad`(2026-12-17, MIT)의 `README.md`·`worker/src/{index,authorize,mcp,bridge,catalog,mailbox}.ts`, 아래 공식 문서(2026-12-23 확인).
 - 커넥터 추가·요청 헤더: https://claude.com/docs/connectors/custom/add-unlisted
 - 커넥터 인증: https://claude.com/docs/connectors/building/authentication
