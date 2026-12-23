@@ -5,7 +5,7 @@ mod settings;
 mod tests;
 
 pub use client::Subscription;
-pub use keys::{KeyError, Keys};
+pub use keys::{KeyError, KeyKind, Keys, delete_key};
 pub use settings::Settings;
 
 use std::path::{Path, PathBuf};

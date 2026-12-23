@@ -18,6 +18,8 @@ pub enum KeyError {
     Invalid,
     #[error("dots keys not found: run nunchi dots serve first")]
     Missing,
+    #[error("no Keychain item {0} for this home")]
+    NotFound(String),
     #[error("Keychain did not keep the new dots key")]
     NotPersisted,
     #[error("refusing symlinked dots socket or directory")]
@@ -29,6 +31,22 @@ pub struct Keys {
     owner: String,
     api: String,
     storage: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyKind {
+    Owner,
+    Api,
+    Storage,
+}
+
+fn account(kind: KeyKind, suffix: &str) -> String {
+    let name = match kind {
+        KeyKind::Owner => "owner",
+        KeyKind::Api => "api",
+        KeyKind::Storage => "storage",
+    };
+    format!("dots-{name}-key{suffix}")
 }
 
 fn suffix(home: &Path, settings: &Settings) -> Result<String, KeyError> {
@@ -54,8 +72,8 @@ impl Keys {
         settings: &Settings,
     ) -> Result<Self, KeyError> {
         let suffix = suffix(home, settings)?;
-        let issue = |name: &str, encoding: &GeneralPurpose| {
-            let account = format!("dots-{name}-key{suffix}");
+        let issue = |kind, encoding: &GeneralPurpose| {
+            let account = account(kind, &suffix);
             if let Some(value) = store.get(&account)? {
                 return checked(value, encoding);
             }
@@ -68,15 +86,15 @@ impl Keys {
                 encoding,
             )
         };
-        let owner = issue("owner", &URL_SAFE_NO_PAD)?;
-        let api = issue("api", &URL_SAFE_NO_PAD)?;
+        let owner = issue(KeyKind::Owner, &URL_SAFE_NO_PAD)?;
+        let api = issue(KeyKind::Api, &URL_SAFE_NO_PAD)?;
         if owner == api {
             return Err(KeyError::Invalid);
         }
         Ok(Self {
             owner,
             api,
-            storage: issue("storage", &URL_SAFE)?,
+            storage: issue(KeyKind::Storage, &URL_SAFE)?,
         })
     }
 
@@ -102,11 +120,27 @@ pub(super) fn api_key(
     if home.join("dots").is_symlink() || settings.socket.is_symlink() {
         return Err(KeyError::UnsafeSocket);
     }
-    let account = format!("dots-api-key{}", suffix(home, settings)?);
+    let account = account(KeyKind::Api, &suffix(home, settings)?);
     checked(
         store.get(&account)?.ok_or(KeyError::Missing)?,
         &URL_SAFE_NO_PAD,
     )
+}
+
+/// Deletes only this home's item and returns its account name.
+/// The caller must keep the sidecar stopped while the key is missing.
+pub fn delete_key(
+    store: &dyn SecretStore,
+    home: &Path,
+    settings: &Settings,
+    kind: KeyKind,
+) -> Result<String, KeyError> {
+    let account = account(kind, &suffix(home, settings)?);
+    if store.delete(&account)? {
+        Ok(account)
+    } else {
+        Err(KeyError::NotFound(account))
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,145 @@
+use std::fs::{File, OpenOptions, TryLockError};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail, ensure};
+use nunchi_providers::dots::{KeyKind, Settings, delete_key};
+use nunchi_providers::keychain::SecretStore;
+use rusqlite::{Connection, OpenFlags};
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(crate) enum KeyName {
+    Owner,
+    Api,
+    Storage,
+}
+
+impl From<KeyName> for KeyKind {
+    fn from(name: KeyName) -> Self {
+        match name {
+            KeyName::Owner => Self::Owner,
+            KeyName::Api => Self::Api,
+            KeyName::Storage => Self::Storage,
+        }
+    }
+}
+
+/// Tables the pinned dots-bridge `revoke` empties (auth.revoke_all, store.revoke_subscriptions).
+const REVOKED_TABLES: [&str; 4] = [
+    "oauth_pending",
+    "oauth_codes",
+    "oauth_grants",
+    "subscriptions",
+];
+
+/// The caller must have run `prepare` for this home.
+pub(in crate::dots) fn rotate_key(
+    store: &dyn SecretStore,
+    home: &Path,
+    settings: &Settings,
+    kind: KeyKind,
+) -> anyhow::Result<(String, &'static str)> {
+    // Same flock as serve.py, held until the key is gone.
+    let _lock = bridge_lock(settings)?;
+    let database = settings.directory.join("data/bridge.sqlite3");
+    let next = match kind {
+        KeyKind::Owner => {
+            if present(&database)? {
+                let left = remaining_grants(&database)?;
+                ensure!(
+                    left == 0,
+                    "dots database still has {left} OAuth or subscription rows: \
+                     run nunchi dots revoke and confirm it succeeded first"
+                );
+            }
+            "next: nunchi dots serve (creates a new key), reopen Funnel, \
+             reconnect the plugin and ask the dot to subscribe again"
+        }
+        KeyKind::Api => {
+            "next: nunchi dots serve (creates a new key), then reopen Funnel; \
+             the daemon reads the new key on its next task"
+        }
+        KeyKind::Storage => {
+            for path in database_files(&database) {
+                ensure!(
+                    !present(&path)?,
+                    "{} exists: after nunchi dots revoke succeeds, move the database and its \
+                     -wal/-shm files to a private directory first (docs/providers/dots.md section 3)",
+                    path.display()
+                );
+            }
+            "next: nunchi dots serve (creates a new key and database), reopen Funnel, \
+             then connect from scratch (docs/providers/dots.md section 4)"
+        }
+    };
+    Ok((delete_key(store, home, settings, kind)?, next))
+}
+
+fn bridge_lock(settings: &Settings) -> anyhow::Result<File> {
+    let path = settings
+        .socket
+        .parent()
+        .context("dots socket has no directory")?
+        .join("bridge.lock");
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(&path)
+        .with_context(|| format!("opening {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => {
+            bail!(
+                "nunchi dots serve is running for this home: stop it and run tailscale funnel reset first"
+            )
+        }
+        Err(TryLockError::Error(err)) => Err(err).context("locking bridge.lock"),
+    }
+}
+
+fn present(path: &Path) -> anyhow::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err).with_context(|| format!("checking {}", path.display())),
+    }
+}
+
+fn database_files(database: &Path) -> Vec<PathBuf> {
+    ["", "-wal", "-shm", "-journal"]
+        .iter()
+        .map(|suffix| {
+            let mut name = database.as_os_str().to_owned();
+            name.push(suffix);
+            PathBuf::from(name)
+        })
+        .collect()
+}
+
+/// Tables the bridge never created count as empty.
+pub(in crate::dots) fn remaining_grants(database: &Path) -> anyhow::Result<i64> {
+    // Read-write so a WAL database opens without its -shm; only SELECTs run.
+    // prepare() already refused a symlinked database; NOFOLLOW would also reject /var on macOS.
+    let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .with_context(|| format!("opening {}", database.display()))?;
+    let mut total = 0;
+    for table in REVOKED_TABLES {
+        let exists: bool = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if exists {
+            total += db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get::<_, i64>(0)
+            })?;
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests;

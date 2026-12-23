@@ -7,7 +7,9 @@ use std::sync::Arc;
 use anyhow::{Context, ensure};
 use nunchi_core::config::Config;
 use nunchi_providers::dots::{Dots, Keys, Settings};
-use nunchi_providers::keychain::Keychain;
+use nunchi_providers::keychain::{Keychain, SecretStore};
+
+mod rotate;
 
 #[derive(clap::Subcommand)]
 pub(super) enum Command {
@@ -19,9 +21,18 @@ pub(super) enum Command {
     Subscriptions,
     /// Display the OAuth consent key on a terminal only
     OwnerKey,
+    /// Delete one dots key of this home from the Keychain while serve is stopped
+    RotateKey {
+        #[arg(value_enum)]
+        key: rotate::KeyName,
+    },
 }
 
 pub(super) fn run(command: Command, home: &Path) -> anyhow::Result<()> {
+    dispatch(command, home, Arc::new(Keychain))
+}
+
+fn dispatch(command: Command, home: &Path, store: Arc<dyn SecretStore>) -> anyhow::Result<()> {
     if matches!(command, Command::OwnerKey) {
         ensure!(
             std::io::stdout().is_terminal(),
@@ -38,11 +49,19 @@ pub(super) fn run(command: Command, home: &Path) -> anyhow::Result<()> {
     )?;
     let load = || -> anyhow::Result<Keys> {
         prepare(home, &settings)?;
-        Ok(Keys::load_or_create(&Keychain, home, &settings)?)
+        Ok(Keys::load_or_create(&*store, home, &settings)?)
     };
     match command {
+        Command::RotateKey { key } => {
+            prepare(home, &settings)?;
+            let (account, next) = rotate::rotate_key(&*store, home, &settings, key.into())?;
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "removed Keychain item {account} (service nunchi)")?;
+            writeln!(out, "{next}")?;
+            Ok(())
+        }
         Command::Subscriptions => {
-            let dots = Dots::new(settings, Arc::new(Keychain), home);
+            let dots = Dots::new(settings, store.clone(), home);
             // The Dots CLI runs on a blocking worker inside the CLI runtime.
             let rows = tokio::runtime::Handle::current().block_on(dots.subscriptions())?;
             let mut out = std::io::stdout().lock();
@@ -152,8 +171,10 @@ mod tests {
     use super::*;
     use nunchi_providers::keychain::MemoryStore;
 
-    fn settings(home: &Path) -> Settings {
-        let config = Config::parse("[agents.dots]\ntransport='official'\npublic_base_url='https://test.example'\nredirect_uri=''").unwrap();
+    pub(super) const CONFIG: &str = "[agents.dots]\ntransport='official'\npublic_base_url='https://test.example'\nredirect_uri=''";
+
+    pub(super) fn settings(home: &Path) -> Settings {
+        let config = Config::parse(CONFIG).unwrap();
         Settings::parse(&config.agents["dots"], home).unwrap()
     }
 
@@ -242,4 +263,6 @@ mod tests {
     }
 
     mod environment;
+    mod owner_key;
+    mod revoke;
 }
