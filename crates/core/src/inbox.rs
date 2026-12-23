@@ -1,5 +1,6 @@
 //! Durable pickup policy and the only operations exposed to the inbox server.
 use crate::model::TaskState;
+use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_EXPIRE_SECS: u32 = 86400;
@@ -17,6 +18,8 @@ pub struct Policy {
     pub lease_secs: u32,
     pub expire_secs: u32,
     pub max_reply_bytes: usize,
+    /// Longest task this agent accepts, in UTF-16 units of its JSON-escaped text.
+    pub max_task_chars: Option<usize>,
 }
 
 impl Policy {
@@ -25,6 +28,33 @@ impl Policy {
             .saturating_mul(JSON_EXPANSION)
             .saturating_add(BODY_OVERHEAD)
     }
+
+    pub(crate) fn check_task(&self, agent: &str, prompt: &str) -> Result<()> {
+        let Some(limit) = self.max_task_chars else {
+            return Ok(());
+        };
+        let length = escaped_len(prompt);
+        if length > limit {
+            return Err(Error::TaskTooLong {
+                agent: agent.to_owned(),
+                length,
+                limit,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// UTF-16 units `text` takes inside a JSON string as serde_json writes it, without the quotes.
+/// Clients may count either characters or UTF-16 units; the latter is never the smaller.
+fn escaped_len(text: &str) -> usize {
+    text.chars()
+        .map(|ch| match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            '\0'..='\u{1f}' => 6,
+            _ => ch.len_utf16(),
+        })
+        .sum()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,4 +108,21 @@ pub enum Outcome {
     Conflict,
     TooLarge,
     InvalidKey,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escaped_length_matches_what_serde_json_writes() {
+        for ch in ('\0'..='\u{ff}').chain(['가', '\u{2028}', '🌊']) {
+            let json = serde_json::to_string(&ch).unwrap();
+            assert_eq!(
+                escaped_len(&ch.to_string()),
+                json.encode_utf16().count() - 2,
+                "{ch:?}"
+            );
+        }
+    }
 }

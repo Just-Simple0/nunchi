@@ -46,18 +46,52 @@ struct Requests {
     bearer: String,
 }
 
+const CLAIM: &str = "/v1/tasks/id/claim";
+const REPLY: &str = "/v1/tasks/id/reply";
+
 impl Requests {
-    async fn post(&self, action: &str, bearer: &str) -> BufReader<DuplexStream> {
+    async fn post(&self, path: &str, bearer: &str) -> BufReader<DuplexStream> {
+        self.open(path, bearer, "Content-Length: 2").await
+    }
+
+    async fn open(&self, path: &str, bearer: &str, framing: &str) -> BufReader<DuplexStream> {
         let (mut client, server) = duplex(4096);
         self.connections.send(server).await.unwrap();
         let headers = format!(
-            "POST /v1/tasks/id/{action} HTTP/1.1\r\nHost: localhost\r\n\
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\n\
              Authorization: Bearer {bearer}\r\nContent-Type: application/json\r\n\
-             Content-Length: 2\r\nExpect: 100-continue\r\n\r\n"
+             Accept: application/json, text/event-stream\r\n\
+             {framing}\r\nExpect: 100-continue\r\n\r\n"
         );
         client.write_all(headers.as_bytes()).await.unwrap();
         BufReader::new(client)
     }
+}
+
+/// One body-reading route of a front end.
+struct Route {
+    settings: Settings,
+    path: &'static str,
+    body_limit: usize,
+    /// What a complete but meaningless `{}` body gets.
+    invalid: u16,
+}
+
+fn routes() -> [Route; 2] {
+    [
+        Route {
+            settings: rest(POLICY),
+            path: REPLY,
+            body_limit: POLICY.reply_body_limit(),
+            invalid: 422,
+        },
+        Route {
+            settings: mcp::settings(),
+            path: mcp::PATH,
+            body_limit: POLICY.reply_body_limit() + 8192,
+            invalid: 400,
+        },
+    ]
 }
 
 async fn status(io: &mut BufReader<DuplexStream>) -> u16 {
@@ -73,8 +107,8 @@ async fn status(io: &mut BufReader<DuplexStream>) -> u16 {
     }
 }
 
-async fn exercise_limits(scenario: impl AsyncFnOnce(Requests)) {
-    let (app, _, bearer) = test_router(Client::new("/missing".into()), POLICY).await;
+async fn exercise_limits(settings: Settings, scenario: impl AsyncFnOnce(Requests)) {
+    let (app, _, bearer) = test_router(Client::new("/missing".into()), settings).await;
     let (connections, incoming) = mpsc::channel(1);
     let (stop, shutdown) = oneshot::channel();
     let server = axum::serve(Connections(incoming), app)
@@ -93,23 +127,62 @@ async fn exercise_limits(scenario: impl AsyncFnOnce(Requests)) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn stalled_reply_times_out_after_ten_seconds() {
-    exercise_limits(async |p| {
-        let start = Instant::now();
-        let mut io = p.post("reply", &p.bearer).await;
-        assert_eq!(status(&mut io).await, 100);
-        io.write_all(b"{").await.unwrap();
-        assert_eq!(status(&mut io).await, 408);
-        assert_eq!(start.elapsed(), Duration::from_secs(10));
+async fn stalled_body_times_out_after_ten_seconds() {
+    for route in routes() {
+        exercise_limits(route.settings, async |p| {
+            let start = Instant::now();
+            let mut io = p.post(route.path, &p.bearer).await;
+            assert_eq!(status(&mut io).await, 100);
+            io.write_all(b"{").await.unwrap();
+            assert_eq!(status(&mut io).await, 408);
+            assert_eq!(start.elapsed(), Duration::from_secs(10));
+        })
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn chunked_body_is_refused_once_it_passes_the_limit() {
+    for route in routes() {
+        exercise_limits(route.settings, async |p| {
+            // The last chunk is left open, so only the size can end the oversized request.
+            for (size, end, expected) in [
+                (route.body_limit, "\r\n0\r\n\r\n", route.invalid),
+                (route.body_limit + 1, "", 413),
+            ] {
+                let framing = "Transfer-Encoding: chunked";
+                let mut io = p.open(route.path, &p.bearer, framing).await;
+                assert_eq!(status(&mut io).await, 100);
+                let chunk = format!("{size:x}\r\n{:size$}{end}", "{}");
+                io.write_all(chunk.as_bytes()).await.unwrap();
+                assert_eq!(status(&mut io).await, expected, "{}", route.path);
+            }
+        })
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn mcp_requests_stop_at_the_authenticated_rate_limit() {
+    let [_, route] = routes();
+    exercise_limits(route.settings, async |p| {
+        for _ in 0..120 {
+            let mut io = p.post(route.path, &p.bearer).await;
+            assert_eq!(status(&mut io).await, 100);
+            io.write_all(b"{}").await.unwrap();
+            assert_eq!(status(&mut io).await, route.invalid);
+        }
+        let mut io = p.post(route.path, &p.bearer).await;
+        assert_eq!(status(&mut io).await, 429);
     })
     .await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn invalid_bearer_is_rejected_before_reading_the_body() {
-    exercise_limits(async |p| {
+    exercise_limits(rest(POLICY), async |p| {
         let start = Instant::now();
-        let mut io = p.post("claim", "invalid").await;
+        let mut io = p.post(CLAIM, "invalid").await;
         assert_eq!(status(&mut io).await, 401);
         assert_eq!(start.elapsed(), Duration::ZERO);
     })
@@ -117,21 +190,23 @@ async fn invalid_bearer_is_rejected_before_reading_the_body() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn eight_pending_replies_block_claim_until_one_finishes() {
-    exercise_limits(async |p| {
-        let start = Instant::now();
-        let mut pending = Vec::new();
-        for _ in 0..8 {
-            let mut io = p.post("reply", &p.bearer).await;
-            assert_eq!(status(&mut io).await, 100);
-            pending.push(io);
-        }
-        assert_eq!(status(&mut p.post("claim", &p.bearer).await).await, 503);
-        let mut first = pending.pop().unwrap();
-        first.write_all(b"{}").await.unwrap();
-        assert_eq!(status(&mut first).await, 422);
-        assert_eq!(status(&mut p.post("claim", &p.bearer).await).await, 100);
-        assert_eq!(start.elapsed(), Duration::ZERO);
-    })
-    .await;
+async fn eight_pending_bodies_block_the_next_request_until_one_finishes() {
+    for (route, next) in routes().into_iter().zip([CLAIM, mcp::PATH]) {
+        exercise_limits(route.settings, async |p| {
+            let start = Instant::now();
+            let mut pending = Vec::new();
+            for _ in 0..8 {
+                let mut io = p.post(route.path, &p.bearer).await;
+                assert_eq!(status(&mut io).await, 100);
+                pending.push(io);
+            }
+            assert_eq!(status(&mut p.post(next, &p.bearer).await).await, 503);
+            let mut first = pending.pop().unwrap();
+            first.write_all(b"{}").await.unwrap();
+            assert_eq!(status(&mut first).await, route.invalid);
+            assert_eq!(status(&mut p.post(next, &p.bearer).await).await, 100);
+            assert_eq!(start.elapsed(), Duration::ZERO);
+        })
+        .await;
+    }
 }

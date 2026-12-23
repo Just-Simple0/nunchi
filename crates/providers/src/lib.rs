@@ -24,11 +24,16 @@ pub fn build(config: &Config, home: &Path) -> Result<Vec<Arc<dyn Provider>>> {
             ("echo", Transport::Local) => {}
             ("pickle", Transport::Official) => providers.push(Arc::new(inbox::Inbox {
                 id: id.clone(),
-                policy: inbox::Settings::parse(agent)?.policy,
+                policy: inbox::Settings::parse(id, agent)?.policy,
                 check_in: Some(nunchi_core::model::CheckIn {
                     minimum_minutes: 5,
                     quota_reset_hour: 4,
                 }),
+            })),
+            ("duet", Transport::Official) => providers.push(Arc::new(inbox::Inbox {
+                id: id.clone(),
+                policy: inbox::Settings::parse(id, agent)?.policy,
+                check_in: None,
             })),
             ("pickle", Transport::Private) => providers.push(Arc::new(pickle::Pickle::new(
                 pickle::Settings::parse(&agent.extra)?,
@@ -45,7 +50,7 @@ pub fn build(config: &Config, home: &Path) -> Result<Vec<Arc<dyn Provider>>> {
                 Arc::new(keychain::Keychain),
                 home,
             ))),
-            ("echo" | "pickle" | "muse" | "dots", transport) => {
+            ("echo" | "pickle" | "muse" | "dots" | "duet", transport) => {
                 return Err(unsupported(id, transport));
             }
             _ => {
@@ -169,9 +174,20 @@ mod tests {
     }
 
     #[test]
+    fn duet_is_an_inbound_inbox_without_a_check_in_schedule() {
+        let config = "[agents.duet]\ntransport = 'official'\npublic_host = 'x'";
+        let providers = build(&Config::parse(config).unwrap(), Path::new("/nonexistent")).unwrap();
+        let duet = &providers[1];
+        assert_eq!(duet.id(), "duet");
+        assert!(duet.inbox().is_some());
+        assert!(duet.check_in().is_none());
+    }
+
+    #[test]
     fn unknown_agent_or_unoffered_transport_is_a_config_error() {
         for config in [
             "[agents.echo]\ntransport = \"slack\"",
+            "[agents.duet]\ntransport = \"private\"\npublic_host = \"x\"",
             "[agents.nobody]\ntransport = \"private\"",
         ] {
             assert!(matches!(ids(config), Err(Error::Config(_))), "{config}");

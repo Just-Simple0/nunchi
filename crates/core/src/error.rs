@@ -20,6 +20,16 @@ pub enum Error {
         "agent `{0}` has no disabled route matching the one confirmed; run `nunchi route list`"
     )]
     RouteNotConfirmed(String),
+    #[error(
+        "the task for agent `{agent}` is too long: {length} characters, limit {limit}; \
+         the length counts JSON escaping (a quote, backslash, line break or emoji counts as \
+         2 or more, other control characters as up to 6); shorten the task"
+    )]
+    TaskTooLong {
+        agent: String,
+        length: usize,
+        limit: usize,
+    },
     #[error("task `{0}` not found")]
     TaskNotFound(String),
     #[error("nunchi daemon is not running at {0} (start it with `nunchi daemon`)")]

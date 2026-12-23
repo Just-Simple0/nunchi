@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use nunchi_core::Error;
 use nunchi_core::hub::Hub;
+use nunchi_core::inbox::Policy;
 use nunchi_core::ipc::{Client, Server};
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{ApprovalKind, ApprovalOutcome, Capabilities, Delivery, Transport};
@@ -13,6 +15,7 @@ use nunchi_core::provider::{
 };
 use nunchi_mcp::NunchiMcp;
 use nunchi_providers::Echo;
+use nunchi_providers::inbox::Inbox;
 use rmcp::model::CallToolRequestParams;
 use rmcp::service::RunningService;
 use rmcp::{RoleClient, ServiceExt};
@@ -107,8 +110,23 @@ async fn start_daemon() -> Daemon {
     let socket = nunchi_core::socket_path(dir.path());
     let server = Server::bind(&socket).await.unwrap();
     let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
-    let providers: Vec<Arc<dyn Provider>> =
-        vec![Arc::new(Echo), Arc::new(Payer), Arc::new(Breaker)];
+    let capped = Inbox {
+        id: "capped".into(),
+        policy: Policy {
+            max_claims: 1,
+            lease_secs: 600,
+            expire_secs: 86400,
+            max_reply_bytes: 6,
+            max_task_chars: Some(5),
+        },
+        check_in: None,
+    };
+    let providers: Vec<Arc<dyn Provider>> = vec![
+        Arc::new(Echo),
+        Arc::new(Payer),
+        Arc::new(Breaker),
+        Arc::new(capped),
+    ];
     let hub = Arc::new(Hub::new(ledger, providers).unwrap());
     let (shutdown, signal) = oneshot::channel();
     let running = tokio::spawn(server.run(hub, async move { signal.await.unwrap() }));
@@ -252,6 +270,18 @@ async fn six_tools_delegate_to_echo_through_the_daemon() {
         let (error, unknown) =
             call(&mcp, "send_task", json!({"agent": "nobody", "prompt": "x"})).await;
         assert!(error && unknown.contains("unknown agent"), "{unknown}");
+        let args = json!({"agent": "capped", "prompt": "\n\n\n"});
+        let (error, refused) = call(&mcp, "send_task", args).await;
+        let too_long = Error::TaskTooLong {
+            agent: "capped".into(),
+            length: 6,
+            limit: 5,
+        };
+        assert!(
+            error && fenced(&refused, &too_long.to_string()),
+            "{refused}"
+        );
+        assert!(!refused.contains("note:"), "{refused}");
         let (error, missing) = call(&mcp, "get_status", json!({"task_id": "missing"})).await;
         assert!(error && missing.contains("not found"), "{missing}");
         mcp.cancel().await.unwrap();

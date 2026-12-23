@@ -284,6 +284,7 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::Remote(_)
         | Error::Protocol(_)
         | Error::RouteDisabled { .. }
+        | Error::TaskTooLong { .. }
         | Error::UnknownProvider(_)
         | Error::TaskNotFound(_)
         | Error::Ledger(_)

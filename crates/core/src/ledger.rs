@@ -138,6 +138,9 @@ impl Ledger {
                 reason: block.reason(),
             });
         }
+        if let Some(policy) = policy {
+            policy.check_task(agent, prompt)?;
+        }
         let task = insert_task(&tx, agent, prompt)?;
         if let Some(policy) = policy {
             tx.execute(
