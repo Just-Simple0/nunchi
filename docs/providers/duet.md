@@ -1,0 +1,140 @@
+# Duet 어댑터 설계 (P5)
+
+상태: **설계 사용자 확인(2026-12-23), 스파이크 전.** 구현하지 않았고 실계정으로 확인한 것도 없어.
+근거: claude-duet-bridge `78591ad`(2026-12-17, MIT)의 `README.md`·`worker/src/{index,authorize,mcp,bridge,catalog,mailbox}.ts`, 아래 공식 문서(2026-12-23 확인).
+- 커넥터 추가·요청 헤더: https://claude.com/docs/connectors/custom/add-unlisted
+- 커넥터 인증: https://claude.com/docs/connectors/building/authentication
+- 커넥터 서버 제한: https://claude.com/docs/connectors/building
+- 네트워크 조건: https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp
+- Duet 동작·사용량: https://support.claude.com/en/articles/17631495-get-started-with-claude-duet
+- 커넥터 도구 권한: https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities
+
+## 0. 결정 (2026-12-23, 사용자 확인)
+1. **공개 방식: 기존 Tailscale Funnel 443에 `/duet` 경로를 추가해.** Cloudflare Worker는 쓰지 않아.
+
+   | | Funnel (선택) | Cloudflare Worker (duet-bridge 방식) |
+   |---|---|---|
+   | 작업 저장 | nunchi 원장 하나 | Worker 저장소와 원장 둘. 상태를 맞추는 코드가 필요해 |
+   | 작업 본문 | Mac에만 저장 | Cloudflare에도 저장 |
+   | 새로 필요한 것 | 없음 | Cloudflare 계정, TypeScript 배포, Worker용 토큰 |
+   | Mac이 잠들었을 때 | Duet의 확인이 실패해. 작업은 원장에 남아 다음 확인을 기다려 | Duet이 메시지는 읽을 수 있어 |
+   | 인터넷 노출 | Mac의 한 경로가 공개돼 | Mac은 밖으로만 연결해 |
+
+   잠든 동안 수령하지 못하는 게 큰 불편이 되면 그때 Worker를 다시 검토해.
+2. **인증: OAuth 대신 고정 Bearer 토큰.** 커스텀 커넥터는 요청 헤더에 고정 자격 증명을 넣을 수 있고 Free~Enterprise 모든 플랜에서 돼.
+   duet-bridge는 OAuth 서버를 직접 돌리지만, 사용자가 한 명인 nunchi에는 필요 없어. 기존 inbox 토큰·Keychain·속도 제한을 그대로 써.
+3. **구현: P2b inbox를 재사용하고 MCP 입구만 더해.** 원장, 리스, 멱등 키, 만료 규칙은 바꾸지 않아.
+4. **순서: 스파이크를 먼저 해.** Duet의 배경 확인이 커스텀 커넥터를 쓰는지는 duet-bridge README도 "may or may not"이라고 적었어. 7절 1단계에서 확인해.
+
+## 1. 구조
+```
+OMO ─(stdio MCP: send_task)─▶ nunchi daemon ── 원장(submitted)
+                                   ▲ Unix 소켓 IPC (기존 inbox Action)
+                    nunchi inbox serve duet  127.0.0.1:8788  /duet/mcp
+                                   ▲
+        Tailscale Funnel https://<기기>.<tailnet>.ts.net/duet  (443)
+                                   ▲ Streamable HTTP, Authorization: Bearer
+                  Claude 커스텀 커넥터 ◀── Claude Duet (루틴 또는 직접 요청)
+```
+- Duet이 MCP 클라이언트이고 nunchi가 서버야. nunchi가 먼저 부를 방법은 없어.
+- Claude는 Anthropic 클라우드에서 접속하고 443만 써. `:8443` 같은 포트는 공식 문서가 안 된다고 적었어.
+- 443은 Pickle inbox(`/v1`)·Dots(`/mcp`, `/.well-known` 등)와 나눠 써. `/duet`은 둘과 겹치지 않아.
+
+## 2. 재사용과 변경 범위
+| 위치 | 변경 |
+|---|---|
+| `crates/core` | `Policy`에 선택 값 `max_task_chars` 추가. `Hub::submit`이 원장에 쓰기 전에 검사해. `Action`·`Outcome`·원장 v3는 그대로야 |
+| `crates/providers/src/lib.rs` | `("duet", Transport::Official)`을 기존 `inbox::Inbox`로 등록 |
+| `crates/providers/src/inbox.rs` | 비서마다 입구(REST 또는 MCP)와 설정 기본값을 정하는 표 |
+| `crates/cli/src/inbox.rs` | 입구가 MCP면 `/v1` 대신 `/duet/mcp`만 열어. Host·Bearer 검사, 동시 처리 8개, 10초 제한은 공용 `guard`를 그대로 거쳐 |
+| `crates/cli/src/inbox/mcp.rs` (새 파일) | 도구 3개. 기존 `Client::inbox` 호출로 바꿔 줘 |
+| `Cargo.toml` | 이미 쓰는 `rmcp` 3.16에 `transport-streamable-http-server` 기능 추가 |
+
+- 서버는 세션 없이 JSON으로 답해(`legacy_session_mode = false`, `json_response = true`). rmcp의 허용 Host 기본값은 루프백뿐이라 `public_host`를 넣어 줘야 해.
+- 부트스트랩 경로(`/v1/bootstrap`)는 Duet 쪽에 열지 않아. 토큰을 사람이 claude.ai에 직접 넣으니 필요 없어.
+- duet-bridge 코드는 옮기지 않아. 도구 설명과 중복 방지 방식만 참고했어. 코드를 옮기게 되면 `THIRD_PARTY_NOTICES.md`에 기록해.
+- 작업 본문 앞의 안내문은 지금 "피클 승인 카드"라고 고정돼 있어. 비서 이름에 맞게 바꿔.
+
+## 3. MCP 도구
+Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, 승인 목록은 노출하지 않아.
+
+| 도구 | 입력 | 결과 | 원장 |
+|---|---|---|---|
+| `list_tasks` | 없음 | 대기 작업 최대 31개(ID, 시각, 64자 미리보기) | 변화 없음 |
+| `claim_task` | `task_id` | 본문 전체, `lease`, 만료 시각, 수령 횟수 | `delivered`, `working` |
+| `reply_task` | `task_id`, `lease`, `text`, `final`, `idempotency_key` | 새 상태 | `final=false`는 `progress`, `true`는 `reply`와 `completed` |
+
+- REST는 claim과 본문 조회가 따로지만 여기서는 `claim_task` 하나가 둘 다 해. 호출이 적을수록 Duet이 중간에 멈출 일이 줄어.
+- `lease`는 항상 필수야. REST처럼 첫 수령 때 생략할 수 없어.
+- 응답이 끊겨 `lease`를 못 받았으면 리스가 끝난 뒤 다시 수령해. 두 번째 수령부터는 이미 처리한 일을 반복하지 말라는 안내가 붙어.
+- `list_tasks`만 `readOnlyHint = true`야. 나머지는 원장을 바꾸므로 `false`, 셋 다 `destructiveHint = false`야.
+- 오류(없음, 충돌, 크기 초과, 잘못된 키, 데몬 꺼짐)는 짧은 이유와 함께 `isError`로 돌려줘.
+- 결과 크기: claude.ai의 도구 결과 상한은 약 150,000자야. 본문이 잘리지 않게 Duet 작업은 100,000자까지만 받아(`max_task_chars`). 나머지는 안내문과 JSON 이스케이프 여유분이야.
+  넘으면 `Hub::submit`이 원장에 쓰지 않고 상한을 알려 주는 오류로 거절해. Pickle은 값을 두지 않아 지금과 같아.
+
+## 4. 상태 모델과 capability
+- `delivery = inbound`, `wakeable = false`, `files = false`, `approvals = false`, `transport = official`. Pickle inbox와 같아.
+- 전송과 응답은 이미 따로 기록돼. `submitted`는 아직 안 읽음, `delivered`는 Duet이 본문을 가져감, `reply`는 답이 도착함이야.
+- **응답 시점은 보장하지 않아.** `ask --wait`와 MCP `wait_secs`는 시간 안에 답이 없으면 진행 중인 상태를 그대로 돌려줘. 나중에 `get_result`로 확인해.
+  `list_agents`와 `send_task`에는 이미 "비서가 스스로 확인할 때까지 기다린다"는 안내가 나와.
+- `check_in`은 비워 둬. 지금 형식은 최소 분 간격과 한도 초기화 시각이라 Duet에 맞지 않고, Duet의 정확한 주기도 공개되지 않았어.
+- 공식 문서로 확인한 지연 요인:
+  - 배경 확인은 "every few hours"야. 정확한 간격은 적혀 있지 않아.
+  - 배경 확인은 주간 한도를 써. 한도에 닿으면 확인이 멈추고, 루틴은 사용량 크레딧을 켰을 때만 계속돼.
+- 그래서 Duet 기본값은 Pickle보다 길게 잡아.
+  ```toml
+  [agents.duet]
+  transport = "official"
+  public_host = "<기기>.<tailnet>.ts.net"
+  # 선택(Duet 기본값): listen_port(8788), lease_secs(3600), expire_secs(259200), max_claims(3), max_reply_bytes(65536)
+  ```
+  리스 1시간은 사람의 승인을 기다리는 시간을, 만료 3일은 한도로 확인이 멈추는 시간을 고려한 값이야. 스파이크 결과를 보고 조정해.
+
+## 5. 연결 절차 (사람이 1회)
+1. `nunchi inbox token duet | pbcopy`로 토큰을 만들어 클립보드에 넣어. Keychain service `nunchi`, account `inbox-duet`에 저장돼.
+2. `nunchi inbox serve duet`을 띄우고 Funnel에 경로를 추가해.
+   ```sh
+   tailscale funnel --bg --set-path=/duet http://127.0.0.1:8788/duet
+   tailscale funnel status
+   ```
+3. claude.ai의 커넥터 화면에서 **Add custom connector**를 누르고 `https://<기기>.<tailnet>.ts.net/duet/mcp`를 넣어.
+   로그인 방식은 **API key**, 보내는 헤더는 **Authorization: Bearer**로 골라. 화면에 API key가 없으면 **No sign-in**을 고르고
+   **Request headers**의 `authorization`에 `Bearer <토큰>`을 넣어. Dots도 켜져 있으면 OAuth가 "Detected"로 뜰 수 있는데 그건 고르지 마.
+4. 도구 권한에서 세 도구를 **Always allow**로 둬. 묻게 두면 자리에 없을 때 수령이 멈출 수 있어. 이 권한은 nunchi 원장에만 닿아.
+5. Duet에게 루틴을 부탁해. 문구 예:
+   "매시간 nunchi 커넥터의 list_tasks를 확인해. 작업이 있으면 claim_task로 전문을 읽고 처리한 뒤 reply_task로 final=true 답을 보내.
+   한 시간 넘게 걸리면 그 전에 final=false로 진행 상황을 보내. 메일 발송, 결제, 삭제는 실행 전에 나한테 확인받아."
+   급하면 Duet에게 "nunchi 확인해 줘"라고 직접 말해도 돼.
+- 커넥터를 만든 뒤에는 인증 설정을 바꿀 수 없어. 토큰을 회전하면(`--rotate`) 커넥터를 지우고 다시 추가해.
+
+## 6. 보안, 중지, 약관
+- **토큰:** Keychain에만 두고 원장과 로그에는 남기지 않아. 권한은 Duet inbox뿐이야. 토큰은 Anthropic에도 저장돼.
+- **속도 제한:** 인증 실패는 60초에 30회, 성공은 120회까지. MCP는 작업 하나에 요청을 여러 번 보내므로 스파이크에서 실제 횟수를 봐.
+- **프롬프트 주입, 양방향:**
+  - Duet은 메일과 웹을 읽어. Duet의 답은 신뢰할 수 없는 데이터라서 기존 nonce 울타리로 감싸.
+  - 위임한 본문은 Duet에게 지시가 돼. 본문 앞에 출처와 승인 안내를 붙여. 루틴 안에서는 Duet이 매번 묻지 않을 수 있다고 공식 문서가 밝혔으니, 되돌리기 어려운 작업은 맡기지 마.
+- **포트 선점:** Funnel은 8788을 연 프로세스가 nunchi인지 확인하지 않아. serve가 멈춘 사이 다른 프로세스가 포트를 잡으면 토큰을 받을 수 있어. serve를 끄면 Funnel 경로도 꺼.
+- **kill switch:** Duet 쪽 정지나 경고를 nunchi가 알 방법이 없어서 자동 차단은 없어.
+  원장의 경로 차단은 새 작업 접수만 막고 이미 대기 중인 작업의 수령은 막지 않아(`Hub::inbox`는 차단 여부를 보지 않아).
+  즉시 멈추려면 serve를 끄고 Funnel 경로를 닫아. claude.ai에서 커넥터를 끊어도 돼.
+- **약관:** 커스텀 커넥터는 공개된 공식 기능이야. nunchi는 Claude 계정에 로그인하거나 비공개 API를 부르지 않아.
+  소비자 약관(2025-10-08 시행) 3절은 명시적으로 허용된 경우가 아니면 봇이나 스크립트로 서비스에 접속하는 것을 금지해. 이 설계는 Duet이 nunchi에 접속하는 방향이라 해당하지 않는다고 봐(법률 검토가 아닌 내 해석이야).
+  그래서 Duet을 깨우려고 claude.ai를 자동으로 조작하는 방식은 쓰지 않아. 7절은 연결한 제3자 서비스의 책임을 사용자에게 둬.
+  사용 정책(2026-12-08 시행)은 에이전트가 도구와 연결된 시스템으로 하는 일도 정책을 지켜야 한다고 적었어.
+- 인증과 외부 노출이 걸려 있어서 민감 리뷰(fable·astra) 대상이야.
+
+## 7. 단계와 완료 기준
+1. **스파이크:** 임시 홈에서 최소 구현(도구 3개)으로 아래를 확인해. 하나라도 막히면 이 문서를 고치고 다시 확인받아.
+   - (a) 고정 Bearer 헤더로 커넥터가 연결되고 도구 3개가 보이는지. Funnel의 `/duet/mcp` 경로 그대로 되는지
+   - (b) Duet에게 직접 부탁했을 때 `list_tasks` → `claim_task` → `reply_task`가 끝까지 가는지
+   - (c) 루틴이 사람 없이 커넥터를 부르는지, 가장 짧은 간격은 얼마인지
+   - (d) 루틴이 없을 때 기본 배경 확인도 커넥터를 부르는지
+   - (e) Dots의 `/.well-known`이 같이 열려 있어도 연결되는지
+   (b)만 되고 (c)가 안 되면 "사람이 부탁할 때만 수령"으로 한정할지 다시 정해.
+2. **구현:** 2~4절. 로컬 MCP 클라이언트로 도구 3개, 401·421·429, 옛 리스 거절, 같은 키 재시도, 데몬 재시작 뒤 이어짐을 테스트해. 기존 Pickle REST 테스트가 그대로 통과해야 해.
+3. **실계정 완료 기준:** OMO `send_task` → Duet 수령(`delivered`) → `get_result`에서 `completed`. 부작용 없는 작업으로 확인해.
+- **미확인:** 커넥터의 고정 헤더 연결이 Duet에서도 똑같이 되는지, 루틴 최소 간격, 배경 확인의 커스텀 커넥터 사용 여부.
+
+## 8. 이번 범위 아님
+- Duet이 먼저 보내는 메시지. 원장에 작업 없이 들어오는 메시지를 담을 자리가 없어(Dots의 `send_to_app`과 같은 이유).
+- Duet이 nunchi를 통해 다른 비서에게 일을 맡기는 것, 파일 전달, Cloudflare Worker.
