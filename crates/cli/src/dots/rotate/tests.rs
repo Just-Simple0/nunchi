@@ -79,11 +79,18 @@ fn deletes_only_the_scoped_account_and_reports_a_missing_item() {
 fn storage_key_stays_while_any_database_file_exists() {
     let store = MemoryStore::default();
     let home = Home::new(&store);
-    let database = home.database();
-    for file in database_files(&database) {
+    let data = home.settings.directory.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    for name in [
+        "bridge.sqlite3",
+        "bridge.sqlite3-wal",
+        "bridge.sqlite3-shm",
+        "bridge.sqlite3-journal",
+    ] {
+        let file = data.join(name);
         std::fs::write(&file, "").unwrap();
-        assert!(home.rotate(&store, KeyKind::Storage).is_err());
-        assert!(home.stored(&store, "storage"));
+        assert!(home.rotate(&store, KeyKind::Storage).is_err(), "{name}");
+        assert!(home.stored(&store, "storage"), "{name}");
         std::fs::remove_file(&file).unwrap();
     }
     home.rotate(&store, KeyKind::Storage).unwrap();
@@ -95,12 +102,23 @@ fn owner_key_stays_until_revoke_emptied_the_database() {
     let home = Home::new(&store);
     let db = Connection::open(home.database()).unwrap();
     db.execute_batch(
-        "CREATE TABLE subscriptions (id TEXT PRIMARY KEY);
-         INSERT INTO subscriptions VALUES ('s-1');",
+        "CREATE TABLE oauth_pending (id TEXT PRIMARY KEY);
+         CREATE TABLE oauth_codes (id TEXT PRIMARY KEY);
+         CREATE TABLE oauth_grants (id TEXT PRIMARY KEY);
+         CREATE TABLE subscriptions (id TEXT PRIMARY KEY);",
     )
     .unwrap();
-    assert!(home.rotate(&store, KeyKind::Owner).is_err());
-    assert!(home.stored(&store, "owner"));
-    db.execute("DELETE FROM subscriptions", []).unwrap();
+    for table in [
+        "oauth_pending",
+        "oauth_codes",
+        "oauth_grants",
+        "subscriptions",
+    ] {
+        db.execute(&format!("INSERT INTO {table} VALUES ('row-1')"), [])
+            .unwrap();
+        assert!(home.rotate(&store, KeyKind::Owner).is_err(), "{table}");
+        assert!(home.stored(&store, "owner"), "{table}");
+        db.execute(&format!("DELETE FROM {table}"), []).unwrap();
+    }
     home.rotate(&store, KeyKind::Owner).unwrap();
 }

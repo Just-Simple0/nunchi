@@ -93,7 +93,7 @@ fn bridge_lock(settings: &Settings) -> anyhow::Result<File> {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
             bail!(
-                "nunchi dots serve is running for this home: stop it and run tailscale funnel reset first"
+                "nunchi dots serve is running for this home: run `tailscale funnel reset`, then stop it"
             )
         }
         Err(TryLockError::Error(err)) => Err(err).context("locking bridge.lock"),
