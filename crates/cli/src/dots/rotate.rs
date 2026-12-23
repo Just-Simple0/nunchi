@@ -64,7 +64,7 @@ pub(in crate::dots) fn rotate_key(
                 ensure!(
                     !present(&path)?,
                     "{} exists: after nunchi dots revoke succeeds, move the database and its \
-                     -wal/-shm files to a private directory first (docs/providers/dots.md section 3)",
+                     -wal/-shm/-journal files to a private directory first (docs/providers/dots.md section 3)",
                     path.display()
                 );
             }

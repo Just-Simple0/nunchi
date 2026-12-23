@@ -267,7 +267,7 @@ nunchi dots serve  # 포그라운드 실행. 설정을 바꾸면 브리지와 �
 # rotate-key owner는 DB에 OAuth·구독 행이 남아 있으면 거절해.
 # api_key: tailscale funnel reset → serve 중지 → nunchi dots rotate-key api → nunchi dots serve → 아래 명령으로 Funnel 재개.
 # 데몬은 다음 작업부터 새 키를 읽어.
-# storage_key: tailscale funnel reset → nunchi dots revoke 성공 확인 → serve 중지 → data/bridge.sqlite3와 부속 파일을
+# storage_key: tailscale funnel reset → nunchi dots revoke 성공 확인 → serve 중지 → data/bridge.sqlite3와 부속 파일(-wal·-shm·-journal)을
 # 소유자 전용 디렉터리로 이동 → nunchi dots rotate-key storage(DB 파일이 남아 있으면 거절) → nunchi dots serve →
 # 아래 명령으로 Funnel 재개 → 처음부터 연결해.
 # revoke 통합 테스트는 NUNCHI_DOTS_BRIDGE_PYTHON에 고정 커밋 venv의 python을 지정해야 돌아가(없으면 건너뛰어).

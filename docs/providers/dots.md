@@ -80,7 +80,7 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
   - `api_key`: `tailscale funnel reset` → serve 중지 → `nunchi dots rotate-key api` → `nunchi dots serve` → 4절대로 Funnel 재개.
     데몬은 다음 작업부터 새 키를 읽어.
   - `storage_key`: `tailscale funnel reset` → 기존 키가 있을 때 `nunchi dots revoke` 성공 확인 → serve 중지 →
-    `data/bridge.sqlite3`와 부속 파일(`-wal`·`-shm`)을 소유자만 읽을 수 있는 다른 디렉터리로 이동 → `nunchi dots rotate-key storage` →
+    `data/bridge.sqlite3`와 부속 파일(`-wal`·`-shm`·`-journal`)을 소유자만 읽을 수 있는 다른 디렉터리로 이동 → `nunchi dots rotate-key storage` →
     `nunchi dots serve` → 4절대로 Funnel 재개 → 처음부터 연결해. DB 파일이 남아 있으면 `rotate-key storage`가 거절해.
 - 테스트용 소켓(`bridge_socket`)을 쓰면 키와 함께 브리지 DB·설정·소켓도 운영과 다른 경로를 써(같은 홈에서 운영 DB를 열지 않음).
 - DB의 메시지 본문·답은 암호화되지 않아. nunchi 원장과 같은 수준(소유자만 읽기)으로 다뤄.

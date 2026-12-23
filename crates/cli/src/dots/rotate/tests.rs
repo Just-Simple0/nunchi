@@ -37,8 +37,33 @@ impl Home {
     }
 }
 
+/// Re-runs the calling test alone in a child and returns true in the parent.
+/// macOS posix_spawn copies every descriptor, close-on-exec ones included, into the new child
+/// until it execs, so a sibling test spawning a process can keep a just-dropped bridge.lock
+/// description locked and fail the next try_lock. The child runs no other test and spawns nothing.
+fn rerun_alone() -> bool {
+    const SENTINEL: &str = "NUNCHI_DOTS_ROTATE_CHILD";
+    if std::env::var_os(SENTINEL).is_some() {
+        return false;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(SENTINEL, "1")
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.contains(" 1 passed"),
+        "{stdout}"
+    );
+    true
+}
+
 #[test]
 fn refuses_while_serve_holds_the_bridge_lock() {
+    if rerun_alone() {
+        return;
+    }
     let store = MemoryStore::default();
     let home = Home::new(&store);
     let held = File::create(home.settings.directory.join("bridge.lock")).unwrap();
@@ -55,6 +80,9 @@ fn refuses_while_serve_holds_the_bridge_lock() {
 
 #[test]
 fn deletes_only_the_scoped_account_and_reports_a_missing_item() {
+    if rerun_alone() {
+        return;
+    }
     let store = MemoryStore::default();
     let home = Home::new(&store);
     let other = Home::new(&store);
@@ -77,6 +105,9 @@ fn deletes_only_the_scoped_account_and_reports_a_missing_item() {
 
 #[test]
 fn storage_key_stays_while_any_database_file_exists() {
+    if rerun_alone() {
+        return;
+    }
     let store = MemoryStore::default();
     let home = Home::new(&store);
     let data = home.settings.directory.join("data");
@@ -98,6 +129,9 @@ fn storage_key_stays_while_any_database_file_exists() {
 
 #[test]
 fn owner_key_stays_until_revoke_emptied_the_database() {
+    if rerun_alone() {
+        return;
+    }
     let store = MemoryStore::default();
     let home = Home::new(&store);
     let db = Connection::open(home.database()).unwrap();
