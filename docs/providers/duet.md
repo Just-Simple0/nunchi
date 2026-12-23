@@ -43,7 +43,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ── 원장(submitted)
 ## 2. 재사용과 변경 범위
 | 위치 | 변경 |
 |---|---|
-| `crates/core` | `Policy`에 선택 값 `max_task_chars` 추가. `Hub::submit`이 원장에 쓰기 전에 검사해. `Action`·`Outcome`·원장 v3는 그대로야 |
+| `crates/core` | **아직 구현 안 함(7절 2단계).** `Policy`에 선택 값 `max_task_chars` 추가. `Hub::submit`이 원장에 쓰기 전에 검사해. `Action`·`Outcome`·원장 v3는 그대로야 |
 | `crates/providers/src/lib.rs` | `("duet", Transport::Official)`을 기존 `inbox::Inbox`로 등록 |
 | `crates/providers/src/inbox.rs` | 비서마다 입구(REST 또는 MCP)와 설정 기본값을 정하는 표 |
 | `crates/cli/src/inbox.rs` | 입구가 MCP면 `/v1` 대신 `/duet/mcp`만 열어. Host·Bearer 검사, 동시 처리 8개, 10초 제한은 공용 `guard`를 그대로 거쳐 |
@@ -53,7 +53,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ── 원장(submitted)
 - 서버는 세션 없이 JSON으로 답해(`legacy_session_mode = false`, `json_response = true`). rmcp의 허용 Host 기본값은 루프백뿐이라 `public_host`를 넣어 줘야 해.
 - 부트스트랩 경로(`/v1/bootstrap`)는 Duet 쪽에 열지 않아. 토큰을 사람이 claude.ai에 직접 넣으니 필요 없어.
 - duet-bridge 코드는 옮기지 않아. 도구 설명과 중복 방지 방식만 참고했어. 코드를 옮기게 되면 `THIRD_PARTY_NOTICES.md`에 기록해.
-- 작업 본문 앞의 안내문은 지금 "피클 승인 카드"라고 고정돼 있어. 비서 이름에 맞게 바꿔.
+- 작업 본문 앞의 승인 안내문은 비서별 표에서 골라. Pickle 문구는 그대로야.
 
 ## 3. MCP 도구
 Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, 승인 목록은 노출하지 않아.
@@ -71,6 +71,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
 - 오류(없음, 충돌, 크기 초과, 잘못된 키, 데몬 꺼짐)는 짧은 이유와 함께 `isError`로 돌려줘.
 - 결과 크기: claude.ai의 도구 결과 상한은 약 150,000자야. 본문이 잘리지 않게 Duet 작업은 100,000자까지만 받아(`max_task_chars`). 나머지는 안내문과 JSON 이스케이프 여유분이야.
   넘으면 `Hub::submit`이 원장에 쓰지 않고 상한을 알려 주는 오류로 거절해. Pickle은 값을 두지 않아 지금과 같아.
+  **이 상한은 아직 없어(7절 2단계).** 그전에는 긴 본문도 접수되고 claude.ai에서 잘릴 수 있으니, 스파이크에서는 짧은 작업만 맡겨.
 
 ## 4. 상태 모델과 capability
 - `delivery = inbound`, `wakeable = false`, `files = false`, `approvals = false`, `transport = official`. Pickle inbox와 같아.
@@ -131,7 +132,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
    - (d) 루틴이 없을 때 기본 배경 확인도 커넥터를 부르는지
    - (e) Dots의 `/.well-known`이 같이 열려 있어도 연결되는지
    (b)만 되고 (c)가 안 되면 "사람이 부탁할 때만 수령"으로 한정할지 다시 정해.
-2. **구현:** 2~4절. 로컬 MCP 클라이언트로 도구 3개, 401·421·429, 옛 리스 거절, 같은 키 재시도, 데몬 재시작 뒤 이어짐을 테스트해. 기존 Pickle REST 테스트가 그대로 통과해야 해.
+2. **구현:** 2~4절에서 남은 것(`max_task_chars` 상한)과 스파이크에서 나온 수정. 로컬 MCP 클라이언트로 도구 3개, 401·421·429, 옛 리스 거절, 같은 키 재시도, 데몬 재시작 뒤 이어짐을 테스트해. 기존 Pickle REST 테스트가 그대로 통과해야 해.
 3. **실계정 완료 기준:** OMO `send_task` → Duet 수령(`delivered`) → `get_result`에서 `completed`. 부작용 없는 작업으로 확인해.
 - **미확인:** 커넥터의 고정 헤더 연결이 Duet에서도 똑같이 되는지, 루틴 최소 간격, 배경 확인의 커스텀 커넥터 사용 여부.
 

@@ -46,7 +46,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 - **Host 검사:** 허용 Host는 루프백과 설정의 공개 호스트(`public_host`)만이야. 나머지는 거절해(DNS rebinding 대비).
 
 ## 2. 어댑터와 capability
-- 범용 `inbox` 어댑터를 `crates/providers`에 둬. 비서 이름으로 분기하지 않아. P5 Duet도 같은 어댑터를 다시 써.
+- 범용 `inbox` 어댑터를 `crates/providers`에 둬. P5 Duet도 같은 어댑터를 다시 써. 비서마다 다른 입구(REST·MCP), 승인 안내문, 기본값은 어댑터 안의 표 하나에만 둬.
 - capability: `delivery=inbound`, `wakeable=false`, `transport_kind=official`, `files=false`, `approvals=false`.
 - 설정:
   ```toml
