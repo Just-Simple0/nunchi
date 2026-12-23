@@ -119,7 +119,7 @@ impl Tools {
             // The ledger answers a reused key with the state its first reply left.
             Some(Outcome::Replied(state)) if args.is_final && state != TaskState::Completed => {
                 error(
-                    "the final answer was not recorded: this idempotency_key was already used for a progress reply; send it again with a new idempotency_key and the same lease. If that is refused, the lease expired or the task is finished: call claim_task for a new lease, and stop if that is refused too",
+                    "the final answer was not recorded: this idempotency_key was already used for a progress reply; send it again with a new idempotency_key and the same lease. If the lease is refused as not current, call claim_task for a new one and send the answer you already have without repeating the work; stop if the claim is refused too",
                 )
             }
             Some(Outcome::Replied(state)) => success(&json!({ "state": state })),
