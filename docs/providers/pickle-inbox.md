@@ -45,7 +45,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   **공개했다면 터미널에서 띄운 serve를 종료하거나 `nunchi service uninstall`을 실행할 때 반드시 `tailscale funnel reset`도 실행해.** 포워딩이 남으면 나중에 같은 포트를 쓰는 다른 서비스가 공개될 수 있어.
 - **상시 실행(macOS LaunchAgent):** `nunchi service`가 데몬과 지정한 비서의 `serve`를 로그인할 때 띄우고, 죽으면 다시 띄워. 공개할 거면 이 방식을 권해.
   ```sh
-  nunchi service install pickle        # 여러 비서면 install pickle duet. 설정과 토큰이 먼저 있어야 해
+  nunchi service install pickle        # 여러 비서면 install pickle duet dots. 설정과 토큰이 먼저 있어야 해(dots는 dots.md 3·4절)
   nunchi service status                # 설치·등록·응답 여부와 로그 위치. 이상이 있으면 종료 코드 1
   nunchi service uninstall             # Funnel을 먼저 닫아. 터미널에서 yes를 입력해야 해
   ```
@@ -53,8 +53,8 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   - 업데이트는 새로 빌드한 바이너리로 같은 `install`을 다시 실행해. 이미 설치한 비서를 모두 적어야 해. 바이너리를 `$NUNCHI_HOME/bin/nunchi`로 바꾸고
     데몬과 `serve`를 함께 다시 시작해. 길면 2분 30초쯤 걸려.
   - 포트는 launchd가 잡고 `serve`에 넘겨줘. 그래서 `serve`가 죽거나 다시 시작하는 동안에도 다른 프로세스가 포트를 가져갈 수 없고, 그사이 온 연결은 새 `serve`가 받아.
-  - `listen_port`처럼 등록 내용이 바뀌는 설정은 `install`이 거절해. Funnel을 닫고 `uninstall`한 뒤 다시 설치해. 나머지 설정은 같은 `install`로 반영돼.
-  - 로그는 `$NUNCHI_HOME/logs/`의 `daemon.log`와 `inbox-<비서>.log`야. 프로세스마다 5 MiB 파일을 최대 두 개까지 남겨.
+  - `listen_port`나 dots의 `bridge_port`처럼 등록 내용이 바뀌는 설정은 `install`이 거절해. Funnel을 닫고 `uninstall`한 뒤 다시 설치해. 나머지 설정은 같은 `install`로 반영돼.
+  - 로그는 `$NUNCHI_HOME/logs/`의 `daemon.log`, `inbox-<비서>.log`, `bridge-dots.log`야. 프로세스마다 5 MiB 파일을 최대 두 개까지 남겨.
   - `uninstall`해도 설정·원장·로그·Keychain 항목은 남아.
   - 남은 한계: 로그인 직후 launchd가 포트를 잡기 전 짧은 틈에는 다른 프로세스가 먼저 잡을 수 있어. `uninstall`하면 포트가 풀려.
     Mac이 잠든 동안에는 요청을 받지 못해.

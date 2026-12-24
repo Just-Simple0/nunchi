@@ -63,6 +63,23 @@ pub fn build(config: &Config, home: &Path) -> Result<Vec<Arc<dyn Provider>>> {
     Ok(providers)
 }
 
+/// The process an agent needs next to the daemon, listening on a loopback port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Server {
+    /// nunchi's own inbox, which the agent calls.
+    Inbox,
+    /// A third-party bridge that `nunchi <agent> serve` turns into.
+    Bridge,
+}
+
+/// The agent's server, or `None` when the daemon alone reaches it.
+pub fn server(agent: &str) -> Option<Server> {
+    match agent {
+        "dots" => Some(Server::Bridge),
+        _ => inbox::front_end(agent).map(|_| Server::Inbox),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum LoginError {
     #[error("unsupported: agent `{0}` has no login command")]

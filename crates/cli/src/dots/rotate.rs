@@ -52,11 +52,13 @@ pub(in crate::dots) fn rotate_key(
                      run nunchi dots revoke and confirm it succeeded first"
                 );
             }
-            "next: nunchi dots serve (creates a new key), reopen Funnel, \
+            "next: start the bridge again with nunchi service install or nunchi dots serve \
+             (creates a new key), reopen Funnel, \
              reconnect the plugin and ask the dot to subscribe again"
         }
         KeyKind::Api => {
-            "next: nunchi dots serve (creates a new key), then reopen Funnel; \
+            "next: start the bridge again with nunchi service install or nunchi dots serve \
+             (creates a new key), then reopen Funnel; \
              the daemon reads the new key on its next task"
         }
         KeyKind::Storage => {
@@ -68,7 +70,8 @@ pub(in crate::dots) fn rotate_key(
                     path.display()
                 );
             }
-            "next: nunchi dots serve (creates a new key and database), reopen Funnel, \
+            "next: start the bridge again with nunchi service install or nunchi dots serve \
+             (creates a new key and database), reopen Funnel, \
              then connect from scratch (docs/providers/dots.md section 4)"
         }
     };
@@ -93,7 +96,9 @@ fn bridge_lock(settings: &Settings) -> anyhow::Result<File> {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
             bail!(
-                "nunchi dots serve is running for this home: run `tailscale funnel reset`, then stop it"
+                "nunchi dots serve is running for this home: close Funnel (`tailscale funnel reset`), \
+                 run `nunchi service uninstall` (launchd restarts a killed bridge) or press Ctrl-C \
+                 in its terminal, do this key step, then install or serve again"
             )
         }
         Err(TryLockError::Error(err)) => Err(err).context("locking bridge.lock"),

@@ -1,8 +1,6 @@
 use super::*;
 use crate::dots::rotate::remaining_grants;
 
-const PYTHON: &str = "NUNCHI_DOTS_BRIDGE_PYTHON";
-
 #[test]
 fn revoke_empties_grants_and_subscriptions_in_the_pinned_bridge() {
     let Some(python) = std::env::var_os(PYTHON) else {

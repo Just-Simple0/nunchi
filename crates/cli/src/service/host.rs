@@ -20,7 +20,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
 #[derive(Clone, Debug)]
 pub(super) enum Probe {
     Ipc(PathBuf),
-    Http(u16),
+    Inbox(u16),
+    Bridge(u16),
 }
 
 /// The parts of the Mac that `nunchi service` acts on.
@@ -140,7 +141,14 @@ impl Host for Mac {
                     .block_on(async { tokio::time::timeout(PROBE_TIMEOUT, client.agents()).await })
                     .is_ok_and(|reply| reply.is_ok())
             }
-            Probe::Http(port) => rejects_strangers(*port).unwrap_or(false),
+            // A working inbox refuses a request without a token: 401, or 429 once too many
+            // strangers have tried.
+            Probe::Inbox(port) => status(*port, "/")
+                .is_ok_and(|status| matches!(&status, b"HTTP/1.1 401" | b"HTTP/1.1 429")),
+            // dots-bridge answers this without credentials, once its database and worker started.
+            Probe::Bridge(port) => {
+                status(*port, "/health").is_ok_and(|status| &status == b"HTTP/1.1 200")
+            }
         }
     }
 
@@ -160,20 +168,25 @@ impl Host for Mac {
     }
 }
 
-/// Whether the port answers a request without a token the way a working inbox does: 401, or
-/// 429 once too many strangers have tried.
-fn rejects_strangers(port: u16) -> std::io::Result<bool> {
+/// The start of the status line for a request without credentials.
+fn status(port: u16, path: &str) -> std::io::Result<[u8; 12]> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, PROBE_TIMEOUT)?;
     stream.set_read_timeout(Some(PROBE_TIMEOUT))?;
     stream.set_write_timeout(Some(PROBE_TIMEOUT))?;
-    stream.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+    let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes())?;
     let mut status = [0; 12];
     stream.read_exact(&mut status)?;
-    Ok(matches!(&status, b"HTTP/1.1 401" | b"HTTP/1.1 429"))
+    Ok(status)
 }
 
 #[cfg(test)]
 pub(crate) fn inbox_answers(port: u16) -> bool {
-    Mac.answers(&Probe::Http(port))
+    Mac.answers(&Probe::Inbox(port))
+}
+
+#[cfg(test)]
+pub(crate) fn bridge_answers(port: u16) -> bool {
+    Mac.answers(&Probe::Bridge(port))
 }

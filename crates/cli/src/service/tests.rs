@@ -5,6 +5,8 @@ use nunchi_providers::keychain::MemoryStore;
 use std::cell::RefCell;
 use std::os::unix::fs::MetadataExt;
 
+mod bridge;
+
 const CONFIG: &str = "[agents.pickle]\ntransport='official'\npublic_host='x'\nlisten_port=18787\n\
                       [agents.duet]\ntransport='official'\npublic_host='x'\nlisten_port=18788\n";
 
@@ -31,9 +33,10 @@ impl Fake {
         if hit(self.dead, label) {
             return;
         }
-        let job = match label.strip_prefix(INBOX_LABEL) {
-            Some(rest) => Job::Inbox(rest.split(HOME_MARK).next().unwrap().to_owned()),
-            None => Job::Daemon,
+        let name = label.split(HOME_MARK).next().unwrap();
+        let job = match name.rsplit_once('.').unwrap() {
+            (_, "daemon") => Job::Daemon,
+            (_, agent) => Job::serving(agent).unwrap(),
         };
         Instance::record(&job, &self.home).unwrap();
     }
@@ -435,6 +438,9 @@ fn homes_have_separate_labels_and_do_not_see_each_other() {
     let inbox = Job::Inbox("pickle".into());
     assert_eq!(default.label(&inbox), "dev.nunchi.inbox.pickle");
     assert_eq!(default.job("dev.nunchi.inbox.pickle"), Some(inbox));
+    let bridge = Job::Bridge("dots".into());
+    assert_eq!(default.label(&bridge), "dev.nunchi.bridge.dots");
+    assert_eq!(default.job("dev.nunchi.bridge.dots"), Some(bridge));
 }
 
 #[test]
@@ -485,6 +491,30 @@ fn plist_escapes_values_and_holds_the_loopback_socket() {
                 }}
             })
         );
+    }
+}
+
+#[test]
+fn plists_of_installed_daemon_and_inbox_jobs_keep_their_bytes() {
+    use sha2::{Digest, Sha256};
+    // An update refuses a job whose plist differs, so a change here makes users uninstall first.
+    let home = Path::new("/Users/me/.nunchi");
+    for (job, label, port, digest) in [
+        (
+            Job::Daemon,
+            "dev.nunchi.daemon",
+            None,
+            "dae6e04545100f444c5c45807375ef50380318df2536ecc5e3a47b96adb073ed",
+        ),
+        (
+            Job::Inbox("pickle".into()),
+            "dev.nunchi.inbox.pickle",
+            Some(8787),
+            "33a39ef34e1c160eb21cfb5e3cbfd5d24f2534c70c8afe9647deb41950eed9d6",
+        ),
+    ] {
+        let text = plist::render(&job, label, &home.join("bin/nunchi"), home, port).unwrap();
+        assert_eq!(format!("{:x}", Sha256::digest(text)), digest, "{label}");
     }
 }
 

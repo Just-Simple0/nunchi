@@ -49,3 +49,18 @@ fn job_that_gets_no_socket_removes_the_record_of_its_last_run() {
     assert!(!record.exists());
     assert_eq!(log(home.path(), "inbox-pickle.log").lines().count(), 1);
 }
+
+#[test]
+fn bridge_does_not_start_when_launchd_hands_over_no_socket() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[agents.dots]\ntransport='official'\npublic_base_url='https://x.example'\nredirect_uri=''",
+    )
+    .unwrap();
+    failed_run(home.path(), &["dots", "serve", "--launchd"]);
+    assert_eq!(log(home.path(), "bridge-dots.log").lines().count(), 1);
+    assert!(!home.path().join("run").exists());
+    // Refused before the keys were read or created, which prepares this directory first.
+    assert!(!home.path().join("dots").exists());
+}

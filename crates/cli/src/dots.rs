@@ -1,4 +1,6 @@
 use std::io::{IsTerminal, Write};
+use std::net::TcpListener;
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,13 +9,23 @@ use anyhow::{Context, ensure};
 use nunchi_core::config::Config;
 use nunchi_providers::dots::{Dots, Keys, Settings};
 use nunchi_providers::keychain::{Keychain, SecretStore};
+use rustix::fs::{Access, access};
+use rustix::io::{FdFlags, fcntl_setfd};
+
+use crate::launchd::{Instance, Job};
 
 mod rotate;
+
+const AGENT: &str = "dots";
 
 #[derive(clap::Subcommand)]
 pub(super) enum Command {
     /// Run dots-bridge in the foreground
-    Serve,
+    Serve {
+        /// Run as a launchd job: adopt its socket and log to a file
+        #[arg(long, hide = true)]
+        launchd: bool,
+    },
     /// Revoke all OAuth grants and subscriptions in the local bridge database
     Revoke,
     /// List active subscriptions over the private Unix socket
@@ -31,6 +43,32 @@ pub(super) fn run(command: Command, home: &Path) -> anyhow::Result<()> {
     dispatch(command, home, Arc::new(Keychain))
 }
 
+/// The launchd job that runs `serve`.
+pub(super) fn job() -> Job {
+    Job::Bridge(AGENT.into())
+}
+
+fn settings(agent: &str, config: &Config, home: &Path) -> anyhow::Result<Settings> {
+    let section = config
+        .agents
+        .get(agent)
+        .with_context(|| format!("missing [agents.{agent}] in config.toml"))?;
+    Ok(Settings::parse(section, home)?)
+}
+
+/// The port `serve` would listen on, once the agent has everything `serve` needs to start.
+/// Missing keys are fine: `serve` creates them.
+pub(super) fn ready_port(agent: &str, config: &Config, home: &Path) -> anyhow::Result<u16> {
+    let settings = settings(agent, config, home)?;
+    let python = &settings.python;
+    ensure!(
+        python.is_file() && access(python, Access::EXEC_OK).is_ok(),
+        "{} is not an executable file; install dots-bridge first (docs/providers/dots.md section 3)",
+        python.display()
+    );
+    Ok(settings.port)
+}
+
 fn dispatch(command: Command, home: &Path, store: Arc<dyn SecretStore>) -> anyhow::Result<()> {
     if matches!(command, Command::OwnerKey) {
         ensure!(
@@ -38,18 +76,7 @@ fn dispatch(command: Command, home: &Path, store: Arc<dyn SecretStore>) -> anyho
             "dots owner-key requires a TTY on stdout"
         );
     }
-    let config = Config::load(home)?;
-    let settings = Settings::parse(
-        config
-            .agents
-            .get("dots")
-            .context("missing [agents.dots] in config.toml")?,
-        home,
-    )?;
-    let load = || -> anyhow::Result<Keys> {
-        prepare(home, &settings)?;
-        Ok(Keys::load_or_create(&*store, home, &settings)?)
-    };
+    let settings = settings(AGENT, &Config::load(home)?, home)?;
     match command {
         Command::RotateKey { key } => {
             prepare(home, &settings)?;
@@ -76,13 +103,51 @@ fn dispatch(command: Command, home: &Path, store: Arc<dyn SecretStore>) -> anyho
             Ok(())
         }
         Command::OwnerKey => {
-            let keys = load()?;
+            let keys = load(home, &settings, &*store)?;
             writeln!(std::io::stdout().lock(), "{}", keys.owner())?;
             Ok(())
         }
-        Command::Serve => execute(&settings, &load()?, Action::Serve),
-        Command::Revoke => execute(&settings, &load()?, Action::Revoke),
+        Command::Serve { launchd } => {
+            // Before the keys: reading them spawns `security`, which must not inherit it.
+            let adopted = launchd
+                .then(|| crate::launchd::listener(settings.port))
+                .transpose()?;
+            serve(home, &settings, &*store, adopted)
+        }
+        Command::Revoke => {
+            let keys = load(home, &settings, &*store)?;
+            execute(launcher(&settings, &keys, Action::Revoke)?)
+        }
     }
+}
+
+fn load(home: &Path, settings: &Settings, store: &dyn SecretStore) -> anyhow::Result<Keys> {
+    prepare(home, settings)?;
+    Ok(Keys::load_or_create(store, home, settings)?)
+}
+
+/// Becomes the bridge. `adopted` is the close-on-exec socket launchd holds for it, if any.
+fn serve(
+    home: &Path,
+    settings: &Settings,
+    store: &dyn SecretStore,
+    adopted: Option<TcpListener>,
+) -> anyhow::Result<()> {
+    let keys = load(home, settings, store)?;
+    let Some(socket) = adopted else {
+        return execute(launcher(settings, &keys, Action::Serve)?);
+    };
+    let job = job();
+    let mut bridge = launcher(settings, &keys, Action::Serve)?;
+    bridge
+        .arg("--launchd")
+        .arg(socket.as_raw_fd().to_string())
+        .arg(job.log_path(home));
+    // The bridge keeps this pid and socket.
+    Instance::record(&job, home)?;
+    // Nothing is spawned from here on, so only the bridge inherits the socket.
+    fcntl_setfd(&socket, FdFlags::empty())?;
+    execute(bridge)
 }
 
 fn prepare(home: &Path, settings: &Settings) -> anyhow::Result<()> {
@@ -121,9 +186,9 @@ enum Action {
     Revoke,
 }
 
-fn execute(settings: &Settings, keys: &Keys, action: Action) -> anyhow::Result<()> {
+fn execute(mut bridge: std::process::Command) -> anyhow::Result<()> {
     // Keep the bridge's stdout, signals and exit status intact.
-    Err(launcher(settings, keys, action)?.exec()).context("starting dots-bridge")
+    Err(bridge.exec()).context("starting dots-bridge")
 }
 
 fn launcher(
@@ -166,6 +231,9 @@ mod tests {
     use super::*;
     use nunchi_providers::keychain::MemoryStore;
     use std::os::unix::fs::PermissionsExt;
+
+    /// Names the python of a dots-bridge@46010a7 venv; tests that need it are skipped without.
+    const PYTHON: &str = "NUNCHI_DOTS_BRIDGE_PYTHON";
 
     pub(super) const CONFIG: &str = "[agents.dots]\ntransport='official'\npublic_base_url='https://test.example'\nredirect_uri=''";
 
@@ -259,6 +327,7 @@ mod tests {
     }
 
     mod environment;
+    mod launchd;
     mod owner_key;
     mod revoke;
 }

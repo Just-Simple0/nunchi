@@ -1,12 +1,12 @@
-//! `nunchi service`: run the daemon and inbox servers as macOS LaunchAgents. launchd owns each
-//! inbox port, so no other process can take it while `serve` restarts.
+//! `nunchi service`: run the daemon and the agents' servers as macOS LaunchAgents. launchd owns
+//! each server's port, so no other process can take it while `serve` restarts.
 
 mod host;
 mod install;
 mod plist;
 
 #[cfg(test)]
-pub(crate) use host::inbox_answers;
+pub(crate) use host::{bridge_answers, inbox_answers};
 #[cfg(test)]
 mod tests;
 
@@ -27,6 +27,7 @@ use host::{Host, Mac, Probe};
 
 const DAEMON_LABEL: &str = "dev.nunchi.daemon";
 const INBOX_LABEL: &str = "dev.nunchi.inbox.";
+const BRIDGE_LABEL: &str = "dev.nunchi.bridge.";
 /// Marks the labels of homes other than `~/.nunchi`.
 const HOME_MARK: &str = ".home-";
 /// ExitTimeOut (40), after which launchd kills the process.
@@ -34,7 +35,7 @@ const UNLOAD_LIMIT: Duration = Duration::from_secs(60);
 
 #[derive(clap::Subcommand)]
 pub(super) enum Command {
-    /// Install or update the daemon and the named agents' inbox servers
+    /// Install or update the daemon and the named agents' servers
     Install { agents: Vec<String> },
     /// Show whether each installed job is loaded and answering
     Status,
@@ -70,7 +71,7 @@ pub(super) fn run(command: Command, home: &Path) -> anyhow::Result<()> {
                 "`nunchi service uninstall` needs an interactive terminal to confirm; refusing"
             );
             println!(
-                "This stops the daemon and every inbox server of {}.\n\
+                "This stops the daemon and every agent server of {}.\n\
                  Their ports become free for any process, so close their Funnel paths first \
                  (check with `tailscale funnel status`).",
                 terminal_text(&service.home.display().to_string())
@@ -122,6 +123,7 @@ impl<'a> Service<'a> {
         match job {
             Job::Daemon => format!("{DAEMON_LABEL}{}", self.suffix),
             Job::Inbox(agent) => format!("{INBOX_LABEL}{agent}{}", self.suffix),
+            Job::Bridge(agent) => format!("{BRIDGE_LABEL}{agent}{}", self.suffix),
         }
     }
 
@@ -131,8 +133,13 @@ impl<'a> Service<'a> {
         if name == DAEMON_LABEL {
             return Some(Job::Daemon);
         }
-        let agent = name.strip_prefix(INBOX_LABEL)?;
-        (!agent.contains(HOME_MARK)).then(|| Job::Inbox(agent.to_owned()))
+        if name.contains(HOME_MARK) {
+            return None;
+        }
+        let inbox = name.strip_prefix(INBOX_LABEL);
+        inbox
+            .map(|agent| Job::Inbox(agent.to_owned()))
+            .or_else(|| Some(Job::Bridge(name.strip_prefix(BRIDGE_LABEL)?.to_owned())))
     }
 
     fn plist_path(&self, job: &Job) -> PathBuf {
@@ -152,16 +159,13 @@ impl<'a> Service<'a> {
         }
     }
 
-    /// Jobs of this home that have a plist or are loaded. Configured inboxes are checked too, so
+    /// Jobs of this home that have a plist or are loaded. Configured agents are checked too, so
     /// a job whose plist was deleted by hand is still found.
     fn present(&self) -> anyhow::Result<BTreeSet<Job>> {
         let mut candidates = BTreeSet::from([Job::Daemon]);
         if let Ok(config) = Config::load(&self.home) {
-            let inboxes = config
-                .agents
-                .into_keys()
-                .filter(|agent| nunchi_providers::inbox::front_end(agent).is_some());
-            candidates.extend(inboxes.map(Job::Inbox));
+            let agents = config.agents.keys();
+            candidates.extend(agents.filter_map(|agent| Job::serving(agent)));
         }
         match std::fs::read_dir(&self.agents_dir) {
             Ok(entries) => {
@@ -256,7 +260,7 @@ impl<'a> Service<'a> {
             println!("no services are installed for this home");
             return Ok(true);
         }
-        // Inbox servers are no use without it, so report it even when it is missing.
+        // The other jobs are no use without it, so report it even when it is missing.
         jobs.insert(Job::Daemon);
         let mut healthy = true;
         for job in jobs {
@@ -275,14 +279,20 @@ impl<'a> Service<'a> {
         Ok(healthy)
     }
 
+    /// How to ask the job whether it works; `None` for a server without a port.
+    fn probe(&self, job: &Job, port: Option<u16>) -> Option<Probe> {
+        match job {
+            Job::Daemon => Some(Probe::Ipc(nunchi_core::socket_path(&self.home))),
+            Job::Inbox(_) => port.map(Probe::Inbox),
+            Job::Bridge(_) => port.map(Probe::Bridge),
+        }
+    }
+
     fn job_state(&self, job: &Job) -> anyhow::Result<JobState> {
         let label = self.label(job);
         let plist = self.installed_plist(job)?;
         // The installed port, not config.toml's: that is where launchd listens.
-        let probe = match job {
-            Job::Daemon => Some(Probe::Ipc(nunchi_core::socket_path(&self.home))),
-            Job::Inbox(_) => plist.as_deref().and_then(plist::port).map(Probe::Http),
-        };
+        let probe = self.probe(job, plist.as_deref().and_then(plist::port));
         // Without a record the job does not hold its socket, so any answer is another process's.
         let recorded = Instance::read(job, &self.home)?.is_some();
         Ok(JobState {

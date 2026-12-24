@@ -48,15 +48,24 @@ impl Service<'_> {
     fn plan(&self, agents: &[String]) -> anyhow::Result<Vec<Planned>> {
         let config = Config::load(&self.home)?;
         nunchi_providers::build(&config, &self.home)?;
+        let mut jobs = BTreeSet::from([Job::Daemon]);
+        for agent in agents {
+            jobs.insert(Job::serving(agent).with_context(|| {
+                format!("unsupported: agent `{agent}` has no server to run as a service")
+            })?);
+        }
         let mut ports = BTreeSet::new();
-        let mut wanted = vec![(Job::Daemon, None)];
-        for agent in BTreeSet::from_iter(agents) {
-            let port = crate::inbox::ready_port(agent, &config, &self.home, self.store.clone())?;
-            ensure!(
-                ports.insert(port),
-                "agent `{agent}` uses port {port}, which another named agent already uses"
-            );
-            wanted.push((Job::Inbox(agent.clone()), Some(port)));
+        let mut wanted = Vec::new();
+        for job in jobs {
+            let port = self.ready_port(&job, &config)?;
+            if let Some(port) = port {
+                ensure!(
+                    ports.insert(port),
+                    "{} uses port {port}, which another named agent already uses",
+                    self.label(&job)
+                );
+            }
+            wanted.push((job, port));
         }
         for job in self.present()? {
             ensure!(
@@ -69,6 +78,17 @@ impl Service<'_> {
             .into_iter()
             .map(|(job, port)| self.plan_job(job, port))
             .collect()
+    }
+
+    /// The port launchd must hold for the job, once the job has everything it needs to start.
+    fn ready_port(&self, job: &Job, config: &Config) -> anyhow::Result<Option<u16>> {
+        match job {
+            Job::Daemon => Ok(None),
+            Job::Inbox(agent) => {
+                crate::inbox::ready_port(agent, config, &self.home, self.store.clone()).map(Some)
+            }
+            Job::Bridge(agent) => crate::dots::ready_port(agent, config, &self.home).map(Some),
+        }
     }
 
     fn plan_job(&self, job: Job, port: Option<u16>) -> anyhow::Result<Planned> {
@@ -87,20 +107,15 @@ impl Service<'_> {
             "{label} is disabled on this Mac; allow it in System Settings > General > Login \
              Items, or run `launchctl enable` for it, then install again"
         );
-        let probe = match port {
-            None => {
-                self.refuse_foreign_daemon(loaded)?;
-                Probe::Ipc(nunchi_core::socket_path(&self.home))
-            }
-            Some(port) => {
-                ensure!(
-                    loaded || !self.host.port_in_use(port),
-                    "port {port} for {label} is in use; stop the process that holds it \
-                     (a `nunchi inbox serve` in a terminal?)"
-                );
-                Probe::Http(port)
-            }
-        };
+        match port {
+            None => self.refuse_foreign_daemon(loaded)?,
+            Some(port) => ensure!(
+                loaded || !self.host.port_in_use(port),
+                "port {port} for {label} is in use; stop the process that holds it \
+                 (a `serve` in a terminal?)"
+            ),
+        }
+        let probe = self.probe(&job, port).context("the job has no port")?;
         Ok(Planned {
             job,
             label,
