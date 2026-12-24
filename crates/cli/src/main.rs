@@ -43,7 +43,7 @@ enum Command {
     },
     /// Serve the MCP tools over stdio
     Mcp,
-    /// Keep the daemon and inbox servers running as macOS LaunchAgents
+    /// Keep the daemon and the agents' servers running as macOS LaunchAgents
     #[command(subcommand)]
     Service(service::Command),
     /// Issue a token or run a loopback inbox server
@@ -145,6 +145,7 @@ fn open_log(command: &Command) -> anyhow::Result<Option<Log>> {
             anyhow::ensure!(!agent.contains('/'), "invalid agent id");
             Job::Inbox(agent.clone())
         }
+        Command::Dots(dots::Command::Serve { launchd: true }) => dots::job(),
         _ => return Ok(None),
     };
     let home = nunchi_core::home_dir()?;

@@ -7,6 +7,8 @@ mod socket;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use nunchi_providers::Server;
+
 pub(crate) use log::Log;
 pub(crate) use socket::listener;
 
@@ -18,13 +20,23 @@ pub(crate) const SOCKET_NAME: &str = "http";
 pub(crate) enum Job {
     Daemon,
     Inbox(String),
+    Bridge(String),
 }
 
 impl Job {
+    /// The job that runs the agent's server, if it has one.
+    pub fn serving(agent: &str) -> Option<Self> {
+        nunchi_providers::server(agent).map(|server| match server {
+            Server::Inbox => Self::Inbox(agent.to_owned()),
+            Server::Bridge => Self::Bridge(agent.to_owned()),
+        })
+    }
+
     fn name(&self) -> String {
         match self {
             Self::Daemon => "daemon".into(),
             Self::Inbox(agent) => format!("inbox-{agent}"),
+            Self::Bridge(agent) => format!("bridge-{agent}"),
         }
     }
 
@@ -33,6 +45,7 @@ impl Job {
         match self {
             Self::Daemon => vec!["daemon", "--launchd"],
             Self::Inbox(agent) => vec!["inbox", "serve", agent, "--launchd"],
+            Self::Bridge(agent) => vec![agent, "serve", "--launchd"],
         }
     }
 

@@ -4,16 +4,80 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import logging
 import os
 import signal
 import socket
 import stat
+import traceback
 from contextlib import suppress
+from datetime import UTC, datetime
+from io import TextIOWrapper
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from types import FrameType
 
-import uvicorn
-from dots_bridge import Settings, create_app
+MAX_LOG_BYTES = 5 << 20
+MAX_LINE = 16 << 10
+TCPS_LISTEN = 1  # <netinet/tcp_fsm.h>
+logger = logging.getLogger("nunchi")
+
+
+class PrivateLog(RotatingFileHandler):
+    """The log file nunchi itself writes to before it becomes this process, so never at once."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path, maxBytes=MAX_LOG_BYTES, backupCount=1)
+
+    def _open(self) -> TextIOWrapper:
+        fd = os.open(self.baseFilename, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        return open(fd, "a", encoding="ascii")
+
+    def format(self, record: logging.LogRecord) -> str:
+        """One ASCII line. Text from other libraries may hold keys or URLs, so only say where."""
+        if record.name.partition(".")[0] in {"nunchi", "uvicorn", "dots_bridge"}:
+            text = record.getMessage()
+        else:
+            text = f"{record.module}:{record.lineno}"
+        if record.exc_info and record.exc_info[1]:
+            text += f" [{outline(record.exc_info[1])}]"
+        time = datetime.fromtimestamp(record.created, UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        line = f"{time} {record.levelname:>5} {record.name}: {text}"
+        return line.encode("unicode_escape").decode("ascii")[:MAX_LINE]
+
+
+def outline(error: BaseException) -> str:
+    """The types and code locations of an exception and its causes, without their messages."""
+    frames = reversed(traceback.extract_tb(error.__traceback__))
+    text = type(error).__name__ + "".join(
+        f" < {Path(frame.filename).name}:{frame.lineno}" for frame in frames
+    )
+    causes = list(error.exceptions) if isinstance(error, BaseExceptionGroup) else []
+    if cause := error.__cause__ or error.__context__:
+        causes.append(cause)
+    return "; ".join([text, *map(outline, causes)])
+
+
+def adopt(fd: int, port: int) -> socket.socket:
+    """Take over the socket launchd listens on. Never bind one instead."""
+    os.set_inheritable(fd, False)
+    tcp = socket.socket(fileno=fd)
+    if (tcp.family, tcp.type) != (socket.AF_INET, socket.SOCK_STREAM) or (
+        tcp.getsockname() != ("127.0.0.1", port)
+    ):
+        raise OSError(f"launchd's socket is not TCP on 127.0.0.1:{port}")
+    # macOS has no SO_ACCEPTCONN; tcpi_state is the first byte of tcp_connection_info.
+    if tcp.getsockopt(socket.IPPROTO_TCP, socket.TCP_CONNECTION_INFO, 1)[0] != TCPS_LISTEN:
+        raise OSError("launchd's socket is not listening")
+    return tcp
+
+
+def listen(port: int) -> socket.socket:
+    tcp = socket.socket()
+    tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    tcp.bind(("127.0.0.1", port))
+    tcp.listen()
+    return tcp
 
 
 def clear_stale(path: Path) -> None:
@@ -47,8 +111,31 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--socket", required=True, type=Path)
+    parser.add_argument("--launchd", nargs=2, metavar=("FD", "LOG"))
     args = parser.parse_args()
-    path: Path = args.socket
+    if args.launchd is None:
+        serve(args.config, args.socket, None)
+        return
+    fd, log = args.launchd
+    logging.getLogger().addHandler(PrivateLog(Path(log)))
+    try:
+        serve(args.config, args.socket, int(fd))
+    except SystemExit as stop:
+        # Numbers are signals, and failures uvicorn has logged.
+        if isinstance(stop.code, str):
+            logger.error(stop.code)
+        raise
+    except BaseException as error:  # noqa: BROAD_EXCEPT_OK
+        # Requests are handled inside uvicorn; what gets here is about starting or stopping.
+        logger.error("%s", error, exc_info=True)
+        raise
+
+
+def serve(config: Path, path: Path, launchd_fd: int | None) -> None:
+    # Imported here so that a broken installation reaches the log.
+    import uvicorn
+    from dots_bridge import Settings, create_app
+
     lock_path = path.parent / "bridge.lock"
     lock_fd = os.open(
         lock_path,
@@ -61,14 +148,28 @@ def main() -> None:
         os.close(lock_fd)
         raise SystemExit("dots-bridge is already running for this home") from None
     try:
-        settings = Settings.from_file(args.config)
+        settings = Settings.from_file(config)
         app = create_app(settings)
-        server = uvicorn.Server(uvicorn.Config(app, workers=1, access_log=False, log_level="info"))
+        options = {}
+        if launchd_fd is not None:
+            # fastmcp keeps its records from the root logger.
+            fastmcp = logging.getLogger("fastmcp")
+            fastmcp.propagate = True
+            fastmcp.setLevel(logging.WARNING)
+            options = {
+                "log_config": None,
+                # The bridge has no WebSocket route, and uvicorn logs their URLs with the query.
+                "ws": "none",
+                # An open MCP stream must not outlast launchd's ExitTimeOut of 40 seconds.
+                "timeout_graceful_shutdown": 30,
+            }
+        server = uvicorn.Server(
+            uvicorn.Config(app, workers=1, access_log=False, log_level="info", **options)
+        )
         signal.signal(signal.SIGTERM, terminate)
-        with socket.socket() as tcp, socket.socket(socket.AF_UNIX) as unix:
-            tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            tcp.bind(("127.0.0.1", settings.port))
-            tcp.listen()
+        with (
+            listen(settings.port) if launchd_fd is None else adopt(launchd_fd, settings.port)
+        ) as tcp, socket.socket(socket.AF_UNIX) as unix:
             clear_stale(path)
             mask = os.umask(0o177)
             try:

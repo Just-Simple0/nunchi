@@ -25,7 +25,7 @@ struct Options {
 pub struct Settings {
     public_base_url: String,
     redirect_uri: String,
-    port: u16,
+    pub port: u16,
     pub python: PathBuf,
     pub directory: PathBuf,
     pub socket: PathBuf,

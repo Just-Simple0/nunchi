@@ -48,3 +48,18 @@ fn inbox_does_not_bind_its_port_when_launchd_hands_over_no_socket() {
     assert!(!home.path().join("run").exists());
     assert_eq!(log.lines().count(), 1);
 }
+
+#[test]
+fn bridge_does_not_start_when_launchd_hands_over_no_socket() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[agents.dots]\ntransport='official'\npublic_base_url='https://x.example'\nredirect_uri=''",
+    )
+    .unwrap();
+    failed_run(home.path(), &["dots", "serve", "--launchd"]);
+    assert_eq!(log(home.path(), "bridge-dots.log").lines().count(), 1);
+    assert!(!home.path().join("run").exists());
+    // Refused before the keys were read or created, which prepares this directory first.
+    assert!(!home.path().join("dots").exists());
+}

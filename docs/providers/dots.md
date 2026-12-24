@@ -13,6 +13,7 @@ OpenAI MCP Events 문서(https://developers.openai.com/plugins/build/mcp-events)
 1. **사이드카 실행 방식:** (A)로 정했어.
    - (A) `nunchi dots serve`: 사람이 별도 터미널에서 띄워. Keychain의 키를 자식 환경 변수로만 넘기고 가상환경의 Python으로 내장 `serve.py` 실행기를 실행해.
    - (B) 데몬이 사이드카를 자식 프로세스로 띄우고 감시해. 데몬 안에 Python 수명주기 관리가 들어와서 장애 격리가 약해져.
+   - 상시 실행이 필요하면 `nunchi service install dots`로 같은 `serve`를 LaunchAgent로 띄워(4절). 감시는 데몬이 아니라 launchd가 해.
 2. **공개 주소:** Funnel `443` 하나를 경로로 나눠 Pickle inbox와 같이 써(2026-12-22 스파이크 뒤 사용자 확인).
    - 처음 정한 `:8443`은 스파이크에서 안 됐어. ChatGPT 등록 탐색이 "OAuth 설정을 찾지 못했습니다"로 끝나고 브리지에 요청이 한 건도 오지 않았어. 443으로 옮기자 바로 탐색됐어.
    - Tailscale 기기의 공개 이름은 하나(`<기기>.<tailnet>.ts.net`)라서 두 서비스가 443을 나눠 써야 해.
@@ -28,9 +29,13 @@ OpenAI MCP Events 문서(https://developers.openai.com/plugins/build/mcp-events)
      데몬은 Unix 소켓으로만 `api_key`를 보내. 소켓 파일은 같은 사용자만 만들 수 있어서 포트 선점으로 키가 새지 않아.
      uvicorn 0.58(고정 커밋의 의존성)의 `Server.run(sockets=[tcp, unix])`로 둘을 함께 서빙하는 것을 확인했어.
    - Funnel은 브리지의 `/.well-known`·`/authorize`·`/token`·`/revoke`·`/consent`·`/mcp`만 공개해. `/api/*`와 `/health`는 바깥에서 안 보여.
-   - **남는 위험:** Funnel은 로컬 TCP 포트를 열고 있는 프로세스를 인증하지 않아. 브리지가 멈추면 다른 프로세스가 동의 요청을 받을 수 있어.
-     단일 사용자 Mac에서만 이 위험을 감수해. serve를 멈출 때마다 `tailscale funnel reset`을 실행해(inbox 공개도 꺼져).
-     재부팅 뒤에는 `nunchi dots serve`부터 띄우고 Funnel을 다시 열어. 의심되면 3절의 `owner_key` 유출 절차를 따라.
+   - **남는 위험:** Funnel은 로컬 TCP 포트를 열고 있는 프로세스를 인증하지 않아. 다른 프로세스가 포트를 잡으면 동의 요청을 받을 수 있어.
+     단일 사용자 Mac에서만 이 위험을 감수해. 의심되면 3절의 `owner_key` 유출 절차를 따라.
+     - `nunchi service`로 띄우면 launchd가 포트를 계속 잡고 있어서 브리지가 죽거나 다시 시작하는 동안에는 뺏기지 않아.
+       남은 틈은 로그인 직후 launchd가 포트를 잡기 전의 짧은 시간과, `uninstall`로 포트가 풀린 뒤야. `uninstall` 전에는 꼭 Funnel을 먼저 닫아.
+       Mac이 잠든 동안에는 아무 요청도 받지 못해.
+     - 터미널에서 띄웠다면 포트가 지켜지지 않아. serve를 멈출 때마다 `tailscale funnel reset`을 실행하고(inbox 공개도 꺼져),
+       재부팅 뒤에는 `nunchi dots serve`부터 띄운 다음 Funnel을 다시 열어.
 
 ## 1. 구조
 ```
@@ -57,6 +62,7 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - `crates/cli/src/dots.rs`: `nunchi dots`의 `serve`, `owner-key`, `subscriptions`, `revoke`, `rotate-key` 명령을 처리해(`rotate-key`는 `dots/rotate.rs`).
 - `crates/cli/src/dots/serve.py`(작은 실행기, 바이너리에 `include_str!`로 넣음): dots-bridge의 `Settings`·`create_app`을 불러 TCP와 Unix 소켓에서 함께 서빙해.
   `serve`가 실행 때마다 `$NUNCHI_HOME/dots/serve.py`(0600)로 쓰고 `<venv>/bin/python -I`로 실행해. 실행 중에는 `dots/bridge.lock`을 배타 잠금해 겹치는 재시작이 서로의 소켓을 지우지 못하게 해.
+  launchd가 띄우면 `serve.py`는 포트를 직접 열지 않고 launchd가 연 소켓을 넘겨받아. 소켓이 없거나 주소·포트가 다르면 시작하지 않아.
 - dots-bridge 코드는 옮기지 않아. 별도 프로세스로 실행만 하니 `THIRD_PARTY_NOTICES.md`에는 "실행 의존(벤더링 안 함)"으로 출처와 커밋만 적어.
 - 소켓 디렉터리 소유자를 확인할 때는 기존 잠금 파일에 있던 `rustix`의 `getuid`를 써.
 
@@ -73,22 +79,40 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - **키 회전:** 같은 홈에서 `nunchi dots rotate-key <owner|api|storage>`로 지워. 이 홈의 Keychain 항목(계정 이름은 명령이 계산해)만 지우고,
   지운 계정과 남은 단계를 출력해. 키 값은 출력하지 않아. 항목이 없으면 오류(종료 코드 1)야.
   `dots/bridge.lock`을 잡지 못하면(serve 실행 중) 거절해.
+  아래의 "serve 중지"와 "serve 시작"은 띄운 방식에 따라 달라. launchd는 죽은 브리지를 다시 띄우니까 프로세스를 죽여서는 멈출 수 없어.
+  - `nunchi service`로 띄웠을 때: 중지는 `nunchi service uninstall`(데몬과 inbox도 함께 멈춰), 시작은 전에 쓴 비서를 모두 적은 `nunchi service install …`.
+  - 터미널에서 띄웠을 때: 중지는 Ctrl-C, 시작은 `nunchi dots serve`.
+
   `nunchi dots revoke`는 로컬 DB의 OAuth 권한과 구독을 **전부** 해지해. 해지에 실패하면 키나 DB를 옮기지 말고 원인을 먼저 확인해.
   - `owner_key` 유출·의심: `tailscale funnel reset` → serve 중지 → `nunchi dots revoke` 성공 확인 → `nunchi dots rotate-key owner` →
-    `nunchi dots serve`로 새 키 생성 → 4절대로 Funnel 재개 → 플러그인 다시 연결 → dot에게 재구독 요청.
+    serve 시작(새 키 생성) → 4절대로 Funnel 재개 → 플러그인 다시 연결 → dot에게 재구독 요청.
     DB에 OAuth·구독 행이 남아 있으면 `rotate-key owner`가 거절해.
-  - `api_key`: `tailscale funnel reset` → serve 중지 → `nunchi dots rotate-key api` → `nunchi dots serve` → 4절대로 Funnel 재개.
+  - `api_key`: `tailscale funnel reset` → serve 중지 → `nunchi dots rotate-key api` → serve 시작 → 4절대로 Funnel 재개.
     데몬은 다음 작업부터 새 키를 읽어.
   - `storage_key`: `tailscale funnel reset` → 기존 키가 있을 때 `nunchi dots revoke` 성공 확인 → serve 중지 →
     `data/bridge.sqlite3`와 부속 파일(`-wal`·`-shm`·`-journal`)을 소유자만 읽을 수 있는 다른 디렉터리로 이동 → `nunchi dots rotate-key storage` →
-    `nunchi dots serve` → 4절대로 Funnel 재개 → 처음부터 연결해. DB 파일이 남아 있으면 `rotate-key storage`가 거절해.
+    serve 시작 → 4절대로 Funnel 재개 → 처음부터 연결해. DB 파일이 남아 있으면 `rotate-key storage`가 거절해.
 - 테스트용 소켓(`bridge_socket`)을 쓰면 키와 함께 브리지 DB·설정·소켓도 운영과 다른 경로를 써(같은 홈에서 운영 DB를 열지 않음).
 - DB의 메시지 본문·답은 암호화되지 않아. nunchi 원장과 같은 수준(소유자만 읽기)으로 다뤄.
 - `nunchi dots owner-key`는 표준 출력이 TTY일 때만 `owner_key`를 보여 줘. OAuth 동의 페이지에만 입력하고 기록하지 마.
 
 ## 4. 연결 절차 (사람이 1회)
+**상시 실행(macOS, 권장):** 3절대로 설치하고 `[agents.dots]`를 설정한 뒤 `nunchi dots serve` 대신 LaunchAgent로 띄워.
+로그인할 때 시작하고 죽으면 다시 떠. 공통 동작은 `pickle-inbox.md` 1절의 상시 실행을 봐.
+```sh
+nunchi service install dots          # Pickle·Duet도 쓰면 install pickle duet dots. 이미 설치한 비서를 모두 적어야 해
+nunchi service status                # 브리지는 인증 없이 열려 있는 /health가 200이면 answering=true야
+```
+- 설치 전에 터미널의 `nunchi dots serve`를 꺼. 설정이 틀렸거나 `bridge_python`이 실행 파일이 아니거나 포트가 쓰이고 있으면 아무것도 바꾸지 않고 거절해.
+  키는 없어도 돼. 처음 뜰 때 만들어.
+- 업데이트: nunchi를 새로 빌드했거나 `redirect_uri` 같은 설정을 바꿨으면 같은 `install`을 다시 실행해. 데몬도 함께 다시 시작해.
+  열린 MCP 연결은 최대 30초 기다렸다가 끊어. 그사이 포트는 launchd가 쥐고 있어서 Funnel은 열어 둬도 돼. `bridge_port`를 바꿀 때만 Funnel을 닫고 `uninstall`한 뒤 다시 설치해.
+- 로그는 `$NUNCHI_HOME/logs/bridge-dots.log`야(소유자만 읽기, 5 MiB 파일 최대 두 개). 요청 URL은 남기지 않고,
+  브리지가 쓰는 라이브러리의 경고·오류와 예외는 내용 없이 종류와 코드 위치만 남겨. 내용에 콜백 주소나 토큰이 섞일 수 있어서야.
+- nunchi는 Funnel을 직접 열거나 닫지 않아. 아래처럼 사람이 해.
+
 1. Funnel(사람이 직접): 스파이크 때 만든 루트 `/` 같은 예전 규칙이 있으면 먼저 `tailscale funnel reset`을 실행해.
-   `public_base_url = "https://<기기>.<tailnet>.ts.net"`(포트 없음)으로 설정하고 `nunchi dots serve`를 띄운 뒤 별도 터미널에서 공개해.
+   `public_base_url = "https://<기기>.<tailnet>.ts.net"`(포트 없음)으로 설정하고 브리지를 띄운 뒤(`nunchi service install …` 또는 `nunchi dots serve`) 별도 터미널에서 공개해.
    ```sh
    tailscale funnel --bg --set-path=/v1 http://127.0.0.1:8787/v1
    for p in /.well-known /authorize /token /revoke /consent /mcp; do
@@ -105,7 +129,8 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
    - 필수 권한 범위는 한 줄에 하나씩 `events:read`, `messages:reply`. PKCE(S256) 체크를 켜.
    - 인증·토큰 URL은 탐색으로 채워져(`/authorize`, `/token`). 권한 부여 서버 기본 URL은 `https://<기기>.<tailnet>.ts.net/`, 리소스는 `…/mcp`.
    - 탐색 결과가 바뀌면 ChatGPT가 콜백 주소를 새로 만들고 클라이언트 ID를 비워. 마지막으로 보이는 콜백 주소를 써.
-   등록 화면의 콜백 주소를 `[agents.dots] redirect_uri`에 넣고 Funnel을 끈 뒤 serve를 재시작해. Funnel을 다시 열고 "플러그인으로 생성"을 눌러.
+   등록 화면의 콜백 주소를 `[agents.dots] redirect_uri`에 넣어. `nunchi service`로 띄웠다면 같은 `install`을 다시 실행하고,
+   터미널에서 띄웠다면 Funnel을 끄고 serve를 재시작한 뒤 Funnel을 다시 열어. 그다음 "플러그인으로 생성"을 눌러.
    브리지는 `redirect_uri`가 비면 `/authorize`에서 `Client ID 'dots-bridge' not found`(400)를 돌려줘.
 4. 동의 페이지에서 `owner_key`를 입력해.
 5. dot에게 구독과 응답 방식을 지시해. 아래 문장을 기본 안내로 문서에 넣어(dots-bridge README 4단계 기반).

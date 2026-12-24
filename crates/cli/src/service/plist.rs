@@ -5,7 +5,7 @@ use anyhow::{Context, ensure};
 use crate::launchd::{Job, SOCKET_NAME};
 
 const THROTTLE_SECS: u32 = 60;
-/// Longer than the 30 seconds an inbox connection may take to finish.
+/// Longer than the 30 seconds an inbox or bridge connection may take to finish.
 const EXIT_SECS: u32 = 40;
 
 /// The property list of one job. `port` is the loopback port launchd holds for it.
