@@ -70,7 +70,7 @@ pub(crate) async fn agents_part(State(app): State<Arc<App>>) -> Response {
     match app.client.agents().await {
         Ok(agents) => options(&agents).into_response(),
         // 503 tells the page script that the daemon is off, so nothing else may answer it.
-        // Either way the options on screen stay; the navigation says what is wrong.
+        // Either way the options on screen stay; the page's own notice says what is wrong.
         Err(Error::DaemonUnavailable(_)) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         Err(_) => (StatusCode::NO_CONTENT, [(UNREAD, "true")]).into_response(),
     }

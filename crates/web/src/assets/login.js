@@ -22,8 +22,8 @@ async function logIn(code) {
 
 async function resume(base) {
   const response = await fetch(base + "/part/agents");
-  // 503 means logged in while the daemon is off.
-  if (response.ok || response.status === 503) location.replace(base + "/chat");
+  // 503 and 504 mean logged in while the daemon is off or not answering.
+  if (response.ok || [503, 504].includes(response.status)) location.replace(base + "/chat");
 }
 
 function start() {

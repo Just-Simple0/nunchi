@@ -247,6 +247,19 @@ async fn only_a_daemon_that_is_off_is_called_off() {
     let chat = web.get("/part/chat").send().await.unwrap();
     assert_eq!(chat.status(), 200);
     assert_eq!(chat.headers()["nunchi-unread"], "true");
+    let nav = web.get("/part/nav?at=chat").send().await.unwrap();
+    assert_eq!(nav.headers()["nunchi-unread"], "true");
+    // Nothing on a page drawn from a failed read counts as read.
+    for path in [
+        "/chat",
+        "/tasks",
+        "/approvals",
+        "/search?q=x",
+        "/task?id=some-task",
+    ] {
+        let page = web.page(path).await;
+        assert!(!page.contains("data-read"), "{path}");
+    }
     // A read that failed is not a missing task.
     let task = web.page("/task?id=some-task").await;
     assert!(task.contains(r#"class="recorded""#) && !task.contains(r#"id="empty-next""#));
@@ -291,7 +304,31 @@ async fn a_daemon_that_never_answers_is_reported_as_such() {
         assert_eq!(response.status(), 504, "{path}");
     }
     let page = web.get("/chat").send().await.unwrap().text().await.unwrap();
-    assert!(page.contains("<main>") && page.contains("nunchi daemon"));
+    // A page that could not be drawn asks again by itself; a region gets only a notice.
+    assert!(page.contains("<main>") && page.contains(r#"http-equiv="refresh""#));
+    let part = web
+        .get("/part/chat")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(part.contains(r#"role="alert""#) && !part.contains("<html"));
+}
+
+#[tokio::test]
+async fn another_build_of_the_daemon_is_named_with_what_to_do() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("other.sock");
+    answering(
+        &socket,
+        Some("{\"v\":99,\"body\":{\"type\":\"error\",\"data\":\"x\"}}\n"),
+    );
+    let web = Web::start(socket).await;
+    web.log_in().await;
+    let body = web.page("/part/chat").await;
+    assert!(body.contains("nunchi web") && body.contains("nunchi daemon"));
 }
 
 #[tokio::test]
@@ -321,9 +358,16 @@ async fn says_when_the_daemon_is_gone_and_recovers() {
         "/part/approvals",
         "/part/agents",
     ] {
-        // 503 makes the page keep what it already shows.
-        assert_eq!(web.get(path).send().await.unwrap().status(), 503, "{path}");
+        // 503 makes the page keep what it already shows, and the body replaces a notice.
+        let response = web.get(path).send().await.unwrap();
+        assert_eq!(response.status(), 503, "{path}");
+        if path != "/part/agents" {
+            let body = response.text().await.unwrap();
+            assert!(body.contains("data-daemon-off"), "{path}");
+        }
     }
+    let nav = web.get("/part/nav?at=chat").send().await.unwrap();
+    assert_eq!(nav.headers()["nunchi-unread"], "off");
     daemon.restart().await;
     assert_eq!(web.get("/part/chat").send().await.unwrap().status(), 200);
     let body = web.page("/chat").await;

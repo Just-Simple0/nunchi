@@ -9,7 +9,7 @@ use maud::{DOCTYPE, Html, html};
 use nunchi_core::model::{AgentInfo, Route};
 use serde::Deserialize;
 
-use super::{bind, command, query_value};
+use super::{UNREAD, bind, command, query_value};
 use crate::App;
 use crate::data::Unavailable;
 
@@ -65,7 +65,7 @@ pub(super) async fn shell(app: &App, section: Section<'_>, title: &str, body: Ht
         Section::Approvals => ("approvals", format!("{base}/part/nav?at=approvals")),
         Section::Search => ("search", format!("{base}/part/nav?at=search")),
     };
-    let nav = nav(app, section).await;
+    let (nav, _) = nav(app, section).await;
     html! {
         (DOCTYPE)
         html lang="ko" {
@@ -88,12 +88,17 @@ pub(super) async fn shell(app: &App, section: Section<'_>, title: &str, body: Ht
     }
 }
 
-async fn nav(app: &App, section: Section<'_>) -> Html {
+/// The navigation, and how reading it went if that failed: "off" when the daemon is off.
+async fn nav(app: &App, section: Section<'_>) -> (Html, Option<&'static str>) {
     let base = &app.secrets.base;
     let agents = Agents::read(app).await;
     let waiting = app.client.approvals(false).await.map(|list| list.len());
     let current = |here: bool| here.then_some("page");
-    html! {
+    let unread = agents.as_ref().err().map(|why| match why {
+        Unavailable::NotRunning => "off",
+        _ => "true",
+    });
+    let markup = html! {
         a class="brand" id="nav-home" href={ (base) "/chat" } { "nunchi" }
         ul {
             li { a id="nav-chat" href={ (base) "/chat" } aria-current=[current(section == Section::Chat)] { "전체 채팅" } }
@@ -122,7 +127,8 @@ async fn nav(app: &App, section: Section<'_>) -> Html {
             // The page body says why and what to do.
             Err(_) => p class="nav-note" { (bind("비서 목록을 못 읽었어")) },
         }
-    }
+    };
+    (markup, unread)
 }
 
 #[derive(Deserialize)]
@@ -131,7 +137,10 @@ pub(crate) struct NavQuery {
     agent: Option<String>,
 }
 
-pub(crate) async fn nav_part(State(app): State<Arc<App>>, Query(query): Query<NavQuery>) -> Html {
+pub(crate) async fn nav_part(
+    State(app): State<Arc<App>>,
+    Query(query): Query<NavQuery>,
+) -> Response {
     let section = match (query.at.as_str(), query.agent.as_deref()) {
         ("agent", Some(agent)) => Section::Agent(agent),
         ("tasks", _) => Section::Tasks,
@@ -139,7 +148,10 @@ pub(crate) async fn nav_part(State(app): State<Arc<App>>, Query(query): Query<Na
         ("search", _) => Section::Search,
         _ => Section::Chat,
     };
-    nav(&app, section).await
+    match nav(&app, section).await {
+        (markup, Some(how)) => ([(UNREAD, how)], markup).into_response(),
+        (markup, None) => markup.into_response(),
+    }
 }
 
 pub(crate) async fn login_page() -> Html {

@@ -194,6 +194,9 @@ main a {
 .error-text { color: var(--bad); }
 .empty { padding: var(--s6) 0; color: var(--ink-soft); text-align: center; }
 .empty a { display: flex; align-items: center; justify-content: center; min-height: var(--control); }
+/* The same space above and below the text of a notice or a failure. */
+.notice > :first-child, .block > :first-child, .card > :first-child { margin-top: 0; }
+.notice > :last-child, .block > :last-child, .card > :last-child, .messages .card .recorded:last-child .text { margin-bottom: 0; }
 .recorded { margin-top: var(--s2); }
 .recorded .label { font-size: var(--text-s); font-weight: 600; }
 
@@ -329,7 +332,10 @@ body.login { display: flex; flex-direction: column; }
   body { display: flex; flex-direction: column; }
   nav { position: static; align-self: stretch; height: auto; padding: var(--s2); }
   /* Keeps the four destinations on one row at 320px. */
-  nav a { padding-inline: var(--s2); }
+  /* Room for the focus ring when tabbing back up to a link at the top edge. */
+  nav a { padding-inline: var(--s2); scroll-margin-block: var(--s2); }
+  .filters { gap: var(--s2); }
+  .filters a { padding-inline: var(--s2); }
   nav ul { display: flex; flex-wrap: wrap; gap: var(--s2); }
   nav .badge, .count { margin-left: 0; }
   .brand, .nav-label { display: none !important; }

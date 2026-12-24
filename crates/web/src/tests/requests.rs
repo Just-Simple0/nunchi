@@ -65,7 +65,7 @@ async fn an_edited_form_is_not_reported_as_sent() {
         let response = web.send(&form, agent, prompt).await;
         assert!(!response.headers().contains_key("hx-trigger"));
         let body = response.text().await.unwrap();
-        assert!(body.contains("지금 글은 안\u{a0}보냈어"), "{body}");
+        assert!(body.contains("안\u{a0}보냈어"), "{body}");
         let start = body.find(r#"id="form-id" value=""#).unwrap() + 20;
         fresh = body[start..start + 64].to_owned();
     }
@@ -174,14 +174,23 @@ async fn an_unclear_outcome_is_reported_and_not_repeated() {
 
 #[tokio::test]
 async fn a_sent_task_without_a_next_form_id_is_still_reported_as_sent() {
-    let response = crate::views::sent(crate::send::Sent::Yes, None);
+    let daemon = Daemon::start().await;
+    let web = Web::start(daemon.socket()).await;
+    web.log_in().await;
+    let form = web.form().await;
+    web.app.forms.lock().unwrap().exhausted = true;
+    let response = web.send(&form, "helper", "once").await;
     assert_eq!(response.status(), 200);
     assert_eq!(response.headers()["hx-trigger"], "sent");
-    let body = axum::body::to_bytes(response.into_body(), 4096)
-        .await
-        .unwrap();
-    let body = std::str::from_utf8(&body).unwrap();
-    assert!(!body.contains("error-text") && !body.contains("form-id"));
+    let body = response.text().await.unwrap();
+    assert!(
+        !body.contains("error-text") && !body.contains("form-id"),
+        "{body}"
+    );
+    assert_eq!(daemon.tasks().await.len(), 1);
+    // The form keeps its id, which repeats the answer instead of the task.
+    web.send(&form, "helper", "once").await;
+    assert_eq!(daemon.tasks().await.len(), 1);
 }
 
 #[tokio::test]

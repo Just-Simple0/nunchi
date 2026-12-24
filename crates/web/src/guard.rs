@@ -75,9 +75,17 @@ pub(crate) async fn deadline(
     request: Request,
     next: Next,
 ) -> Response {
+    let fragment = request.uri().path().starts_with("/part/");
     match tokio::time::timeout(app.answer_within, next.run(request)).await {
         Ok(response) => response,
-        Err(_) => (StatusCode::GATEWAY_TIMEOUT, views::silent()).into_response(),
+        Err(_) => {
+            let body = if fragment {
+                views::silent_notice()
+            } else {
+                views::silent_page()
+            };
+            (StatusCode::GATEWAY_TIMEOUT, body).into_response()
+        }
     }
 }
 

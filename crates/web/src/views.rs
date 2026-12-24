@@ -66,11 +66,14 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
 /// it for a successful read.
 const UNREAD: &str = "nunchi-unread";
 
-/// A polled fragment. While the daemon is off the page keeps what it already shows.
+/// A polled fragment. While the daemon is off the page keeps what it already shows, unless
+/// all it shows is a notice: then the notice in this answer replaces it.
 fn fragment(result: Result<Html, Unavailable>) -> Response {
     match result {
         Ok(markup) => markup.into_response(),
-        Err(Unavailable::NotRunning) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(why @ Unavailable::NotRunning) => {
+            (StatusCode::SERVICE_UNAVAILABLE, unavailable(&why)).into_response()
+        }
         Err(why) => ([(UNREAD, "true")], unavailable(&why)).into_response(),
     }
 }
@@ -82,6 +85,10 @@ fn bind(sentence: &str) -> String {
     [
         (" 수 ", "\u{a0}수\u{a0}"),
         ("답이 ", "답이\u{a0}"),
+        (" 뒤", "\u{a0}뒤"),
+        ("지금 글은", "지금\u{a0}글은"),
+        ("작업 목록", "작업\u{a0}목록"),
+        ("시 이후", "시\u{a0}이후"),
         ("다 쓰면", "다\u{a0}쓰면"),
         ("새로 ", "새로\u{a0}"),
         (" 맡겨.", "\u{a0}맡겨."),
@@ -108,16 +115,31 @@ fn command(line: &str) -> Html {
     html! { code class="cmd" { (line) } }
 }
 
-/// What a page shows when the daemon takes a request and never answers.
-pub(crate) fn silent() -> Html {
+/// Restarting is not safe advice by itself: a daemon that is only slow may be doing work.
+const RESTART_CUTS_WORK: &str = "다시 켜면 진행 중인 일이 끊길 수 있어.";
+
+/// What a polled region shows when the daemon takes its request and never answers.
+pub(crate) fn silent_notice() -> Html {
+    html! {
+        div class="notice error" role="alert" {
+            p { (bind("데몬이 답하지 않아. 답하면 이어서 보여 줄게.")) }
+            p { (bind(RESTART_CUTS_WORK)) }
+        }
+    }
+}
+
+/// The same for a whole page. It asks again by itself, so it does not outlast the silence.
+pub(crate) fn silent_page() -> Html {
     html! {
         (DOCTYPE)
         html lang="ko" {
             (layout::head("답 없음"))
+            meta http-equiv="refresh" content="5";
             body class="login" {
                 main {
                     h1 { "답이 없어" }
-                    p { "데몬이 답하지 않아. " (command("nunchi daemon")) (bind("을 다시 켠 뒤 새로 고쳐.")) }
+                    p { (bind("데몬이 답하지 않아. 몇 초마다 다시 시도해.")) }
+                    p { (bind(RESTART_CUTS_WORK)) }
                 }
             }
         }
@@ -224,8 +246,14 @@ fn unavailable(why: &Unavailable) -> Html {
                 (bind("데몬이 이전 버전이라 이 화면을 못 보여 줘. 새로 빌드한 "))
                 (command("nunchi daemon")) "으로 다시\u{a0}켜."
             },
+            Unavailable::Mismatch(message) => div class="notice error" role="alert" {
+                p { (bind("데몬에서 읽지 못했어.")) }
+                p { (command("nunchi web")) "과 " (command("nunchi daemon")) (bind("을 같은 빌드로 맞춰 줘.")) }
+                (recorded("오류 내용 (원문)", message))
+            },
             Unavailable::Other(message) => div class="notice error" role="alert" {
-                p { "데몬에서 읽지 못했어." }
+                p { (bind("데몬에서 읽지 못했어.")) }
+                p { (bind("잠시 뒤에도 같으면 터미널에서 데몬 로그를 확인해.")) }
                 (recorded("오류 내용 (원문)", message))
             },
         }

@@ -39,10 +39,17 @@ type Cell = Arc<OnceCell<(u64, Sent)>>;
 pub(crate) struct Forms {
     cells: VecDeque<(String, Cell)>,
     fingerprints: RandomState,
+    /// Makes `issue` fail, which only a broken random source would otherwise do.
+    #[cfg(test)]
+    pub(crate) exhausted: bool,
 }
 
 impl Forms {
     pub fn issue(&mut self) -> std::io::Result<String> {
+        #[cfg(test)]
+        if self.exhausted {
+            return Err(std::io::Error::other("no more form ids"));
+        }
         let id = random()?;
         if self.cells.len() == MAX_FORMS {
             self.cells.pop_front();

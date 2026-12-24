@@ -60,7 +60,14 @@ for (const [property, id] of [["--banner-space", "connection"], ["--composer-spa
 
 document.addEventListener("htmx:beforeSwap", ({ detail }) => {
   const target = detail.target;
-  if (!detail.requestConfig.elt.hasAttribute("data-poll") || !detail.shouldSwap) return;
+  if (!detail.requestConfig.elt.hasAttribute("data-poll")) return;
+  // A region that only holds a notice always shows the latest one, so it cannot go on
+  // saying the daemon is off after that stopped being true.
+  if (target.id === "live" && !haveRead && [503, 504].includes(detail.xhr.status)) {
+    detail.shouldSwap = true;
+    detail.isError = false;
+  }
+  if (!detail.shouldSwap) return;
   // An open select must not be rebuilt under the pointer.
   const busy = target.tagName === "SELECT" && target.value && document.activeElement === target;
   const next = normal(detail.serverResponse);
@@ -90,35 +97,47 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
   keep = null;
 });
 
-// What is wrong with each region, shown until that region answers again.
-const problems = new Map();
-
 // In the messages below "_" joins words that must stay on one line, and backticks mark a
 // command.
 const bound = (text) => text.replaceAll("_", "\u00a0");
-const UNREACHABLE = "대시보드 서버에 연결할 수 없어. `nunchi web`이 켜져_있는지 확인해.";
+
+// The banner says one thing, worked out from how the latest polled request went. Nothing
+// from earlier requests is kept, so no message outlives what it describes.
+let latest = { sent: 0, reachable: true, status: 200, daemon: "ok" };
+let requests = 0;
 
 // Whether the log on screen is something the daemon actually sent.
 let haveRead = Boolean(document.querySelector("#live[data-read]"));
 
-function daemonOff() {
-  if (haveRead) {
-    return "데몬이 꺼져 있어. 보이는 내용은 마지막으로 받은_거야. `nunchi daemon`을 켜면 이어서 보여_줄게.";
-  }
-  // A page drawn without the daemon already says so.
-  return document.querySelector("[data-daemon-off]")
-    ? ""
-    : "데몬이 꺼져 있어. 터미널에서 `nunchi daemon`을 켜.";
+/** What an answer says about the daemon. */
+function daemonState(xhr) {
+  if (xhr.status === 503 || xhr.getResponseHeader("nunchi-unread") === "off") return "off";
+  return xhr.status === 504 ? "silent" : "ok";
 }
 
-function report(element, text) {
-  if (text) problems.set(element, text);
-  else problems.delete(element);
-  const banner = document.getElementById("connection");
-  const message = [...problems.values()][0] ?? "";
-  if ((banner.dataset.message ?? "") !== message) {
-    banner.dataset.message = message;
-    banner.replaceChildren(
+function banner() {
+  const region = document.getElementById("live");
+  // A region holding only a notice already says how the daemon is.
+  const said = region && !haveRead;
+  const { reachable, status, daemon } = latest;
+  if (!reachable) return "대시보드 서버에 연결할 수 없어. `nunchi web`이 켜져_있는지 확인해.";
+  if ([401, 403, 404].includes(status)) {
+    return "다시_로그인해야 해. `nunchi web`이 알려_준 새 주소를 열어.";
+  }
+  if (status >= 400 && daemon === "ok") return "요청을 처리하지 못했어 (" + status + ").";
+  if (said || daemon === "ok") return "";
+  const last = region ? " 보이는 내용은 마지막으로 받은_거야." : "";
+  return daemon === "off"
+    ? "데몬이 꺼져 있어." + last + " 터미널에서 `nunchi daemon`을_켜."
+    : "데몬이 답하지 않아." + last + " 다시_켜면 진행 중인 일이 끊길_수_있어.";
+}
+
+function showBanner() {
+  const element = document.getElementById("connection");
+  const message = banner();
+  if ((element.dataset.message ?? "") !== message) {
+    element.dataset.message = message;
+    element.replaceChildren(
       ...bound(message)
         .split("`")
         .map((part, index) =>
@@ -128,16 +147,48 @@ function report(element, text) {
         ),
     );
   }
-  banner.hidden = !message;
+  element.hidden = !message;
 }
+
+/** Takes the outcome of a polled request unless a later one has already answered. */
+function heard(xhr, outcome) {
+  if (xhr.sent < latest.sent) return;
+  latest = { sent: xhr.sent, ...outcome };
+  showBanner();
+}
+
+// The id of a form whose send has no answer yet, with a digest of what it sent. It is kept
+// for this tab so that a browser that brings that text back after leaving cannot hand the
+// task over a second time. Other text is a draft that was never sent.
+const UNANSWERED = "nunchi-unanswered";
+
+function digest(text) {
+  let hash = 0;
+  for (const character of text) hash = Math.imul(hash, 31) + character.codePointAt(0);
+  return hash;
+}
+
+addEventListener("pageshow", () => {
+  const form = document.getElementById("composer");
+  const [id, sent] = JSON.parse(sessionStorage.getItem(UNANSWERED) ?? "[]");
+  if (!form || !id || form.elements.form.value === id) return;
+  if (digest(form.elements.prompt.value) !== sent) return;
+  form.elements.form.value = id;
+  complain("이 글은 이미 보냈을_수_있어. 다시_눌러도 두_번_보내지_않아.");
+});
 
 let sentText = null;
 
 document.addEventListener("htmx:beforeRequest", (event) => {
-  const element = event.detail.elt;
+  const { elt: element, xhr } = event.detail;
+  xhr.sent = ++requests;
   if (element.hasAttribute("data-poll") && document.hidden) event.preventDefault();
   if (element.id === "composer") {
     sentText = element.elements.prompt.value;
+    sessionStorage.setItem(
+      UNANSWERED,
+      JSON.stringify([element.elements.form.value, digest(sentText)]),
+    );
     document.getElementById("send-result").textContent = "보내는 중…";
     // Not `disabled`: that would drop the focus. htmx drops a second submit by itself.
     element.querySelector("button").setAttribute("aria-disabled", "true");
@@ -145,9 +196,10 @@ document.addEventListener("htmx:beforeRequest", (event) => {
 });
 
 document.addEventListener("htmx:sendError", ({ detail }) => {
-  report(detail.elt, UNREACHABLE);
   if (detail.elt.id === "composer") {
     complain("연결이 끊겼어. 다시_눌러도 두_번_보내지_않아.");
+  } else {
+    heard(detail.xhr, { reachable: false, status: 0, daemon: "ok" });
   }
 });
 
@@ -178,36 +230,25 @@ function reopen() {
 }
 
 document.addEventListener("htmx:afterRequest", ({ detail }) => {
-  if (detail.elt.id === "composer") {
-    detail.elt.querySelector("button").removeAttribute("aria-disabled");
+  const { elt: element, xhr } = detail;
+  const status = xhr.status;
+  if (element.id === "composer") {
+    element.querySelector("button").removeAttribute("aria-disabled");
+    if (status === 200) sessionStorage.removeItem(UNANSWERED);
+    else if (status) {
+      // Unanswered is not refused: the daemon may still take the task.
+      complain(status === 504 ? "보냈는지 확인하지 못했어. 작업_목록을 먼저 확인해." : "못_보냈어.");
+    }
+    return;
   }
-  if (!detail.xhr.status) return;
-  const status = detail.xhr.status;
-  // Any answer proves the server is there again, whoever failed to reach it.
-  for (const [element, text] of problems) {
-    if (text === UNREACHABLE) problems.delete(element);
-  }
+  if (!status) return;
   // The latest answer for the log decides: what was read, or a notice saying it was not.
-  const answered = detail.elt.id === "live" && status === 200;
-  const read = answered && !detail.xhr.getResponseHeader("nunchi-unread");
+  const answered = element.id === "live" && status === 200;
+  const read = answered && !xhr.getResponseHeader("nunchi-unread");
   if (answered) haveRead = read;
-  let problem = "";
-  if (status === 401 || status === 403 || status === 404) {
-    problem = "다시_로그인해야 해. `nunchi web`이 알려_준 새 주소를 열어.";
-  } else if (status === 503) {
-    problem = daemonOff();
-  } else if (status === 504) {
-    problem = "데몬이 답하지 않아. `nunchi daemon`을 다시_켜.";
-  } else if (status >= 400) {
-    problem = "요청을 처리하지 못했어 (" + status + ").";
-  }
-  report(detail.elt, problem);
+  heard(xhr, { reachable: true, status, daemon: daemonState(xhr) });
   if (read) reopen();
   else if (answered) explain();
-  if (problem && detail.elt.id === "composer") {
-    // Unanswered is not refused: the daemon may still take the task.
-    complain(status === 504 ? "보냈는지 확인하지 못했어. 작업 목록을 먼저 확인해." : "못_보냈어.");
-  }
 });
 
 document.addEventListener("sent", () => {
