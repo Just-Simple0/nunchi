@@ -92,11 +92,9 @@ fn response(outcome: Outcome, approval: &str) -> Response {
         Outcome::Replied { state, replayed } => {
             Json(json!({"state":state,"replayed":replayed})).into_response()
         }
-        Outcome::KeyReused => (
-            StatusCode::CONFLICT,
-            Json(json!({"error":"the reply was not recorded: this idempotency_key was already used for the other kind of reply (progress or final); send it again with a new idempotency_key and the same lease"})),
-        )
-            .into_response(),
+        Outcome::KeyReused => {
+            (StatusCode::CONFLICT, Json(json!({"error":KEY_REUSED}))).into_response()
+        }
         Outcome::Missing => StatusCode::NOT_FOUND.into_response(),
         Outcome::Conflict => StatusCode::CONFLICT.into_response(),
         Outcome::TooLarge => StatusCode::PAYLOAD_TOO_LARGE.into_response(),

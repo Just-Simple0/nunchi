@@ -42,6 +42,7 @@ const MAX_IN_FLIGHT: usize = 8;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DAEMON_TIMEOUT: Duration = Duration::from_secs(5);
 const CLAIM_BODY_LIMIT: usize = 1024;
+const KEY_REUSED: &str = "the reply was not recorded: this idempotency_key was already used for the other kind of reply (progress or final); send it again with a new idempotency_key and the same lease. If the lease is refused as not current, claim the task again and send the answer you already have without repeating the work; stop if the claim is refused too";
 
 #[derive(clap::Subcommand)]
 pub(super) enum Command {

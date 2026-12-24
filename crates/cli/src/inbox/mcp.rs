@@ -147,9 +147,7 @@ fn failure(outcome: Option<Outcome>) -> CallToolResult {
         Some(Outcome::Conflict) => {
             "the task is not free to claim, or the lease or idempotency_key is not from its current claim"
         }
-        Some(Outcome::KeyReused) => {
-            "the reply was not recorded: this idempotency_key was already used for the other kind of reply (progress or final); send it again with a new idempotency_key and the same lease. If the lease is refused as not current, call claim_task for a new one and send the answer you already have without repeating the work; stop if the claim is refused too"
-        }
+        Some(Outcome::KeyReused) => super::KEY_REUSED,
         Some(Outcome::TooLarge) => "the reply text is too large; shorten it",
         Some(Outcome::InvalidKey) => "idempotency_key must be 1 to 256 bytes and not blank",
         Some(
