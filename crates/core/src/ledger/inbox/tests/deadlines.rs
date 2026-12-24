@@ -138,14 +138,31 @@ fn hub_start_fails_interrupted_tasks_then_restores_deadlines_then_sweeps() {
 }
 
 #[test]
-fn a_due_row_with_nothing_to_expire_is_cleared_without_reporting_a_change() {
+fn a_task_waiting_for_the_user_keeps_its_lease_and_can_still_expire_afterwards() {
+    for state in [TaskState::InputRequired, TaskState::AwaitingApproval] {
+        let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
+        let id = submit(&ledger);
+        set(&ledger.lock(), &id, state, 1, Some(1));
+        ledger
+            .lock()
+            .execute("UPDATE inbox SET lease='lease'", [])
+            .unwrap();
+        let before = stored(&ledger.lock());
+        assert!(!ledger.sweep().unwrap());
+        assert_eq!(stored(&ledger.lock()), before);
+        set(&ledger.lock(), &id, TaskState::Working, 1, Some(1));
+        assert!(ledger.sweep().unwrap());
+        assert_eq!(
+            ledger.task(&id).unwrap().unwrap().state,
+            TaskState::Submitted
+        );
+    }
+}
+
+#[test]
+fn a_due_row_of_an_ended_task_is_cleared_without_reporting_a_change() {
     let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
-    for state in [
-        TaskState::Completed,
-        TaskState::Failed,
-        TaskState::InputRequired,
-        TaskState::AwaitingApproval,
-    ] {
+    for state in [TaskState::Completed, TaskState::Failed] {
         let id = submit(&ledger);
         set(&ledger.lock(), &id, state, 1, Some(1));
     }

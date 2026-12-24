@@ -104,12 +104,10 @@ impl Ledger {
                     Some(ProviderEvent::LeaseExpired),
                     Some(pickup::deadline(&self.pickup_limits, &task.agent, now)),
                 ),
+                // Once the task works again, its lease must still be there to use or to expire.
+                TaskState::InputRequired | TaskState::AwaitingApproval => continue,
                 // Nothing expires, but a deadline left due would be selected on every sweep.
-                // Replies need a working task, so no holder loses a usable lease here.
-                TaskState::InputRequired
-                | TaskState::AwaitingApproval
-                | TaskState::Completed
-                | TaskState::Failed => (None, None),
+                TaskState::Completed | TaskState::Failed => (None, None),
             };
             conn.execute(
                 "UPDATE inbox SET deadline=?2,lease=NULL WHERE task_id=?1",
