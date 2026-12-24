@@ -26,6 +26,18 @@ impl From<MuseError> for LoginError {
     }
 }
 
+/// Logging in opens the private route, so it needs a config that uses it. Logging out does not.
+fn private_route(home: &Path) -> Result<(), LoginError> {
+    match Config::load(home)?.agents.get("muse") {
+        Some(agent) if agent.transport != Transport::Private => Err(LoginError::Failed(
+            "unsupported: the Muse cookie login is only for transport = \"private\", and \
+             config.toml uses another one; for slack run `nunchi login slack`"
+                .into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn session(home: &Path) -> Result<Session, LoginError> {
     let settings = match Config::load(home)?.agents.get("muse") {
         Some(agent) if agent.transport == Transport::Private => Settings::parse(&agent.extra)?,
@@ -42,6 +54,7 @@ pub async fn login(args: &[String], home: &Path) -> Result<(), LoginError> {
         clap::error::ErrorKind::DisplayHelp => LoginError::Usage(err),
         _ => LoginError::Failed("invalid options; see `nunchi login muse -- --help`".into()),
     })?;
+    private_route(home)?;
     if !io::stdin().is_terminal() {
         return Err(LoginError::Failed("Muse login requires a TTY".into()));
     }
@@ -63,4 +76,14 @@ pub async fn logout(home: &Path) -> Result<(), LoginError> {
     }
     println!("server-side revoke is unavailable; log out in the Muse browser session too");
     Ok(())
+}
+
+#[tokio::test]
+async fn cookie_login_is_refused_while_config_uses_another_transport() {
+    let home = tempfile::tempdir().unwrap();
+    let config = "[agents.muse]\ntransport='slack'\nslack_channel='C0CHANNEL1'\n\
+                  slack_user='U0OWNER001'\nslack_app='A0AGENT001'\n";
+    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    let error = login(&[], home.path()).await.unwrap_err().to_string();
+    assert!(error.starts_with("unsupported"), "{error}");
 }

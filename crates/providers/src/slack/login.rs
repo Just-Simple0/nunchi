@@ -69,6 +69,12 @@ pub async fn login(args: &[String], home: &Path) -> Result<(), LoginError> {
     }
     nunchi_core::prepare_home(home)?;
     let agents = configured(home)?;
+    let base = server(&agents)?;
+    if base != production() {
+        eprintln!(
+            "config.toml sets base_url: the token goes to the test server {base}, not to Slack"
+        );
+    }
     let token = tokio::task::spawn_blocking(|| {
         crate::terminal::hidden_line("Slack bot token (xoxb-, hidden): ")
     })
@@ -131,13 +137,29 @@ pub(super) async fn save(
     Ok(identity)
 }
 
+/// Deletes this home's token for Slack whatever the config says now, and for a test server it names.
+pub(super) fn forget(
+    agents: &[Settings],
+    store: &dyn SecretStore,
+    home: &Path,
+) -> Result<bool, LoginError> {
+    let mut existed = false;
+    for base in std::iter::once(production()).chain(agents.iter().map(|agent| agent.base.clone())) {
+        let account = token_account(home, &base).map_err(failed)?;
+        existed |= store.delete(&account).map_err(failed)?;
+    }
+    Ok(existed)
+}
+
 pub async fn logout(home: &Path) -> Result<(), LoginError> {
-    let base = server(&configured(home)?)?;
-    let account = token_account(home, &base).map_err(failed)?;
-    let existed = tokio::task::spawn_blocking(move || Keychain.delete(&account))
+    let agents = configured(home).unwrap_or_else(|err| {
+        eprintln!("cannot tell whether config.toml names a test server: {err}");
+        Vec::new()
+    });
+    let home = home.to_owned();
+    let existed = tokio::task::spawn_blocking(move || forget(&agents, &Keychain, &home))
         .await
-        .map_err(|_| LoginError::Failed("Keychain task failed".into()))?
-        .map_err(failed)?;
+        .map_err(|_| LoginError::Failed("Keychain task failed".into()))??;
     if existed {
         println!(
             "deleted the local Slack bot token; logins and keys of other transports were not touched"

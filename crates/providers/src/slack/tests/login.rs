@@ -1,5 +1,5 @@
 use super::*;
-use crate::slack::login::save;
+use crate::slack::login::{forget, save};
 
 async fn attempt(fake: &Fake, token: &str, body: Value) -> (Result<String, String>, usize) {
     let calls = Arc::new(Mutex::new(0));
@@ -64,6 +64,25 @@ async fn test_servers_and_homes_never_share_the_production_token() {
     assert!(ours.starts_with("slack-bot@"));
     assert_ne!(ours, account(fake.home.path(), &fake.settings.base));
     assert_ne!(ours, account(other.path(), &production));
+}
+
+#[tokio::test]
+async fn logout_deletes_the_production_token_even_when_a_test_server_is_configured() {
+    let fake = Fake::new().await;
+    let home = fake.home.path();
+    let production = token_account(home, &settings("").base).unwrap();
+    let other_home =
+        token_account(tempfile::tempdir().unwrap().path(), &settings("").base).unwrap();
+    for account in [&production, &other_home] {
+        fake.store.set(account, TOKEN).unwrap();
+    }
+    let agents = std::slice::from_ref(&fake.settings);
+    assert!(forget(agents, &*fake.store, home).unwrap());
+    let test_server = token_account(home, &fake.settings.base).unwrap();
+    assert_eq!(fake.store.get(&production).unwrap(), None);
+    assert_eq!(fake.store.get(&test_server).unwrap(), None);
+    assert!(fake.store.get(&other_home).unwrap().is_some());
+    assert!(!forget(agents, &*fake.store, home).unwrap());
 }
 
 #[tokio::test]
