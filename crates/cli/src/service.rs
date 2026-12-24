@@ -187,12 +187,12 @@ impl<'a> Service<'a> {
         Ok(present)
     }
 
-    /// Keeps a second install or uninstall of this home out until the file is dropped.
-    fn exclusive(&self) -> anyhow::Result<File> {
+    /// Keeps a second install or uninstall of this home out until the guard is dropped.
+    fn exclusive(&self) -> anyhow::Result<HomeLock> {
         let home = File::open(&self.home)?;
         home.try_lock()
             .context("another `nunchi service` command is running for this home")?;
-        Ok(home)
+        Ok(HomeLock(home))
     }
 
     /// Unloads a job and waits until launchd has let go of it.
@@ -301,6 +301,18 @@ impl<'a> Service<'a> {
             answering: recorded && probe.is_some_and(|probe| self.host.answers(&probe)),
             disabled: self.host.disabled(&label)?,
         })
+    }
+}
+
+/// Holds the home's flock. Closing the file is not enough: macOS posix_spawn copies descriptors
+/// into a child until it execs, and the copy keeps the lock, so the guard unlocks explicitly.
+struct HomeLock(File);
+
+impl Drop for HomeLock {
+    fn drop(&mut self) {
+        if let Err(err) = self.0.unlock() {
+            tracing::warn!(%err, "releasing the service lock failed");
+        }
     }
 }
 
