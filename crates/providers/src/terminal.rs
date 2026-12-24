@@ -42,34 +42,65 @@ pub(crate) fn hidden_line(prompt: &str) -> Result<String, LoginError> {
     ])?;
     eprint!("{prompt}");
     io::stderr().flush().map_err(|_| terminal_error())?;
+    let mut input = io::stdin().lock();
+    let line = read_line(&mut input);
+    // Drain what is left of the paste while echo is still off, above all when the line was
+    // refused: it may be a secret, and the shell would show it, run it and keep it in its history.
+    stty(&["min", "0", "time", "1"])?;
+    let mut buffer = [0; 4096];
+    let mut extra = false;
+    while input.read(&mut buffer).map_err(|_| terminal_error())? != 0 {
+        extra = true;
+    }
+    let line = line?;
+    if extra {
+        return Err(terminal_error());
+    }
+    String::from_utf8(line).map_err(|_| terminal_error())
+}
+
+/// Reads up to a newline that must end what was read, and refuses any other control byte.
+fn read_line(input: &mut impl Read) -> Result<Vec<u8>, LoginError> {
     let mut line = Vec::new();
     let mut buffer = [0; 4096];
-    let mut input = io::stdin().lock();
     loop {
         let n = input.read(&mut buffer).map_err(|_| terminal_error())?;
         if n == 0 || line.len() + n > 65536 {
             return Err(terminal_error());
         }
-        line.extend_from_slice(&buffer[..n]);
-        if buffer[..n].contains(&b'\n') {
-            // Drain a multi-line paste while echo is still off. Never leave a
-            // second line queued for the shell when the login command returns.
-            stty(&["min", "0", "time", "1"])?;
-            let mut extra = false;
-            while input.read(&mut buffer).map_err(|_| terminal_error())? != 0 {
-                extra = true;
-            }
-            if extra || line.last() != Some(&b'\n') {
-                return Err(terminal_error());
-            }
-            line.pop();
-            if line.iter().any(u8::is_ascii_control) {
-                return Err(terminal_error());
-            }
-            return String::from_utf8(line).map_err(|_| terminal_error());
-        }
-        if buffer[..n].iter().any(u8::is_ascii_control) {
+        let (text, ended) = match buffer[..n].strip_suffix(b"\n") {
+            Some(text) => (text, true),
+            None => (&buffer[..n], false),
+        };
+        if text.iter().any(u8::is_ascii_control) {
             return Err(terminal_error());
+        }
+        line.extend_from_slice(text);
+        if ended {
+            return Ok(line);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_one_plain_line_is_read() {
+        // `chain` hands the two parts over in separate reads, as a long paste arrives.
+        let read = |first: &[u8], rest: &[u8]| read_line(&mut first.chain(rest)).ok();
+        let long = [b'x'; 9000];
+        assert_eq!(read(b"ab", b"cd\n").unwrap(), b"abcd");
+        assert_eq!(read(&long, b"\n").unwrap(), long);
+        for (first, rest) in [
+            (&b"a\tb"[..], &b"c\n"[..]),
+            (b"a\nb\n", b""),
+            (b"\x03ab\n", b""),
+            (b"ab", b""),
+            (&[b'x'; 70_000], b"\n"),
+        ] {
+            assert_eq!(read(first, rest), None);
         }
     }
 }
