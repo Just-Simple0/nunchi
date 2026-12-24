@@ -45,6 +45,13 @@ pub enum Error {
     Connect(std::io::Error),
     #[error("protocol: {0}")]
     Protocol(String),
+    /// Refused by the client before connecting.
+    #[error("protocol: request exceeds {0} bytes")]
+    RequestTooLarge(usize),
+    /// The daemon answered in another version. A daemon refuses a request of a version other
+    /// than its own before running it, and every later version has to keep doing so.
+    #[error("protocol: daemon speaks protocol {daemon}, this client speaks {client}")]
+    VersionMismatch { daemon: u32, client: u32 },
     #[error("{0}")]
     Remote(String),
     #[error("config: {0}")]
@@ -86,6 +93,14 @@ impl Error {
 mod tests {
     use super::*;
     use crate::model::Transport;
+    use crate::provider::ProviderError;
+
+    #[test]
+    fn provider_state_error_shows_its_cause_once() {
+        let err = ProviderError::State(std::io::Error::other("boom").into());
+        assert_eq!(err.to_string().matches("boom").count(), 1);
+        assert!(std::error::Error::source(&err).is_none());
+    }
 
     #[test]
     fn disabled_route_is_recognized_after_relay_as_text() {

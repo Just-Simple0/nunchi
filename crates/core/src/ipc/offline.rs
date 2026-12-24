@@ -49,7 +49,13 @@ pub async fn block_login(home: &Path, agent: &str, reason: &str) -> Result<Block
                 Err(Error::DaemonUnavailable(_)) => {}
                 // A connected peer can be stopping or predate DisableRoute.
                 // Retry IPC, never open a second writer on that evidence.
-                Err(Error::Remote(_) | Error::Protocol(_) | Error::Io(_) | Error::Connect(_)) => {
+                Err(
+                    Error::Remote(_)
+                    | Error::Protocol(_)
+                    | Error::VersionMismatch { .. }
+                    | Error::Io(_)
+                    | Error::Connect(_),
+                ) => {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     continue;
                 }

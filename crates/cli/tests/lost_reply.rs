@@ -58,7 +58,9 @@ fn refusal() -> String {
 
 #[test]
 fn ask_warns_of_a_possible_submission_when_no_complete_reply_comes() {
-    for reply in ["", "{\"v\":3,\"body\":{\"ty"] {
+    let cut = "{\"v\":3,\"body\":{\"ty";
+    let unreadable = "{\"v\":3,\"body\":{\"type\":\"unheard_of\"}}\n";
+    for reply in ["", cut, "not json\n", unreadable] {
         let home = tempfile::tempdir().unwrap();
         daemon(home.path(), vec![reply.into()]);
         let stderr = failure(home.path(), &["ask", "echo", "hello"]);
@@ -86,6 +88,27 @@ fn ask_does_not_warn_when_the_request_never_left() {
         let stderr = failure(home.path(), &["ask", "echo", "hello"]);
         assert!(!stderr.contains(MAYBE_SUBMITTED), "{stderr}");
     }
+}
+
+#[test]
+fn ask_does_not_warn_about_a_request_too_large_to_send() {
+    let home = tempfile::tempdir().unwrap();
+    // Each control character takes six bytes once escaped.
+    let prompt = "\u{1}".repeat(200_000);
+    let stderr = failure(home.path(), &["ask", "echo", &prompt]);
+    assert_eq!(stderr, "nunchi: protocol: request exceeds 1048576 bytes\n");
+}
+
+#[test]
+fn ask_does_not_warn_when_a_daemon_of_another_version_refuses() {
+    let home = tempfile::tempdir().unwrap();
+    let reply = "{\"v\":2,\"body\":{\"type\":\"error\",\"data\":\"unsupported\"}}\n";
+    daemon(home.path(), vec![reply.into()]);
+    let stderr = failure(home.path(), &["ask", "echo", "hello"]);
+    assert_eq!(
+        stderr,
+        "nunchi: protocol: daemon speaks protocol 2, this client speaks 3\n"
+    );
 }
 
 #[test]

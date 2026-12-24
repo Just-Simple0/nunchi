@@ -154,6 +154,13 @@ mod tests {
     use super::*;
     use crate::keychain::MemoryStore;
 
+    #[test]
+    fn home_error_shows_its_cause_once() {
+        let err = KeyError::from(std::io::Error::other("boom"));
+        assert_eq!(err.to_string().matches("boom").count(), 1);
+        assert!(std::error::Error::source(&err).is_none());
+    }
+
     enum Fault {
         CreateError(MemoryStore),
         LostWrite,

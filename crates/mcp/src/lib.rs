@@ -283,6 +283,8 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         Error::RouteNotConfirmed(_)
         | Error::Remote(_)
         | Error::Protocol(_)
+        | Error::RequestTooLarge(_)
+        | Error::VersionMismatch { .. }
         | Error::RouteDisabled { .. }
         | Error::TaskTooLong { .. }
         | Error::UnknownProvider(_)
