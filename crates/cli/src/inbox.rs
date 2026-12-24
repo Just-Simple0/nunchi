@@ -136,8 +136,12 @@ struct Inbox {
 }
 
 impl Inbox {
-    /// Returns `None` when the daemon gave no usable answer in time.
+    /// Returns `None` when the daemon gave no usable answer in time. Both front ends come
+    /// through here, so a malformed task id is missing without asking the daemon.
     async fn call(&self, action: Action) -> Option<Outcome> {
+        if !action.has_valid_id() {
+            return Some(Outcome::Missing);
+        }
         let query = self.client.inbox(&self.agent, action);
         tokio::time::timeout(DAEMON_TIMEOUT, query).await.ok()?.ok()
     }

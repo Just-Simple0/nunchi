@@ -323,6 +323,7 @@ mod tests {
             error: None,
             created_ms: 1,
             updated_ms: 1,
+            maybe_handled: false,
         };
         let relayed = wait_failed(&task, &Error::Remote("agent says resend".into()), &fence);
         assert!(relayed.starts_with("task t-1\nagent: echo\nstate: submitted"));

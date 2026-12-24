@@ -92,6 +92,8 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 | `failed` | 마지막 리스까지 만료되면 `expired: lease expired N times; it may have been partly handled — check before resubmitting` |
 
 - 한 번이라도 수령한 작업은 일부 처리가 끝났을 수 있어. 다시 맡기기 전에 통화·발송·예약·결제 내역을 확인해.
+  수령한 적 있는 작업이 실패하면 nunchi MCP의 `get_status`·`get_result`·`send_task`(`wait_secs`로 기다릴 때) 응답에 같은 안내가 울타리 밖 고정 `note:`로 붙어.
+  실패 문구가 아니라 원장의 수령 횟수로 판단하니까, 비서가 쓴 글로는 이 안내를 만들거나 없앨 수 없어.
 - 재수령 기한은 데몬이 리스 만료를 처리한 시각에 해당 비서의 현재 `expire_secs`를 더해서 정해. inbox 설정을 없앴다면 기본값 86400초를 써.
   정해진 기한은 원장에 저장해 재시작해도 늘어나지 않아. 기한 전에 다시 수령하면 새 리스 만료 시각으로 바꿔.
 - `max_claims`는 첫 수령을 포함한 총 수령 상한이야. 양의 정수로 지정해. 기본값 3이면 두 번까지 다시 가져갈 수 있어.
@@ -114,6 +116,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 | `POST /v1/tasks/{id}/reply` | `{text, final, idempotency_key}`. 같은 수령 회차에서 같은 키로 재시도하면 같은 `state` | `{state, replayed}` |
 - `claims`는 수령 전 0, 첫 수령 때 1이고 성공할 때마다 1씩 늘어. 전에 수령한 적이 있는 작업은 본문 앞에 통화·메시지·예약·결제 중복 방지 안내가 붙어.
   `claims`가 2 이상이거나, 1인데 리스가 끝나 `submitted`로 돌아온 작업이 그래. 그래서 다시 `claim`하기 전에도 보여. 첫 수령 중에는 안 붙어.
+- `{id}`가 하이픈을 넣은 36바이트 UUID가 아니면 데몬에 묻지 않고 404를 돌려줘. 다만 본문이나 리스 헤더도 잘못됐으면 그 오류(400·409·413·415·422)가 먼저 나올 수 있어. MCP 입구는 없는 작업과 같은 오류를 돌려줘.
 - 다른 비서의 작업, 기록 검색, 승인 목록·응답은 노출하지 않아. 승인 응답 API는 만들지 않아(보안 규칙).
 - `preview`는 신뢰할 수 없는 선택용 데이터야. 미리보기만 보고 실행하지 마. `claim` 후 `GET /v1/tasks/{id}`로 전문을 읽고
   결제·메시지 발송·통화는 실행 전에 반드시 피클 승인 카드로 사람의 확인을 받아.

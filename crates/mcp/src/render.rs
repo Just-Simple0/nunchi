@@ -71,8 +71,15 @@ pub(crate) fn task(task: &Task, fence: &Fence) -> String {
     if let Some(note) = unfinished_note(task.state) {
         let _ = write!(out, "\nnote: {note}");
     }
+    if task.maybe_handled {
+        let _ = write!(out, "\nnote: {MAYBE_HANDLED_NOTE}");
+    }
     out
 }
+
+const MAYBE_HANDLED_NOTE: &str = "the agent picked this task up before it failed and may have \
+     done part of it; check what was already done (calls, messages, bookings, payments) before \
+     submitting it again.";
 
 fn unfinished_note(state: TaskState) -> Option<&'static str> {
     match state {

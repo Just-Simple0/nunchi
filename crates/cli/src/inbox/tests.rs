@@ -13,6 +13,7 @@ mod limits;
 mod mcp;
 mod receipts;
 mod reply_size;
+mod task_id;
 
 const PUBLIC: &str = "agent.example.org";
 const POLICY: Policy = Policy {
