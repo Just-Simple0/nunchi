@@ -76,11 +76,12 @@ impl Ledger {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let changed = !due.is_empty();
+        let mut changed = false;
         for (task, claims, max_claims) in due {
             let (event, deadline) = match task.state {
                 TaskState::Submitted if claims == 0 => {
-                    (ProviderEvent::Failed("expired: not picked up".into()), None)
+                    let reason = "expired: not picked up".into();
+                    (Some(ProviderEvent::Failed(reason)), None)
                 }
                 TaskState::Submitted => {
                     let unit = if claims == 1 {
@@ -91,31 +92,45 @@ impl Ledger {
                     let reason = format!(
                         "expired: not picked up again after {claims} {unit}; {PARTIAL_HANDLING}"
                     );
-                    (ProviderEvent::Failed(reason), None)
+                    (Some(ProviderEvent::Failed(reason)), None)
                 }
                 TaskState::Working if claims >= max_claims => (
-                    ProviderEvent::Failed(format!(
+                    Some(ProviderEvent::Failed(format!(
                         "expired: lease expired {claims} times; {PARTIAL_HANDLING}"
-                    )),
+                    ))),
                     None,
                 ),
                 TaskState::Working => (
-                    ProviderEvent::LeaseExpired,
+                    Some(ProviderEvent::LeaseExpired),
                     Some(pickup::deadline(&self.pickup_limits, &task.agent, now)),
                 ),
+                // Nothing expires, but a deadline left due would be selected on every sweep.
+                // Replies need a working task, so no holder loses a usable lease here.
                 TaskState::InputRequired
                 | TaskState::AwaitingApproval
                 | TaskState::Completed
-                | TaskState::Failed => continue,
+                | TaskState::Failed => (None, None),
             };
             conn.execute(
                 "UPDATE inbox SET deadline=?2,lease=NULL WHERE task_id=?1",
                 params![task.id, deadline],
             )?;
-            Ledger::append(conn, task, &event, now)?;
+            // Only an event changes what a waiting caller can see.
+            if let Some(event) = event {
+                Ledger::append(conn, task, &event, now)?;
+                changed = true;
+            }
         }
         Ok(changed)
     }
+}
+
+pub(super) fn was_claimed(conn: &Connection, task_id: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM inbox WHERE task_id=?1 AND claims>0)",
+        [task_id],
+        |row| row.get(0),
+    )?)
 }
 
 struct Queue<'a> {

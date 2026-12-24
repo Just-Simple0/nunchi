@@ -56,6 +56,10 @@ pub struct Task {
     pub error: Option<String>,
     pub created_ms: i64,
     pub updated_ms: i64,
+    /// The task failed after an agent claimed it from its inbox, so part of it may be done.
+    /// Comes from the ledger's claim count, never from text an agent wrote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maybe_handled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

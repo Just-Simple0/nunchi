@@ -28,7 +28,7 @@ impl Probe {
     }
 
     /// Returns the tool's JSON on success, or its error text.
-    async fn tool(&self, name: &str, arguments: Value) -> Result<Value, String> {
+    pub(super) async fn tool(&self, name: &str, arguments: Value) -> Result<Value, String> {
         let params = json!({"name":name,"arguments":arguments});
         let reply = self.result("tools/call", params).await;
         let text = reply["result"]["content"][0]["text"].as_str().unwrap();

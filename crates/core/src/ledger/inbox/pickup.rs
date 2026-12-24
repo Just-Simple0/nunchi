@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use rusqlite::params;
+use rusqlite::{TransactionBehavior, params};
 
 use super::Ledger;
 use crate::Result;
@@ -14,7 +14,7 @@ impl Ledger {
             .conn
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
-            .transaction()?;
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let missing = tx
             .prepare(
                 "SELECT id, agent, updated_ms FROM tasks JOIN inbox ON id=task_id

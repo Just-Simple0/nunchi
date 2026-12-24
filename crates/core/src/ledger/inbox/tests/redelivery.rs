@@ -7,12 +7,13 @@ fn startup_restores_only_missing_deadlines_from_the_last_requeue() {
     let task = ledger
         .submit("a", (Transport::Official, Some(POLICY)), "test")
         .unwrap();
+    // Requeued a minute after it was created.
+    let requeued = task.created_ms + 60_000;
     ledger
         .lock()
-        .execute(
-            "UPDATE inbox SET claims=1,deadline=NULL WHERE task_id=?1",
-            [&task.id],
-        )
+        .execute_batch(&format!(
+            "UPDATE inbox SET claims=1,deadline=NULL; UPDATE tasks SET updated_ms={requeued};"
+        ))
         .unwrap();
     let ledger = ledger
         .with_pickup_limits(BTreeMap::from([("a".into(), 7)]))
@@ -20,16 +21,8 @@ fn startup_restores_only_missing_deadlines_from_the_last_requeue() {
     let ledger = ledger
         .with_pickup_limits(BTreeMap::from([("a".into(), 20)]))
         .unwrap();
-    assert!(
-        !ledger
-            .expire(&ledger.lock(), task.updated_ms + 6999)
-            .unwrap()
-    );
-    assert!(
-        ledger
-            .expire(&ledger.lock(), task.updated_ms + 7000)
-            .unwrap()
-    );
+    assert!(!ledger.expire(&ledger.lock(), requeued + 6999).unwrap());
+    assert!(ledger.expire(&ledger.lock(), requeued + 7000).unwrap());
     assert_eq!(
         ledger.task(&task.id).unwrap().unwrap().state,
         TaskState::Failed

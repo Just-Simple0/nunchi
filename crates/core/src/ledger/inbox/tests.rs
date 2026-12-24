@@ -4,6 +4,7 @@ use crate::inbox::Answer;
 use crate::ledger::{SCHEMA_V1, SCHEMA_V2, insert_task};
 use crate::model::{EventKind, HistoryQuery, Transport};
 
+mod deadlines;
 mod receipts;
 mod redelivery;
 
