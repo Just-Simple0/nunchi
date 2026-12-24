@@ -131,7 +131,13 @@ fn receipt_replays_only_for_the_lease_that_created_it() {
     };
     assert!(matches!(
         run(reply(&id, None, "progress")),
-        (Outcome::Replied(TaskState::Working), true)
+        (
+            Outcome::Replied {
+                state: TaskState::Working,
+                replayed: false
+            },
+            true
+        )
     ));
     let last = ledger.task(&id).unwrap().unwrap().updated_ms;
     assert!(
@@ -142,19 +148,39 @@ fn receipt_replays_only_for_the_lease_that_created_it() {
     let Outcome::Claimed { lease: second, .. } = run(Action::Claim(id.clone())).0 else {
         panic!()
     };
+    for header in [None, Some(second.as_str())] {
+        for is_final in [false, true] {
+            assert!(matches!(
+                run(reply_with(&id, header, "progress", is_final, "답변")),
+                (Outcome::Conflict, false)
+            ));
+        }
+    }
     assert!(matches!(
-        run(reply(&id, Some(&second), "progress")),
+        run(reply(&id, Some(&second), "done")),
+        (
+            Outcome::Replied {
+                state: TaskState::Completed,
+                replayed: false
+            },
+            true
+        )
+    ));
+    assert!(matches!(
+        run(reply(&id, None, "progress")),
         (Outcome::Conflict, false)
     ));
     assert!(matches!(
-        run(reply(&id, Some(&second), "done")),
-        (Outcome::Replied(TaskState::Completed), true)
+        run(reply(&id, Some(&first), "progress")),
+        (
+            Outcome::Replied {
+                state: TaskState::Working,
+                replayed: true
+            },
+            false
+        )
     ));
     for header in [None, Some(first.as_str())] {
-        assert!(matches!(
-            run(reply(&id, header, "progress")),
-            (Outcome::Replied(TaskState::Working), false)
-        ));
         assert!(matches!(
             run(reply(&id, header, "done")),
             (Outcome::Conflict, false)
@@ -162,7 +188,13 @@ fn receipt_replays_only_for_the_lease_that_created_it() {
     }
     assert!(matches!(
         run(reply(&id, Some(&second), "done")),
-        (Outcome::Replied(TaskState::Completed), false)
+        (
+            Outcome::Replied {
+                state: TaskState::Completed,
+                replayed: true
+            },
+            false
+        )
     ));
 }
 

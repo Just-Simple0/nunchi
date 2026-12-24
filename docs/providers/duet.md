@@ -62,7 +62,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
 |---|---|---|---|
 | `list_tasks` | 없음 | 대기 작업 최대 31개(ID, 시각, 64자 미리보기) | 변화 없음 |
 | `claim_task` | `task_id` | 본문 전체, `lease`, 만료 시각, 수령 횟수 | `delivered`, `working` |
-| `reply_task` | `task_id`, `lease`, `text`, `final`, `idempotency_key` | 새 상태 | `final=false`는 `progress`, `true`는 `reply`와 `completed` |
+| `reply_task` | `task_id`, `lease`, `text`, `final`, `idempotency_key` | `state`와 `replayed`(`true`면 이미 기록된 키라 새로 기록하지 않았고 리스도 그대로야) | `final=false`는 `progress`, `true`는 `reply`와 `completed` |
 
 - REST는 claim과 본문 조회가 따로지만 여기서는 `claim_task` 하나가 둘 다 해. 호출이 적을수록 Duet이 중간에 멈출 일이 줄어.
 - `lease`는 항상 필수야. REST처럼 첫 수령 때 생략할 수 없어.
@@ -118,7 +118,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
   남은 위험: 이 제한은 nunchi 프로세스만 지켜. 인터넷에서 헤더를 천천히 보내는 연결은 tailscaled에 쌓여.
   tailscale 1.106.7 소스(`ipn/ipnlocal/serve.go`)의 해당 `http.Server`에는 헤더 타임아웃이 없고, Tailscale의 Funnel 중계 서버가 막아 주는지는 확인하지 못했어.
   serve 로그에 401·429가 갑자기 늘거나 응답이 느려지면 공격을 의심하고 Funnel 경로를 닫아. 연결 제한에 걸려 끊긴 연결은 로그에 남지 않아.
-  이 제한을 넣은 뒤 Funnel을 거친 왕복은 아직 확인하지 않았어. 상시로 열기 전에 Duet에게 작업 목록을 한 번 확인하게 해 봐.
+  2026-12-24에 이 제한을 병합한 뒤(`986cac2`) 운영 홈에서 Duet이 Funnel을 거쳐 작업 목록을 조회했고, 요청 3건 모두 인증을 통과해 200이었어. 수령과 답변은 그때 다시 해 보지 않았어.
   아래 포트 선점과 재부팅 주의는 그대로 지켜.
 - **프롬프트 주입, 양방향:**
   - Duet은 메일과 웹을 읽어. Duet의 답은 신뢰할 수 없는 데이터라서 기존 nonce 울타리로 감싸.

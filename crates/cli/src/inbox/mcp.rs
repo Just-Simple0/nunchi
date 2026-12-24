@@ -91,7 +91,7 @@ impl Tools {
                 lease,
                 claims,
             }) => success(&json!({
-                "text": delegated(self.0.settings.approval, claims, &text),
+                "text": delegated(self.0.settings.approval, TaskState::Working, claims, &text),
                 "lease": lease,
                 "lease_expires_at": lease_expires_at,
                 "claims": claims,
@@ -101,7 +101,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Reply to a task you claimed. Use final=true once with the result, or final=false for progress, which also extends the lease. If a call fails without a clear answer, retry it with the same lease and idempotency_key. Replying never replaces the user's approval: get it before any consequential action such as sending, paying or deleting.",
+        description = "Reply to a task you claimed. Use final=true once with the result, or final=false for progress, which also extends the lease. If a call fails without a clear answer, retry it with the same lease and idempotency_key. replayed=true in the result means that key was already recorded, so this call recorded nothing new and did not extend the lease. Replying never replaces the user's approval: get it before any consequential action such as sending, paying or deleting.",
         annotations(read_only_hint = false, destructive_hint = false)
     )]
     async fn reply_task(&self, Parameters(args): Parameters<ReplyArgs>) -> CallToolResult {
@@ -116,13 +116,9 @@ impl Tools {
             },
         };
         match self.0.call(action).await {
-            // The ledger answers a reused key with the state its first reply left.
-            Some(Outcome::Replied(state)) if args.is_final && state != TaskState::Completed => {
-                error(
-                    "the final answer was not recorded: this idempotency_key was already used for a progress reply; send it again with a new idempotency_key and the same lease. If the lease is refused as not current, call claim_task for a new one and send the answer you already have without repeating the work; stop if the claim is refused too",
-                )
+            Some(Outcome::Replied { state, replayed }) => {
+                success(&json!({ "state": state, "replayed": replayed }))
             }
-            Some(Outcome::Replied(state)) => success(&json!({ "state": state })),
             // Past the IPC request limit the ledger never sees the reply to refuse it.
             None if too_large => failure(Some(Outcome::TooLarge)),
             other => failure(other),
@@ -151,6 +147,9 @@ fn failure(outcome: Option<Outcome>) -> CallToolResult {
         Some(Outcome::Conflict) => {
             "the task is not free to claim, or the lease or idempotency_key is not from its current claim"
         }
+        Some(Outcome::KeyReused) => {
+            "the reply was not recorded: this idempotency_key was already used for the other kind of reply (progress or final); send it again with a new idempotency_key and the same lease. If the lease is refused as not current, call claim_task for a new one and send the answer you already have without repeating the work; stop if the claim is refused too"
+        }
         Some(Outcome::TooLarge) => "the reply text is too large; shorten it",
         Some(Outcome::InvalidKey) => "idempotency_key must be 1 to 256 bytes and not blank",
         Some(
@@ -158,7 +157,7 @@ fn failure(outcome: Option<Outcome>) -> CallToolResult {
             | Outcome::Count(_)
             | Outcome::Task { .. }
             | Outcome::Claimed { .. }
-            | Outcome::Replied(_),
+            | Outcome::Replied { .. },
         ) => "the nunchi daemon gave an unexpected answer",
     })
 }

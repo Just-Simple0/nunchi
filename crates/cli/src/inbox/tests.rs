@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 mod connections;
 mod limits;
 mod mcp;
+mod receipts;
 mod reply_size;
 
 const PUBLIC: &str = "agent.example.org";

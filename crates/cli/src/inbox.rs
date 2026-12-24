@@ -25,6 +25,7 @@ use axum::{
 use nunchi_core::config::Config;
 use nunchi_core::inbox::{Action, Outcome};
 use nunchi_core::ipc::Client;
+use nunchi_core::model::TaskState;
 use nunchi_providers::inbox::{FrontEnd, Settings};
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -108,8 +109,9 @@ impl Inbox {
 }
 
 /// The task text as the agent sees it, headed by where it came from and what needs approval.
-fn delegated(approval: &str, claims: u32, text: &str) -> String {
-    let warning = if claims >= 2 {
+fn delegated(approval: &str, state: TaskState, claims: u32, text: &str) -> String {
+    // While a task waits in the queue, every claim it has is an earlier delivery.
+    let warning = if claims >= 2 || (claims == 1 && state == TaskState::Submitted) {
         "\n이전에 수령한 작업입니다. 통화·메시지 발송·예약·결제 내역을 먼저 확인하고 이미 처리한 일은 반복하지 마세요."
     } else {
         ""
