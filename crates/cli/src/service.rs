@@ -21,8 +21,8 @@ use anyhow::{Context, ensure};
 use nunchi_core::config::Config;
 use nunchi_providers::keychain::{Keychain, SecretStore, account_home};
 
-use crate::launchd::Job;
-use crate::terminal_text;
+use crate::launchd::{Instance, Job};
+use crate::{remove_if_present, terminal_text};
 use host::{Host, Mac, Probe};
 
 const DAEMON_LABEL: &str = "dev.nunchi.daemon";
@@ -206,7 +206,7 @@ impl<'a> Service<'a> {
     }
 
     fn remove_files(&self, job: &Job) -> anyhow::Result<()> {
-        remove_if_present(&job.instance_path(&self.home))?;
+        Instance::remove(job, &self.home)?;
         remove_if_present(&self.plist_path(job))
     }
 
@@ -283,10 +283,12 @@ impl<'a> Service<'a> {
             Job::Daemon => Some(Probe::Ipc(nunchi_core::socket_path(&self.home))),
             Job::Inbox(_) => plist.as_deref().and_then(plist::port).map(Probe::Http),
         };
+        // Without a record the job does not hold its socket, so any answer is another process's.
+        let recorded = Instance::read(job, &self.home)?.is_some();
         Ok(JobState {
             installed: plist.is_some(),
             loaded: self.host.loaded(&label)?,
-            answering: probe.is_some_and(|probe| self.host.answers(&probe)),
+            answering: recorded && probe.is_some_and(|probe| self.host.answers(&probe)),
             disabled: self.host.disabled(&label)?,
         })
     }
@@ -298,13 +300,4 @@ struct JobState {
     loaded: bool,
     answering: bool,
     disabled: bool,
-}
-
-fn remove_if_present(path: &Path) -> anyhow::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-            Err(err).with_context(|| format!("removing {}", path.display()))
-        }
-        _ => Ok(()),
-    }
 }

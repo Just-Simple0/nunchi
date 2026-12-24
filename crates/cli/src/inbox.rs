@@ -104,15 +104,9 @@ pub(super) async fn run(command: Command, client: Client) -> anyhow::Result<()> 
             let settings = settings(&agent, &Config::load(&home)?)?;
             let port = settings.listen_port;
             // Before the router: reading the token spawns `security`, which must not inherit it.
-            let adopted = launchd
-                .then(|| crate::launchd::listener(port))
-                .transpose()?;
+            let listener = listener(launchd, port).await?;
             let token = Token::for_home(agent.clone(), &home)?;
             let app = router(token, settings, client).await?;
-            let listener = match adopted {
-                Some(listener) => TcpListener::from_std(listener)?,
-                None => TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?,
-            };
             let shutdown = super::shutdown_signal()?;
             if launchd {
                 Instance::record(&Job::Inbox(agent), &home)?;
@@ -122,6 +116,15 @@ pub(super) async fn run(command: Command, client: Client) -> anyhow::Result<()> 
         }
     }
     Ok(())
+}
+
+/// The socket to serve on. A launchd job never binds the port itself: when the handover fails,
+/// another process may hold the port, and binding would hide that.
+async fn listener(launchd: bool, port: u16) -> anyhow::Result<TcpListener> {
+    if launchd {
+        return Ok(TcpListener::from_std(crate::launchd::listener(port)?)?);
+    }
+    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?)
 }
 
 struct Inbox {

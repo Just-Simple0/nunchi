@@ -94,7 +94,7 @@ impl Service<'_> {
             }
             Some(port) => {
                 ensure!(
-                    loaded || self.host.port_free(port),
+                    loaded || !self.host.port_in_use(port),
                     "port {port} for {label} is in use; stop the process that holds it \
                      (a `nunchi inbox serve` in a terminal?)"
                 );

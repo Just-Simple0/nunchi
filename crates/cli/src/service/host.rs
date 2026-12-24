@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -33,7 +33,9 @@ pub(super) trait Host {
     fn bootout(&self, label: &str) -> anyhow::Result<()>;
     /// Sends SIGTERM and leaves the job loaded, so launchd keeps its socket and restarts it.
     fn terminate(&self, label: &str) -> anyhow::Result<()>;
-    fn port_free(&self, port: u16) -> bool;
+    /// Whether a process listens on the port. Closed connections left on it do not count: they
+    /// can make a bind here fail, but launchd takes the port anyway.
+    fn port_in_use(&self, port: u16) -> bool;
     fn answers(&self, probe: &Probe) -> bool;
     /// Repeats `check` until it is true or `limit` has passed.
     fn wait(
@@ -123,8 +125,11 @@ impl Host for Mac {
         launchctl(&["kill", "SIGTERM", &target(label)])?.success("kill")
     }
 
-    fn port_free(&self, port: u16) -> bool {
-        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+    fn port_in_use(&self, port: u16) -> bool {
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        // Only a refusal proves that nothing listens; a timeout may be a listener that is busy.
+        !TcpStream::connect_timeout(&address, PROBE_TIMEOUT)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::ConnectionRefused)
     }
 
     fn answers(&self, probe: &Probe) -> bool {

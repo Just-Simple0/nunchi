@@ -55,6 +55,13 @@ async fn test_router(client: Client, settings: Settings) -> (Router, Token, Stri
     (app, issuer, value)
 }
 
+#[tokio::test]
+async fn launchd_job_fails_without_a_handover_instead_of_binding() {
+    // Port 0 can always be bound, so only the handover can fail here.
+    let err = listener(true, 0).await.unwrap_err();
+    assert!(err.is::<std::io::Error>());
+}
+
 async fn exercise(client: Client, policy: Policy, scenario: impl AsyncFnOnce(Probe)) {
     exercise_with(client, rest(policy), scenario).await;
 }

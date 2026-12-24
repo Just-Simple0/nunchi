@@ -35,16 +35,17 @@ fn daemon_startup_error_reaches_its_log() {
 }
 
 #[test]
-fn inbox_does_not_bind_its_port_when_launchd_hands_over_no_socket() {
+fn job_that_gets_no_socket_removes_the_record_of_its_last_run() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
         home.path().join("config.toml"),
         "[agents.pickle]\ntransport='official'\npublic_host='x'",
     )
     .unwrap();
+    let record = home.path().join("run/inbox-pickle");
+    std::fs::create_dir(home.path().join("run")).unwrap();
+    std::fs::write(&record, "1 1").unwrap();
     failed_run(home.path(), &["inbox", "serve", "pickle", "--launchd"]);
-    let log = log(home.path(), "inbox-pickle.log");
-    assert!(!log.contains("listening on"));
-    assert!(!home.path().join("run").exists());
-    assert_eq!(log.lines().count(), 1);
+    assert!(!record.exists());
+    assert_eq!(log(home.path(), "inbox-pickle.log").lines().count(), 1);
 }
