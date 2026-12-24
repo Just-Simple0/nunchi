@@ -39,8 +39,13 @@ pub(in crate::dots) fn rotate_key(
     settings: &Settings,
     kind: KeyKind,
 ) -> anyhow::Result<(String, &'static str)> {
-    // Same flock as serve.py, held until the key is gone.
-    let _lock = bridge_lock(settings)?;
+    // Same flock as serve, held until the key is gone.
+    let _lock = bridge_lock(
+        settings,
+        "nunchi dots serve is running for this home: close Funnel (`tailscale funnel reset`), \
+         run `nunchi service uninstall` (launchd restarts a killed bridge) or press Ctrl-C \
+         in its terminal, do this key step, then install or serve again",
+    )?;
     let database = settings.directory.join("data/bridge.sqlite3");
     let next = match kind {
         KeyKind::Owner => {
@@ -78,7 +83,11 @@ pub(in crate::dots) fn rotate_key(
     Ok((delete_key(store, home, settings, kind)?, next))
 }
 
-fn bridge_lock(settings: &Settings) -> anyhow::Result<File> {
+/// Takes the lock of this home's bridge, or fails with `busy`. The file is close-on-exec.
+pub(in crate::dots) fn bridge_lock(
+    settings: &Settings,
+    busy: &'static str,
+) -> anyhow::Result<File> {
     let path = settings
         .socket
         .parent()
@@ -94,13 +103,7 @@ fn bridge_lock(settings: &Settings) -> anyhow::Result<File> {
         .with_context(|| format!("opening {}", path.display()))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => {
-            bail!(
-                "nunchi dots serve is running for this home: close Funnel (`tailscale funnel reset`), \
-                 run `nunchi service uninstall` (launchd restarts a killed bridge) or press Ctrl-C \
-                 in its terminal, do this key step, then install or serve again"
-            )
-        }
+        Err(TryLockError::WouldBlock) => bail!(busy),
         Err(TryLockError::Error(err)) => Err(err).context("locking bridge.lock"),
     }
 }
@@ -124,24 +127,38 @@ fn database_files(database: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Tables the bridge never created count as empty.
+/// A database without tables counts as empty. One with only some of the bridge's tables is an
+/// error: rows may be somewhere this check does not look.
 pub(in crate::dots) fn remaining_grants(database: &Path) -> anyhow::Result<i64> {
     // Read-write so a WAL database opens without its -shm; only SELECTs run.
     // prepare() already refused a symlinked database; NOFOLLOW would also reject /var on macOS.
     let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .with_context(|| format!("opening {}", database.display()))?;
+    let tables = db
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'",
+        )?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<Vec<String>, _>>()?;
+    if tables.is_empty() {
+        return Ok(0);
+    }
+    let missing: Vec<_> = REVOKED_TABLES
+        .into_iter()
+        .filter(|table| !tables.iter().any(|name| name == table))
+        .collect();
+    ensure!(
+        missing.is_empty(),
+        "dots database has no {} table: run nunchi dots revoke, which creates missing tables, \
+         and confirm it succeeded first; if this repeats, the installed dots-bridge may differ \
+         from the pinned version (docs/providers/dots.md section 3)",
+        missing.join(", ")
+    );
     let mut total = 0;
     for table in REVOKED_TABLES {
-        let exists: bool = db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-            [table],
-            |row| row.get(0),
-        )?;
-        if exists {
-            total += db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get::<_, i64>(0)
-            })?;
-        }
+        total += db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get::<_, i64>(0)
+        })?;
     }
     Ok(total)
 }

@@ -58,9 +58,22 @@ def outline(error: BaseException) -> str:
     return "; ".join([text, *map(outline, causes)])
 
 
+def check_lock(fd: int, path: Path) -> None:
+    """Accept only the lock nunchi took before it read the keys. Never open the file instead."""
+    try:
+        ours = os.path.samestat(os.fstat(fd), path.lstat())
+    except OSError:
+        ours = False
+    if not ours:
+        raise SystemExit("the inherited lock is not this home's bridge.lock")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("dots-bridge is already running for this home") from None
+
+
 def adopt(fd: int, port: int) -> socket.socket:
     """Take over the socket launchd listens on. Never bind one instead."""
-    os.set_inheritable(fd, False)
     tcp = socket.socket(fileno=fd)
     if (tcp.family, tcp.type) != (socket.AF_INET, socket.SOCK_STREAM) or (
         tcp.getsockname() != ("127.0.0.1", port)
@@ -111,15 +124,16 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--socket", required=True, type=Path)
+    parser.add_argument("--lock", required=True, type=int, metavar="FD")
     parser.add_argument("--launchd", nargs=2, metavar=("FD", "LOG"))
     args = parser.parse_args()
     if args.launchd is None:
-        serve(args.config, args.socket, None)
+        serve(args.config, args.socket, args.lock, None)
         return
     fd, log = args.launchd
     logging.getLogger().addHandler(PrivateLog(Path(log)))
     try:
-        serve(args.config, args.socket, int(fd))
+        serve(args.config, args.socket, args.lock, int(fd))
     except SystemExit as stop:
         # Text is this script's own; numbers are signals, and failures uvicorn has logged.
         if isinstance(stop.code, str):
@@ -130,62 +144,55 @@ def main() -> None:
         raise
 
 
-def serve(config: Path, path: Path, launchd_fd: int | None) -> None:
+def serve(config: Path, path: Path, lock_fd: int, launchd_fd: int | None) -> None:
+    # Before the imports: no process a dependency starts may inherit these.
+    os.set_inheritable(lock_fd, False)
+    if launchd_fd is not None:
+        os.set_inheritable(launchd_fd, False)
+    # Left open, and so locked, until this process exits.
+    check_lock(lock_fd, path.parent / "bridge.lock")
+
     # Imported here so that a broken installation reaches the log.
     import uvicorn
     from dots_bridge import Settings, create_app
 
-    lock_path = path.parent / "bridge.lock"
-    lock_fd = os.open(
-        lock_path,
-        os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
-        0o600,
+    settings = Settings.from_file(config)
+    app = create_app(settings)
+    options = {}
+    if launchd_fd is not None:
+        # fastmcp keeps its records from the root logger.
+        fastmcp = logging.getLogger("fastmcp")
+        fastmcp.propagate = True
+        fastmcp.setLevel(logging.WARNING)
+        options = {
+            "log_config": None,
+            # The bridge has no WebSocket route, and uvicorn logs their URLs with the query.
+            "ws": "none",
+            # An open MCP stream must not outlast launchd's ExitTimeOut of 40 seconds.
+            "timeout_graceful_shutdown": 30,
+        }
+    server = uvicorn.Server(
+        uvicorn.Config(app, workers=1, access_log=False, log_level="info", **options)
     )
-    try:
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        os.close(lock_fd)
-        raise SystemExit("dots-bridge is already running for this home") from None
-    try:
-        settings = Settings.from_file(config)
-        app = create_app(settings)
-        options = {}
-        if launchd_fd is not None:
-            # fastmcp keeps its records from the root logger.
-            fastmcp = logging.getLogger("fastmcp")
-            fastmcp.propagate = True
-            fastmcp.setLevel(logging.WARNING)
-            options = {
-                "log_config": None,
-                # The bridge has no WebSocket route, and uvicorn logs their URLs with the query.
-                "ws": "none",
-                # An open MCP stream must not outlast launchd's ExitTimeOut of 40 seconds.
-                "timeout_graceful_shutdown": 30,
-            }
-        server = uvicorn.Server(
-            uvicorn.Config(app, workers=1, access_log=False, log_level="info", **options)
-        )
-        signal.signal(signal.SIGTERM, terminate)
-        with (
-            listen(settings.port) if launchd_fd is None else adopt(launchd_fd, settings.port)
-        ) as tcp, socket.socket(socket.AF_UNIX) as unix:
-            clear_stale(path)
-            mask = os.umask(0o177)
-            try:
-                unix.bind(os.fspath(path))
-            finally:
-                os.umask(mask)
-            bound = path.lstat()
-            try:
-                path.chmod(0o600)
-                unix.listen()
-                server.run(sockets=[tcp, unix])
-            finally:
-                with suppress(FileNotFoundError):
-                    if os.path.samestat(bound, path.lstat()):
-                        path.unlink()
-    finally:
-        os.close(lock_fd)
+    signal.signal(signal.SIGTERM, terminate)
+    with (
+        listen(settings.port) if launchd_fd is None else adopt(launchd_fd, settings.port)
+    ) as tcp, socket.socket(socket.AF_UNIX) as unix:
+        clear_stale(path)
+        mask = os.umask(0o177)
+        try:
+            unix.bind(os.fspath(path))
+        finally:
+            os.umask(mask)
+        bound = path.lstat()
+        try:
+            path.chmod(0o600)
+            unix.listen()
+            server.run(sockets=[tcp, unix])
+        finally:
+            with suppress(FileNotFoundError):
+                if os.path.samestat(bound, path.lstat()):
+                    path.unlink()
 
 
 if __name__ == "__main__":

@@ -1,10 +1,13 @@
-//! `serve` with a socket like the one launchd hands over. It replaces its process, so each test
-//! re-runs itself in a child that becomes the bridge.
+//! `serve`, mostly with a socket like the one launchd hands over. It replaces its process, so each
+//! test re-runs itself in a child that becomes the bridge.
 
 use super::*;
+use crate::dots::rotate::{bridge_lock, rotate_key};
+use nunchi_providers::dots::{KeyError, KeyKind};
 use nunchi_providers::keychain::StoreError;
 use std::io::{BufRead, BufReader, Read};
 use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 use std::process::{Child, ChildStdout, Stdio};
 use std::time::Duration;
 
@@ -21,6 +24,7 @@ fn child(home: &Path, case: &str) -> Child {
             std::thread::current().name().unwrap(),
             "--nocapture",
         ])
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -32,8 +36,9 @@ fn chosen() -> Option<(PathBuf, String)> {
     Some((std::env::var_os(HOME)?.into(), std::env::var(CASE).unwrap()))
 }
 
-/// Serves on `socket`, configured for `port`. Returns only if the bridge could not be started.
-fn become_bridge(home: &Path, python: PathBuf, socket: TcpListener, port: u16) {
+/// Serves on `socket`, or as in a terminal without one, configured for `port`.
+/// Returns only if the bridge could not be started.
+fn become_bridge(home: &Path, python: PathBuf, socket: Option<TcpListener>, port: u16) {
     let log = job().log_path(home);
     // As `nunchi` does first; the bridge continues the same file.
     crate::launchd::Log::open(&log).unwrap();
@@ -42,27 +47,46 @@ fn become_bridge(home: &Path, python: PathBuf, socket: TcpListener, port: u16) {
     settings.port = port;
     let store = Spawning {
         inner: MemoryStore::default(),
-        fd: socket.as_raw_fd(),
+        home: home.to_owned(),
+        socket: socket.as_ref().map(AsRawFd::as_raw_fd),
     };
-    panic!(
-        "{:?}",
-        serve(home, &settings, &store, Some(socket)).unwrap_err()
-    );
+    panic!("{:?}", serve(home, &settings, &store, socket).unwrap_err());
 }
 
-/// Starts a process for each access, as the real Keychain does with `security`.
+/// Starts a process for each access, as the real Keychain does with `security`, right after
+/// someone tries to rotate a key.
 struct Spawning {
     inner: MemoryStore,
-    fd: i32,
+    home: PathBuf,
+    socket: Option<i32>,
 }
 
 impl Spawning {
     fn spawn(&self) {
-        let status = std::process::Command::new("/bin/sh")
-            .args(["-c", &format!("[ ! -S /dev/fd/{} ]", self.fd)])
-            .status()
+        let settings = settings(&self.home);
+        let refused = rotate_key(&self.inner, &self.home, &settings, KeyKind::Api).unwrap_err();
+        // A KeyError would mean that the rotation got past the lock.
+        assert!(refused.downcast_ref::<KeyError>().is_none(), "{refused}");
+        // /dev/fd/N reports another device number than the file, so ask stat about its stdin.
+        let output = std::process::Command::new("/bin/sh")
+            .args([
+                "-c",
+                "for fd in /dev/fd/*; do stat -f %d:%i <&\"${fd##*/}\"; done 2>/dev/null\n\
+                 [ ! -S \"/dev/fd/$1\" ] && echo 'no socket'",
+                "sh",
+                &self.socket.map(|fd| fd.to_string()).unwrap_or_default(),
+            ])
+            .output()
             .unwrap();
-        assert!(status.success(), "a child inherited the socket");
+        let output = String::from_utf8(output.stdout).unwrap();
+        assert!(output.contains("no socket"), "a child inherited the socket");
+        let lock = settings.directory.join("bridge.lock");
+        let lock = lock.metadata().unwrap();
+        let lock = format!("{}:{}", lock.dev(), lock.ino());
+        assert!(
+            output.lines().all(|file| file != lock),
+            "a child inherited the lock"
+        );
     }
 }
 
@@ -107,28 +131,133 @@ fn log(home: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
+/// Installs a shell script as the home's `python`.
+fn script(home: &Path, body: &str) {
+    let python = home.join("python");
+    std::fs::write(&python, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
 #[test]
-fn only_the_bridge_inherits_the_socket() {
-    if let Some((home, _)) = chosen() {
+fn only_the_bridge_inherits_the_lock_and_the_socket() {
+    if let Some((home, case)) = chosen() {
         let (socket, port) = loopback();
+        let socket = (case == "launchd").then_some(socket);
         return become_bridge(&home, home.join("python"), socket, port);
     }
+    for case in ["launchd", "terminal"] {
+        let home = tempfile::tempdir().unwrap();
+        // Runs until its stdin closes.
+        script(
+            home.path(),
+            "while [ $# -gt 1 ]; do\n\
+             [ \"$1\" = --lock ] && echo \"lock=$(stat -f %d:%i <&\"$2\")\"\n\
+             [ \"$1\" = --launchd ] && [ -S \"/dev/fd/$2\" ] && echo \"socket=yes\"\n\
+             shift\ndone\necho \"pid=$$\"\nread -r _\nexit 0\n",
+        );
+        let mut child = child(home.path(), case);
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let inherited = printed(&mut out, "lock=");
+        let lock = std::fs::File::open(home.path().join("dots/bridge.lock")).unwrap();
+        let file = lock.metadata().unwrap();
+        assert_eq!(inherited, format!("{}:{}", file.dev(), file.ino()));
+        if case == "launchd" {
+            assert_eq!(printed(&mut out, "socket="), "yes");
+        }
+        // launchd tracks the pid it started.
+        assert_eq!(printed(&mut out, "pid="), child.id().to_string());
+        assert!(matches!(
+            lock.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        assert!(child.wait().unwrap().success());
+        let run = Instance::read(&job(), home.path()).unwrap();
+        assert_eq!(
+            run.map(|run| u32::try_from(run.pid).unwrap()),
+            (case == "launchd").then_some(child.id())
+        );
+    }
+}
+
+#[test]
+fn serve_restarted_during_a_rotation_waits_for_the_new_key() {
+    if let Some((home, _)) = chosen() {
+        let store = MemoryStore::default();
+        let mut settings = settings(&home);
+        settings.python = home.join("python");
+        prepare(&home, &settings).unwrap();
+        let rotating = bridge_lock(&settings, "busy").unwrap();
+        assert!(serve(&home, &settings, &store, Some(loopback().0)).is_err());
+        // Reading the keys would have created them.
+        let missing = nunchi_providers::dots::delete_key(&store, &home, &settings, KeyKind::Owner);
+        assert!(matches!(missing, Err(KeyError::NotFound(_))));
+        drop(rotating);
+        let old = Keys::load_or_create(&store, &home, &settings).unwrap();
+        println!("old={}", old.owner());
+        rotate_key(&store, &home, &settings, KeyKind::Owner).unwrap();
+        let restarted = serve(&home, &settings, &store, Some(loopback().0));
+        panic!("{:?}", restarted.unwrap_err());
+    }
     let home = tempfile::tempdir().unwrap();
-    let python = home.path().join("python");
-    std::fs::write(
-        &python,
-        "#!/bin/sh\nwhile [ $# -gt 1 ]; do\n\
-         [ \"$1\" = --launchd ] && [ -S \"/dev/fd/$2\" ] && echo \"inherited by $$\"\nshift\ndone\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
+    script(home.path(), "echo \"new=$DOTS_BRIDGE_OWNER_KEY\"\n");
     let mut child = child(home.path(), "");
     let mut out = BufReader::new(child.stdout.take().unwrap());
-    // launchd tracks the pid it started.
-    assert_eq!(printed(&mut out, "inherited by "), child.id().to_string());
+    let old = printed(&mut out, "old=");
+    let new = printed(&mut out, "new=");
+    assert_eq!(new.len(), old.len());
+    assert_ne!(new, old);
     assert!(child.wait().unwrap().success());
-    let run = Instance::read(&job(), home.path()).unwrap().unwrap();
-    assert_eq!(u32::try_from(run.pid).unwrap(), child.id());
+}
+
+#[test]
+fn pinned_bridge_refuses_a_lock_that_is_not_its_homes() {
+    let Some(python) = std::env::var_os(PYTHON) else {
+        eprintln!("skipped: set {PYTHON} to the python of a dots-bridge@46010a7 venv");
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let mut s = settings(home.path());
+    s.python = python.into();
+    s.port = loopback().1;
+    prepare(home.path(), &s).unwrap();
+    // A bridge that accepts the lock stops at this database instead of serving.
+    let data = s.directory.join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("bridge.sqlite3"), "not a database. ".repeat(256)).unwrap();
+    let keys = Keys::load_or_create(&MemoryStore::default(), home.path(), &s).unwrap();
+    let _held = bridge_lock(&s, "busy").unwrap();
+    let path = job().log_path(home.path());
+    for (name, refusal) in [
+        (
+            "other.lock",
+            "the inherited lock is not this home's bridge.lock",
+        ),
+        // Opened again, so not the description that holds the lock.
+        (
+            "bridge.lock",
+            "dots-bridge is already running for this home",
+        ),
+    ] {
+        crate::launchd::Log::open(&path).unwrap();
+        let file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(s.directory.join(name))
+            .unwrap();
+        // The descriptor to refuse is the bridge's stdin.
+        let output = launcher(&s, &keys, Action::Serve)
+            .unwrap()
+            .args(["--lock", "0", "--launchd", "0"])
+            .arg(&path)
+            .stdin(file)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        let log = log(home.path());
+        assert!(log.contains(&format!("ERROR nunchi: {refusal}")), "{log}");
+    }
 }
 
 #[test]
@@ -140,7 +269,7 @@ fn pinned_bridge_serves_the_handed_over_socket_and_logs_privately() {
     if let Some((home, _)) = chosen() {
         let (socket, port) = loopback();
         println!("port={port}");
-        return become_bridge(&home, python.into(), socket, port);
+        return become_bridge(&home, python.into(), Some(socket), port);
     }
     let home = tempfile::tempdir().unwrap();
     let mut child = child(home.path(), "");
@@ -201,7 +330,7 @@ fn pinned_bridge_refuses_a_socket_that_is_not_listening_on_its_port() {
             }
             _ => panic!("unknown case {case} for {port}"),
         };
-        return become_bridge(&home, python.into(), socket, port);
+        return become_bridge(&home, python.into(), Some(socket), port);
     }
     for case in ["other port", "all interfaces", "not listening"] {
         let home = tempfile::tempdir().unwrap();
@@ -242,7 +371,7 @@ fn pinned_bridge_that_cannot_start_logs_where_but_not_the_library_text() {
     };
     if let Some((home, _)) = chosen() {
         let (socket, port) = loopback();
-        return become_bridge(&home, python.into(), socket, port);
+        return become_bridge(&home, python.into(), Some(socket), port);
     }
     let home = tempfile::tempdir().unwrap();
     let data = home.path().join("dots/data");

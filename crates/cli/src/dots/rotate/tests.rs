@@ -128,6 +128,39 @@ fn storage_key_stays_while_any_database_file_exists() {
 }
 
 #[test]
+fn owner_key_stays_while_the_database_lacks_some_bridge_tables() {
+    if rerun_alone() {
+        return;
+    }
+    let store = MemoryStore::default();
+    let home = Home::new(&store);
+    let db = Connection::open(home.database()).unwrap();
+    // Leaves only SQLite's own sqlite_sequence.
+    db.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT); DROP TABLE t;")
+        .unwrap();
+    home.rotate(&store, KeyKind::Owner).unwrap();
+    Keys::load_or_create(&store, home.dir.path(), &home.settings).unwrap();
+    for (table, missing) in [
+        (
+            "messages",
+            "oauth_pending, oauth_codes, oauth_grants, subscriptions",
+        ),
+        ("oauth_pending", "oauth_codes, oauth_grants, subscriptions"),
+        ("oauth_codes", "oauth_grants, subscriptions"),
+        ("subscriptions", "no oauth_grants table"),
+    ] {
+        db.execute(&format!("CREATE TABLE {table} (id TEXT)"), [])
+            .unwrap();
+        let refused = home.rotate(&store, KeyKind::Owner).unwrap_err().to_string();
+        assert!(refused.contains(missing), "{refused}");
+        assert!(home.stored(&store, "owner"), "{table}");
+    }
+    db.execute("CREATE TABLE oauth_grants (id TEXT)", [])
+        .unwrap();
+    home.rotate(&store, KeyKind::Owner).unwrap();
+}
+
+#[test]
 fn owner_key_stays_until_revoke_emptied_the_database() {
     if rerun_alone() {
         return;
