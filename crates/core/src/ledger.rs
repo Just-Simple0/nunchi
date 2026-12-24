@@ -2,6 +2,7 @@
 //! with trigram full-text search so Korean substrings match.
 
 mod approvals;
+mod files;
 mod inbox;
 #[cfg(test)]
 mod migration_tests;
@@ -97,6 +98,9 @@ pub struct Ledger {
 
 impl Ledger {
     pub fn open(path: &Path) -> Result<Self> {
+        if path != Path::new(":memory:") {
+            files::make_private(path)?;
+        }
         let conn = Connection::open(path)?;
         conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
         conn.pragma_update(None, "foreign_keys", true)?;
