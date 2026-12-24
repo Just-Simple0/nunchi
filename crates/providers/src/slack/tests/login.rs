@@ -1,5 +1,5 @@
 use super::*;
-use crate::slack::login::{forget, save};
+use crate::slack::login::{forget, logout_from, save};
 
 async fn attempt(fake: &Fake, token: &str, body: Value) -> (Result<String, String>, usize) {
     let calls = Arc::new(Mutex::new(0));
@@ -83,6 +83,23 @@ async fn logout_deletes_the_production_token_even_when_a_test_server_is_configur
     assert_eq!(fake.store.get(&test_server).unwrap(), None);
     assert!(fake.store.get(&other_home).unwrap().is_some());
     assert!(!forget(agents, &*fake.store, home).unwrap());
+}
+
+#[tokio::test]
+async fn logout_with_an_unreadable_config_deletes_the_real_token_but_does_not_claim_success() {
+    let fake = Fake::new().await;
+    let home = fake.home.path();
+    let production = token_account(home, &settings("").base).unwrap();
+    fake.store.set(&production, TOKEN).unwrap();
+    std::fs::write(home.join("config.toml"), "[agents.dots").unwrap();
+    // The second run finds nothing to delete and still cannot rule out a test server's token.
+    for _ in 0..2 {
+        let error = logout_from(fake.store.clone(), home).await.unwrap_err();
+        assert!(error.to_string().contains("test server"), "{error}");
+        assert_eq!(fake.store.get(&production).unwrap(), None);
+    }
+    std::fs::write(home.join("config.toml"), "").unwrap();
+    logout_from(fake.store.clone(), home).await.unwrap();
 }
 
 #[tokio::test]

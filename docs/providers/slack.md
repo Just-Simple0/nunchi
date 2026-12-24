@@ -122,7 +122,7 @@ Slack은 4만 자까지 받지만 약 4,000자를 넘는 `text`를 여러 메시
 - 봇 토큰(`xoxb-`)만 받아. Keychain(service `nunchi`, account `slack-bot`, 홈별 접미사)에만 저장해. 한 홈에서 Slack을 쓰는 비서들은 이 토큰을 같이 써.
 - 명령은 `nunchi login slack` 하나야. `login pickle`·`login muse`는 비공개 경로의 세션을 뜻해서 비서 이름 대신 경로 이름을 써.
   숨김 입력으로 받고 `auth.test`로 확인한 뒤 저장해. 설정의 `slack_user`가 nunchi 봇 자신이면 거절해.
-- `nunchi logout slack`은 이 홈의 로컬 항목만 지워. 설정에 테스트 주소가 있어도 실제 토큰까지 지워. 토큰은 Slack 앱 설정의 OAuth & Permissions에서 따로 폐기해.
+- `nunchi logout slack`은 이 홈의 로컬 항목만 지워. 설정에 테스트 주소가 있어도 실제 토큰까지 지워. 설정을 읽지 못하면 실제 토큰만 지우고, 테스트 서버의 토큰이 남았을 수 있다고 알리며 종료 코드 1로 끝나. 토큰은 Slack 앱 설정의 OAuth & Permissions에서 따로 폐기해.
   Dots 브리지 키 3개(`dots.md` 3절)와 Pickle·Muse의 비공개 세션은 건드리지 않아.
 - 권한은 `chat:write`와 채널 읽기 하나(비공개 채널은 `groups:history`, 공개 채널은 `channels:history`)면 돼. 권한을 바꾸면 앱을 다시 설치해야 적용돼.
 

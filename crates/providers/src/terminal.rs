@@ -63,6 +63,9 @@ pub(crate) fn hidden_line(prompt: &str) -> Result<String, LoginError> {
                 return Err(terminal_error());
             }
             line.pop();
+            if line.iter().any(u8::is_ascii_control) {
+                return Err(terminal_error());
+            }
             return String::from_utf8(line).map_err(|_| terminal_error());
         }
         if buffer[..n].iter().any(u8::is_ascii_control) {

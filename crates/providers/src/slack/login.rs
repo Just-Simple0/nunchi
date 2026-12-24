@@ -152,24 +152,39 @@ pub(super) fn forget(
 }
 
 pub async fn logout(home: &Path) -> Result<(), LoginError> {
-    let agents = configured(home).unwrap_or_else(|err| {
-        eprintln!("cannot tell whether config.toml names a test server: {err}");
-        Vec::new()
-    });
+    logout_from(Arc::new(Keychain), home).await
+}
+
+pub(super) async fn logout_from(
+    store: Arc<dyn SecretStore>,
+    home: &Path,
+) -> Result<(), LoginError> {
+    // A broken config must not keep the real token here.
+    let (agents, unread) = match configured(home) {
+        Ok(agents) => (agents, None),
+        Err(err) => (Vec::new(), Some(err)),
+    };
     let home = home.to_owned();
-    let existed = tokio::task::spawn_blocking(move || forget(&agents, &Keychain, &home))
+    let existed = tokio::task::spawn_blocking(move || forget(&agents, &*store, &home))
         .await
         .map_err(|_| LoginError::Failed("Keychain task failed".into()))??;
     if existed {
         println!(
             "deleted the local Slack bot token; logins and keys of other transports were not touched"
         );
-    } else {
+    } else if unread.is_none() {
         println!("no stored Slack bot token for this home");
     }
     println!(
         "the token itself stays valid: revoke it in Slack (https://api.slack.com/apps, your app, \
          OAuth & Permissions)"
     );
-    Ok(())
+    match unread {
+        None => Ok(()),
+        Some(err) => Err(LoginError::Failed(format!(
+            "no token for Slack itself is stored now, but one for a test server may be, because \
+             the settings cannot be read; fix config.toml and run `nunchi logout slack` again: \
+             {err}"
+        ))),
+    }
 }
