@@ -61,7 +61,8 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
   - `keys.rs`: Keychain 키 3개 생성·읽기.
 - `crates/cli/src/dots.rs`: `nunchi dots`의 `serve`, `owner-key`, `subscriptions`, `revoke`, `rotate-key` 명령을 처리해(`rotate-key`는 `dots/rotate.rs`).
 - `crates/cli/src/dots/serve.py`(작은 실행기, 바이너리에 `include_str!`로 넣음): dots-bridge의 `Settings`·`create_app`을 불러 TCP와 Unix 소켓에서 함께 서빙해.
-  `serve`가 실행 때마다 `$NUNCHI_HOME/dots/serve.py`(0600)로 쓰고 `<venv>/bin/python -I`로 실행해. 실행 중에는 `dots/bridge.lock`을 배타 잠금해 겹치는 재시작이 서로의 소켓을 지우지 못하게 해.
+  `serve`가 실행 때마다 `$NUNCHI_HOME/dots/serve.py`(0600)로 쓰고 `<venv>/bin/python -I`로 실행해. `serve`는 키를 읽기 전에 `dots/bridge.lock`을 배타 잠금하고, 잠근 채로 `serve.py`에 넘겨 브리지가 끝날 때까지 유지해. 그래서 겹치는 재시작이 서로의 소켓을 지우거나, 키를 읽는 사이에 키 회전이 끼어들지 못해.
+  `serve.py`는 잠금 파일을 직접 열지 않아. 넘겨받은 잠금이 이 홈의 `bridge.lock`이 아니면 시작하지 않아.
   launchd가 띄우면 `serve.py`는 포트를 직접 열지 않고 launchd가 연 소켓을 넘겨받아. 소켓이 없거나 주소·포트가 다르면 시작하지 않아.
 - dots-bridge 코드는 옮기지 않아. 별도 프로세스로 실행만 하니 `THIRD_PARTY_NOTICES.md`에는 "실행 의존(벤더링 안 함)"으로 출처와 커밋만 적어.
 - 소켓 디렉터리 소유자를 확인할 때는 기존 잠금 파일에 있던 `rustix`의 `getuid`를 써.
@@ -78,7 +79,7 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - `storage_key`를 잃으면 기존 DB를 못 열어(웹훅 주소·서명 키가 Fernet 암호화). 키를 회전하려면 DB를 버리고 다시 연결해야 해.
 - **키 회전:** 같은 홈에서 `nunchi dots rotate-key <owner|api|storage>`로 지워. 이 홈의 Keychain 항목(계정 이름은 명령이 계산해)만 지우고,
   지운 계정과 남은 단계를 출력해. 키 값은 출력하지 않아. 항목이 없으면 오류(종료 코드 1)야.
-  `dots/bridge.lock`을 잡지 못하면(serve 실행 중) 거절해.
+  `dots/bridge.lock`을 잡지 못하면(serve가 키를 읽는 중이거나 실행 중) 거절해. 반대로 회전 중에 띄운 `serve`는 키를 읽지 않고 실패해.
   아래의 "serve 중지"와 "serve 시작"은 띄운 방식에 따라 달라. launchd는 죽은 브리지를 다시 띄우니까 프로세스를 죽여서는 멈출 수 없어.
   - `nunchi service`로 띄웠을 때: 중지는 `nunchi service uninstall`(데몬과 inbox도 함께 멈춰), 시작은 전에 쓴 비서를 모두 적은 `nunchi service install …`.
   - 터미널에서 띄웠을 때: 중지는 Ctrl-C, 시작은 `nunchi dots serve`.
@@ -86,7 +87,8 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
   `nunchi dots revoke`는 로컬 DB의 OAuth 권한과 구독을 **전부** 해지해. 해지에 실패하면 키나 DB를 옮기지 말고 원인을 먼저 확인해.
   - `owner_key` 유출·의심: `tailscale funnel reset` → serve 중지 → `nunchi dots revoke` 성공 확인 → `nunchi dots rotate-key owner` →
     serve 시작(새 키 생성) → 4절대로 Funnel 재개 → 플러그인 다시 연결 → dot에게 재구독 요청.
-    DB에 OAuth·구독 행이 남아 있으면 `rotate-key owner`가 거절해.
+    DB에 OAuth·구독 행이 남아 있거나, 테이블이 있는데 확인할 OAuth·구독 테이블 중 일부가 없으면 `rotate-key owner`가 거절해(테이블이 하나도 없으면 빈 DB로 봐).
+    테이블이 없다고 나오면 `nunchi dots revoke`를 실행해. 빠진 테이블을 만들어 줘. 그래도 반복되면 설치한 dots-bridge가 고정 버전과 다른지 확인해.
   - `api_key`: `tailscale funnel reset` → serve 중지 → `nunchi dots rotate-key api` → serve 시작 → 4절대로 Funnel 재개.
     데몬은 다음 작업부터 새 키를 읽어.
   - `storage_key`: `tailscale funnel reset` → 기존 키가 있을 때 `nunchi dots revoke` 성공 확인 → serve 중지 →

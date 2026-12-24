@@ -133,20 +133,29 @@ fn serve(
     store: &dyn SecretStore,
     adopted: Option<TcpListener>,
 ) -> anyhow::Result<()> {
-    let keys = load(home, settings, store)?;
-    let Some(socket) = adopted else {
-        return execute(launcher(settings, &keys, Action::Serve)?);
-    };
-    let job = job();
+    prepare(home, settings)?;
+    // Before the keys: a rotation must not delete one between here and the bridge's exit.
+    let lock = rotate::bridge_lock(
+        settings,
+        "dots-bridge is already running for this home, or a key rotation is in progress",
+    )?;
+    let keys = Keys::load_or_create(store, home, settings)?;
     let mut bridge = launcher(settings, &keys, Action::Serve)?;
-    bridge
-        .arg("--launchd")
-        .arg(socket.as_raw_fd().to_string())
-        .arg(job.log_path(home));
-    // The bridge keeps this pid and socket.
-    Instance::record(&job, home)?;
-    // Nothing is spawned from here on, so only the bridge inherits the socket.
-    fcntl_setfd(&socket, FdFlags::empty())?;
+    bridge.arg("--lock").arg(lock.as_raw_fd().to_string());
+    if let Some(socket) = &adopted {
+        let job = job();
+        bridge
+            .arg("--launchd")
+            .arg(socket.as_raw_fd().to_string())
+            .arg(job.log_path(home));
+        // The bridge keeps this pid and socket.
+        Instance::record(&job, home)?;
+    }
+    // Nothing is spawned from here on, so only the bridge inherits the lock and the socket.
+    fcntl_setfd(&lock, FdFlags::empty())?;
+    if let Some(socket) = &adopted {
+        fcntl_setfd(socket, FdFlags::empty())?;
+    }
     execute(bridge)
 }
 
