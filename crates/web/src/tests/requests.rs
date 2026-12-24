@@ -64,8 +64,6 @@ async fn an_edited_form_is_not_reported_as_sent() {
     for (agent, prompt) in [("helper", "edited"), ("mailbox", "first")] {
         let response = web.send(&form, agent, prompt).await;
         assert!(!response.headers().contains_key("hx-trigger"));
-        // The first text is known to have arrived, so the page may forget it.
-        assert!(!response.headers().contains_key("nunchi-unconfirmed"));
         let body = response.text().await.unwrap();
         assert!(body.contains("안\u{a0}보냈어"), "{body}");
         let start = body.find(r#"id="form-id" value=""#).unwrap() + 20;
@@ -81,7 +79,7 @@ async fn an_edited_form_is_not_reported_as_sent() {
 
 /// A daemon that reports each task it is handed and, once released, answers with `reply`,
 /// or hangs up without a word when there is none.
-fn fake_daemon(
+pub(super) fn fake_daemon(
     socket: &Path,
     reply: Option<String>,
 ) -> (mpsc::UnboundedReceiver<()>, watch::Sender<bool>) {
@@ -167,13 +165,9 @@ async fn an_unclear_outcome_is_reported_and_not_repeated() {
     for _ in 0..2 {
         let response = web.send(&form, "helper", "once").await;
         assert!(!response.headers().contains_key("hx-trigger"));
-        assert_eq!(response.headers()["nunchi-unconfirmed"], "true");
         let body = response.text().await.unwrap();
         assert!(body.contains("보냈는지 확인하지 못했어"), "{body}");
     }
-    // Edited since, and still not known whether the first text arrived.
-    let edited = web.send(&form, "helper", "edited").await;
-    assert_eq!(edited.headers()["nunchi-unconfirmed"], "true");
     asked.recv().await.unwrap();
     assert!(asked.try_recv().is_err(), "the task was sent a second time");
 }

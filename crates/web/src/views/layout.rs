@@ -54,6 +54,22 @@ pub(super) fn head(title: &str) -> Html {
 
 /// A full page: navigation, the title and `body`.
 pub(super) async fn shell(app: &App, section: Section<'_>, title: &str, body: Html) -> Html {
+    let navigation = navigation(app, section).await;
+    frame(app, section, title, navigation, body)
+}
+
+/// What the frame of a page reads from the daemon.
+pub(super) async fn navigation(app: &App, section: Section<'_>) -> Html {
+    nav(app, section).await.0
+}
+
+pub(super) fn frame(
+    app: &App,
+    section: Section<'_>,
+    title: &str,
+    navigation: Html,
+    body: Html,
+) -> Html {
     let base = &app.secrets.base;
     let (selected, nav_url) = match section {
         Section::Chat => ("chat", format!("{base}/part/nav?at=chat")),
@@ -65,7 +81,6 @@ pub(super) async fn shell(app: &App, section: Section<'_>, title: &str, body: Ht
         Section::Approvals => ("approvals", format!("{base}/part/nav?at=approvals")),
         Section::Search => ("search", format!("{base}/part/nav?at=search")),
     };
-    let (nav, _) = nav(app, section).await;
     html! {
         (DOCTYPE)
         html lang="ko" {
@@ -73,7 +88,7 @@ pub(super) async fn shell(app: &App, section: Section<'_>, title: &str, body: Ht
             body data-section=(selected) {
                 a class="skip" href="#main" { "본문으로 건너뛰기" }
                 nav aria-label="메뉴" data-poll hx-get=(nav_url) hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
-                    (nav)
+                    (navigation)
                 }
                 main id="main" tabindex="-1" {
                     h1 { (title) }

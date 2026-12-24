@@ -13,7 +13,7 @@ use crate::App;
 use crate::auth::Secrets;
 use crate::send::Sent;
 
-use super::{UNREAD, bind, recorded};
+use super::{UNREAD, bind, command, recorded};
 
 /// The composer under a chat. It sits outside the polled log, so typing is never disturbed.
 /// Without `agents` they could not be read: then nothing can be sent until the page script
@@ -78,30 +78,69 @@ pub(crate) async fn agents_part(State(app): State<Arc<App>>) -> Response {
 
 /// The answer to a form that was sent, with the id for the next one. Without one the form
 /// keeps its id, which repeats this answer instead of sending again.
-pub(crate) fn sent(outcome: Sent, fresh: Option<&str>) -> Response {
+pub(crate) fn sent(
+    secrets: &Secrets,
+    outcome: Sent,
+    form: &str,
+    fresh: Option<&str>,
+    repeated: bool,
+) -> Response {
     match outcome {
         Sent::Yes => (
             [("hx-trigger", "sent")],
             html! {
-                "맡겼어."
+                @if repeated {
+                    span data-repeat { (bind("아까 맡겼어. 새로 보내지 않았어.")) }
+                } @else {
+                    "맡겼어."
+                }
                 @match fresh {
                     Some(fresh) => (next_form(fresh)),
                     None => (bind(" 다음 일은 새로 고친 뒤에 맡겨.")),
                 }
+                (seen(secrets, form))
             },
         )
             .into_response(),
-        Sent::Unknown => unconfirmed(html! {
+        Sent::Unknown => html! {
             span class="error-text" { (bind("보냈는지 확인하지 못했어. 작업 목록을 먼저 확인해.")) }
             @if let Some(fresh) = fresh { (next_form(fresh)) }
-        }),
+        }
+        .into_response(),
     }
 }
 
-/// Marks an answer about a send whose outcome is not known, so that the page goes on
-/// remembering what was sent.
-pub(crate) fn unconfirmed(markup: Html) -> Response {
-    ([("nunchi-unconfirmed", "true")], markup).into_response()
+/// Part of an answer that says a task went: once the page has it, htmx tells the server, and
+/// the same words can be handed over again without a question.
+pub(crate) fn seen(secrets: &Secrets, form: &str) -> Html {
+    // Both values are hex.
+    let values = format!(r#"{{"csrf":"{}","form":"{form}"}}"#, secrets.csrf);
+    html! {
+        span data-ack=(form) hx-post={ (secrets.base) "/ack" } hx-trigger="load" hx-swap="none"
+            hx-params="csrf,form" hx-vals=(values) {}
+    }
+}
+
+/// The same words may already have been handed over. `confirm` is the form id that sends
+/// them anyway.
+pub(crate) fn question(base: &str, confirm: Option<&str>) -> Html {
+    html! {
+        span class="error-text" data-question {
+            (bind("이 글은 이미 맡겼을 수 있어. "))
+            a href={ (base) "/tasks" } { (bind("작업 목록")) }
+            (bind("을 먼저 확인해. 그래도 맡기려면 다시 눌러."))
+        }
+        @if let Some(confirm) = confirm { (next_form(confirm)) }
+    }
+}
+
+pub(crate) fn full() -> Html {
+    html! {
+        span class="error-text" data-full {
+            (bind("확인하지 못한 전송이 너무 많아서 더 맡길 수 없어. 작업 목록을 확인한 뒤 "))
+            (command("nunchi web")) (bind("을 다시 켜."))
+        }
+    }
 }
 
 /// The daemon answered and did not take the task.

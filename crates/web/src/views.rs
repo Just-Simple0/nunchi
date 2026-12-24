@@ -23,10 +23,10 @@ use maud::{DOCTYPE, Html, html};
 use nunchi_core::model::{ApprovalKind, TaskState, Transport};
 
 use crate::data::Unavailable;
-use crate::send::{MAX_FORM_BYTES, send};
+use crate::send::{MAX_FORM_BYTES, acknowledge, send};
 use crate::{App, guard};
 
-pub(crate) use composer::{send_failed, send_refused, sent, unconfirmed};
+pub(crate) use composer::{full, question, seen, send_failed, send_refused, sent};
 
 pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
     let private = Router::new()
@@ -48,6 +48,7 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
             "/send",
             post(send).layer(DefaultBodyLimit::max(MAX_FORM_BYTES)),
         )
+        .route("/ack", post(acknowledge).layer(DefaultBodyLimit::max(256)))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard::deadline))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard::session));
     Router::new()
@@ -102,6 +103,7 @@ fn bind(sentence: &str) -> String {
         ("다시 ", "다시\u{a0}"),
         (" 거야", "\u{a0}거야"),
         (" 않아", "\u{a0}않아"),
+        (" 않았어", "\u{a0}않았어"),
         (" 확인해", "\u{a0}확인해"),
     ]
     .iter()

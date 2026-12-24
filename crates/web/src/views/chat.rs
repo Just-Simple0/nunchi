@@ -14,7 +14,7 @@ use nunchi_core::model::{
 use serde::Deserialize;
 
 use super::composer;
-use super::layout::{Agents, Section, shell};
+use super::layout::{Agents, Section, frame, navigation};
 use super::{
     bind, empty, failure, fragment, maybe_handled_warning, query_value, recorded, state_badge,
     time, transport_label, unavailable,
@@ -71,8 +71,10 @@ pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<ChatQu
     let filter = agent.map_or_else(String::new, |id| format!("?agent={}", query_value(id)));
     let agents = app.client.agents().await.ok();
     let log = log(&app, agent).await;
-    // Only now that the daemon has answered: a page that keeps asking a silent daemon must
-    // not push out the ids of forms whose sends are still unanswered.
+    let section = agent.map_or(Section::Chat, Section::Agent);
+    let navigation = navigation(&app, section).await;
+    // Only now that the daemon has answered everything: a page that keeps asking a silent
+    // daemon must not push out the forms this server still has to recognise.
     let form = app
         .forms
         .lock()
@@ -88,9 +90,8 @@ pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<ChatQu
         }
         (composer::form(&app.secrets, agent, &form, agents.as_deref()))
     };
-    let section = agent.map_or(Section::Chat, Section::Agent);
     let title = agent.unwrap_or("전체 채팅");
-    shell(&app, section, title, body).await.into_response()
+    frame(&app, section, title, navigation, body).into_response()
 }
 
 pub(crate) async fn part(State(app): State<Arc<App>>, Query(query): Query<ChatQuery>) -> Response {

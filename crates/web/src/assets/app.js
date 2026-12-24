@@ -157,49 +157,6 @@ function heard(xhr, outcome) {
   showBanner();
 }
 
-// Sends without a confirmed answer: the form id each went out under, with a digest of its
-// text. Every tab of this dashboard shares them and they outlive a tab, so that neither
-// coming back, reloading nor typing the text again hands the task over twice unnoticed.
-const UNANSWERED = "nunchi-unanswered";
-// As many forms as the server remembers. It warns about an older one by itself.
-const KEPT = 256;
-
-function digest(text) {
-  let hash = 0;
-  for (const character of text) hash = Math.imul(hash, 31) + character.codePointAt(0);
-  return hash;
-}
-
-const unanswered = () => JSON.parse(localStorage.getItem(UNANSWERED) ?? "{}");
-const remember = (entries) =>
-  localStorage.setItem(UNANSWERED, JSON.stringify(Object.fromEntries(entries.slice(-KEPT))));
-
-/** Gives a box holding unanswered text the id it was sent with, so that pressing again
- * repeats that send instead of making a second task. Other text gets its own id back. */
-function adopt() {
-  const form = document.getElementById("composer");
-  if (!form) return;
-  const field = form.elements.form;
-  const sent = digest(form.elements.prompt.value);
-  const all = unanswered();
-  if (all[field.value] === sent) return;
-  const id = Object.keys(all).find((id) => all[id] === sent);
-  if (id) {
-    field.dataset.own ??= field.value;
-    field.value = id;
-    complain("이 글은 이미 보냈을_수_있어. 다시_눌러도 두_번_보내지_않아.");
-  } else if (field.dataset.own) {
-    field.value = field.dataset.own;
-    delete field.dataset.own;
-    document.getElementById("send-result").textContent = "";
-  }
-}
-
-addEventListener("pageshow", adopt);
-document.addEventListener("input", (event) => {
-  if (event.target.id === "prompt") adopt();
-});
-
 let sentText = null;
 
 document.addEventListener("htmx:beforeRequest", (event) => {
@@ -208,9 +165,6 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   if (element.hasAttribute("data-poll") && document.hidden) event.preventDefault();
   if (element.id === "composer") {
     sentText = element.elements.prompt.value;
-    remember(
-      Object.entries({ ...unanswered(), [element.elements.form.value]: digest(sentText) }),
-    );
     document.getElementById("send-result").textContent = "보내는 중…";
     // Not `disabled`: that would drop the focus. htmx drops a second submit by itself.
     element.querySelector("button").setAttribute("aria-disabled", "true");
@@ -220,7 +174,7 @@ document.addEventListener("htmx:beforeRequest", (event) => {
 document.addEventListener("htmx:sendError", ({ detail }) => {
   if (detail.elt.id === "composer") {
     complain("연결이 끊겼어. 다시_눌러도 두_번_보내지_않아.");
-  } else {
+  } else if (detail.elt.hasAttribute("data-poll")) {
     heard(detail.xhr, { reachable: false, status: 0, daemon: "ok" });
   }
 });
@@ -256,16 +210,14 @@ document.addEventListener("htmx:afterRequest", ({ detail }) => {
   const status = xhr.status;
   if (element.id === "composer") {
     element.querySelector("button").removeAttribute("aria-disabled");
-    if (status === 200 && !xhr.getResponseHeader("nunchi-unconfirmed")) {
-      const sent = detail.requestConfig.parameters.form;
-      remember(Object.entries(unanswered()).filter(([id]) => id !== sent));
-    } else if (status && status !== 200) {
+    if (status && status !== 200) {
       // Unanswered is not refused: the daemon may still take the task.
       complain(status === 504 ? "보냈는지 확인하지 못했어. 작업_목록을 먼저 확인해." : "못_보냈어.");
     }
     return;
   }
-  if (!status) return;
+  // Only the polled regions say how the server and the daemon are.
+  if (!status || !element.hasAttribute("data-poll")) return;
   // The latest answer for the log decides: what was read, or a notice saying it was not.
   const answered = element.id === "live" && status === 200;
   const read = answered && !xhr.getResponseHeader("nunchi-unread");
@@ -284,8 +236,14 @@ document.addEventListener("sent", () => {
 });
 
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && event.target.id === "prompt") {
+  const shortcut = event.metaKey || event.ctrlKey;
+  // A held key must not answer the question it has just raised.
+  if (event.key === "Enter" && event.repeat && event.target.closest("#composer button")) {
     event.preventDefault();
+  }
+  if (event.key === "Enter" && shortcut && event.target.id === "prompt") {
+    event.preventDefault();
+    if (event.repeat) return;
     const form = event.target.form;
     if (!form.querySelector("button").disabled) form.requestSubmit();
   }

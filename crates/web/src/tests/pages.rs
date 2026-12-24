@@ -324,6 +324,33 @@ async fn a_daemon_that_never_answers_is_reported_as_such() {
         .await
         .unwrap();
     assert!(part.contains(r#"role="alert""#) && !part.contains("<html"));
+    assert_warns_of_a_restart(&part);
+}
+
+#[tokio::test]
+async fn no_form_id_is_spent_when_only_the_navigation_goes_unanswered() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("half.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    // Everything the page body reads is answered; the approvals count never is.
+    tokio::spawn(async move {
+        let mut unanswered = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read, mut write) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(read).read_line(&mut line).await.unwrap();
+            if line.contains("approvals") {
+                unanswered.push(write);
+            } else {
+                let reply = "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"x\"}}\n";
+                write.write_all(reply.as_bytes()).await.unwrap();
+            }
+        }
+    });
+    let web = Web::start_within(socket, Duration::from_millis(200)).await;
+    web.log_in().await;
+    assert_eq!(web.get("/chat").send().await.unwrap().status(), 504);
+    assert_eq!(web.app.forms.lock().unwrap().issued(), 0);
 }
 
 #[tokio::test]

@@ -5,4 +5,5 @@ mod harness;
 mod limits;
 mod pages;
 mod requests;
+mod resend;
 mod security;
