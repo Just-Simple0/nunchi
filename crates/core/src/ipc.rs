@@ -388,7 +388,7 @@ impl Client {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
                     Error::DaemonUnavailable(self.socket.display().to_string())
                 }
-                _ => err.into(),
+                _ => Error::Connect(err),
             })
     }
 

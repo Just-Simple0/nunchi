@@ -11,7 +11,7 @@ pub enum KeyError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("cannot resolve dots home: {0}")]
-    Home(#[from] std::io::Error),
+    Home(std::io::Error),
     #[error("cannot generate dots key")]
     Random,
     #[error("invalid stored dots keys")]
@@ -24,6 +24,12 @@ pub enum KeyError {
     NotPersisted,
     #[error("refusing symlinked dots socket or directory")]
     UnsafeSocket,
+}
+
+impl From<std::io::Error> for KeyError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Home(err)
+    }
 }
 
 /// Intentionally neither Debug nor serializable.

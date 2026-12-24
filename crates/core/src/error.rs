@@ -1,3 +1,5 @@
+/// A variant that prints its cause does not also expose it as `source`, so a printed error chain
+/// shows each cause once.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("the daemon is shutting down")]
@@ -35,9 +37,12 @@ pub enum Error {
     #[error("nunchi daemon is not running at {0} (start it with `nunchi daemon`)")]
     DaemonUnavailable(String),
     #[error("ledger: {0}")]
-    Ledger(#[from] rusqlite::Error),
+    Ledger(rusqlite::Error),
     #[error("io: {0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
+    /// The daemon socket could not be opened, so nothing was sent.
+    #[error("io: {0}")]
+    Connect(std::io::Error),
     #[error("protocol: {0}")]
     Protocol(String),
     #[error("{0}")]
@@ -48,9 +53,27 @@ pub enum Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+impl From<rusqlite::Error> for Error {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Ledger(err)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
 const ROUTE_DISABLED_PREFIX: &str = "route disabled: ";
 
 impl Error {
+    /// Whether a request may have reached the daemon although no complete reply came back, so a
+    /// submitted task has to be looked for before it is sent again.
+    pub fn is_outcome_unknown(&self) -> bool {
+        matches!(self, Self::Io(_) | Self::Protocol(_))
+    }
+
     /// Whether this is a disabled route, also when the daemon relayed it as text: IPC
     /// carries errors as messages, so a client sees [`Error::Remote`].
     pub fn is_route_disabled(&self) -> bool {
