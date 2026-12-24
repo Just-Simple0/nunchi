@@ -96,3 +96,21 @@ fn failed_bridge_is_rolled_back_without_touching_the_inbox() {
     assert_eq!(*rig.fake.loaded.borrow(), before);
     assert_eq!(rig.plists(), 2);
 }
+
+#[test]
+fn slack_transport_needs_no_server_so_naming_the_agent_is_refused() {
+    let rig = rig();
+    // Everything a server needs is there; only the transport is different.
+    let slack = |agent: &str| {
+        format!(
+            "[agents.{agent}]\ntransport='slack'\nslack_channel='C0CHANNEL{}'\n\
+             slack_user='U0OWNER001'\nslack_app='A0AGENT001'\n",
+            agent.to_uppercase()
+        )
+    };
+    let config = slack("dots") + &slack("pickle");
+    std::fs::write(rig.fake.home.join("config.toml"), config).unwrap();
+    rig.refuses(&["dots"]);
+    rig.refuses(&["pickle"]);
+    rig.install(&[]).unwrap();
+}

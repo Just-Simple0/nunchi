@@ -57,7 +57,9 @@ impl Settings {
     pub fn parse(agent: &AgentConfig, home: &Path) -> Result<Self> {
         if agent.transport != Transport::Official {
             return Err(Error::Config(
-                "unsupported: dots requires official transport".into(),
+                "unsupported: dots-bridge runs only with transport = \"official\"; the `slack` \
+                 transport needs no bridge, so leave `dots` out of `nunchi service install`"
+                    .into(),
             ));
         }
         let opts: Options = agent.extra.clone().try_into().map_err(|_| {

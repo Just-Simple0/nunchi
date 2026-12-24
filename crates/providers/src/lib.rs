@@ -2,6 +2,8 @@ pub mod dots;
 pub mod inbox;
 mod muse;
 pub mod pickle;
+mod slack;
+mod terminal;
 pub use pickle::keychain;
 
 use std::path::Path;
@@ -50,6 +52,15 @@ pub fn build(config: &Config, home: &Path) -> Result<Vec<Arc<dyn Provider>>> {
                 Arc::new(keychain::Keychain),
                 home,
             ))),
+            // Each of these was seen to answer the bot (docs/providers/slack.md).
+            ("dots" | "muse" | "pickle" | "duet", Transport::Slack) => {
+                providers.push(Arc::new(slack::Slack::new(
+                    id,
+                    slack::Settings::parse(id, &agent.extra)?,
+                    Arc::new(keychain::Keychain),
+                    home,
+                )))
+            }
             ("echo" | "pickle" | "muse" | "dots" | "duet", transport) => {
                 return Err(unsupported(id, transport));
             }
@@ -60,6 +71,7 @@ pub fn build(config: &Config, home: &Path) -> Result<Vec<Arc<dyn Provider>>> {
             }
         }
     }
+    slack::separate_channels(config)?;
     Ok(providers)
 }
 
@@ -82,7 +94,10 @@ pub fn server(agent: &str) -> Option<Server> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoginError {
-    #[error("unsupported: agent `{0}` has no login command")]
+    #[error(
+        "unsupported: agent `{0}` has no login command; for the slack transport run \
+         `nunchi login slack`"
+    )]
     Unsupported(String),
     #[error(transparent)]
     Usage(#[from] clap::Error),
@@ -90,12 +105,14 @@ pub enum LoginError {
     Failed(String),
 }
 
-/// Logs in to an agent from the CLI process; `args` are the agent's own login flags.
+/// Logs in to an agent from the CLI process; `args` are the agent's own login flags. `slack` is
+/// not an agent but the transport whose bot token its agents share.
 /// The result goes to the OS secret store only, never to the daemon.
 pub async fn login(agent: &str, args: &[String], home: &Path) -> Result<(), LoginError> {
     match agent {
         "pickle" => pickle::login::login(args, home).await,
         "muse" => muse::login::login(args, home).await,
+        "slack" => slack::login::login(args, home).await,
         _ => Err(LoginError::Unsupported(agent.to_owned())),
     }
 }
@@ -104,6 +121,7 @@ pub async fn logout(agent: &str, home: &Path) -> Result<(), LoginError> {
     match agent {
         "pickle" => pickle::login::logout(home).await,
         "muse" => muse::login::logout(home).await,
+        "slack" => slack::login::logout(home).await,
         _ => Err(LoginError::Unsupported(agent.to_owned())),
     }
 }
@@ -112,6 +130,27 @@ fn unsupported(agent: &str, transport: Transport) -> Error {
     Error::Config(format!(
         "agent `{agent}` has no `{transport}` transport in config.toml"
     ))
+}
+
+/// A test endpoint may only be a loopback address, so a config edit cannot send a credential
+/// anywhere else.
+fn loopback(agent: &str, raw: &str, scheme: &str) -> Result<reqwest::Url> {
+    let error = || Error::Config(format!("[agents.{agent}] expected a loopback {scheme} URL"));
+    let mut url = reqwest::Url::parse(raw).map_err(|_| error())?;
+    if url.scheme() != scheme
+        || !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/"
+    {
+        return Err(error());
+    }
+    if url.host_str() == Some("localhost") {
+        url.set_host(Some("127.0.0.1")).map_err(|_| error())?;
+    }
+    Ok(url)
 }
 
 /// Replies with the prompt it was given; checks the hub end to end without a real agent.

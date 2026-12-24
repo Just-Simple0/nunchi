@@ -18,7 +18,7 @@ nunchi-core.workspace = true
 prost.workspace = true
 regex.workspace = true
 reqwest.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["event", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

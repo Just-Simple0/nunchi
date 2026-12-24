@@ -45,8 +45,8 @@ impl Settings {
                     .ok_or_else(|| invalid(key))
             };
             match key.as_str() {
-                "base_url" => config.base = loopback(&text()?, "http")?,
-                "gateway_url" => config.gateway = loopback(&text()?, "ws")?.into(),
+                "base_url" => config.base = crate::loopback("muse", &text()?, "http")?,
+                "gateway_url" => config.gateway = crate::loopback("muse", &text()?, "ws")?.into(),
                 "user_agent" => config.user_agent = text()?,
                 "poll_interval_secs" => config.poll = duration()?,
                 "approvals_interval_secs" => config.approvals = duration()?,
@@ -64,23 +64,4 @@ impl Settings {
         }
         Ok(config)
     }
-}
-
-fn loopback(raw: &str, scheme: &str) -> Result<Url, Error> {
-    let error = || Error::Config(format!("[agents.muse] expected a loopback {scheme} URL"));
-    let mut url = Url::parse(raw).map_err(|_| error())?;
-    if url.scheme() != scheme
-        || !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || url.path() != "/"
-    {
-        return Err(error());
-    }
-    if url.host_str() == Some("localhost") {
-        url.set_host(Some("127.0.0.1")).map_err(|_| error())?;
-    }
-    Ok(url)
 }

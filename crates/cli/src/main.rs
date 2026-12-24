@@ -99,14 +99,16 @@ enum Command {
         #[command(subcommand)]
         command: RouteCommand,
     },
-    /// Log in to an agent; the session goes to the OS keychain (e.g. `login pickle --phone`)
+    /// Log in to an agent; the session goes to the OS keychain (e.g. `login pickle --phone`).
+    /// `login slack` stores the bot token that every agent on the slack transport shares
     Login {
         agent: String,
         /// The agent's login options; see `nunchi login <agent> --help`
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Revoke an agent's session and delete it from the OS keychain
+    /// Revoke an agent's session and delete it from the OS keychain; `logout slack` deletes the
+    /// shared Slack bot token
     Logout { agent: String },
 }
 
