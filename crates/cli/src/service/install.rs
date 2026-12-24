@@ -110,7 +110,7 @@ impl Service<'_> {
         match port {
             None => self.refuse_foreign_daemon(loaded)?,
             Some(port) => ensure!(
-                loaded || self.host.port_free(port),
+                loaded || !self.host.port_in_use(port),
                 "port {port} for {label} is in use; stop the process that holds it \
                  (a `serve` in a terminal?)"
             ),

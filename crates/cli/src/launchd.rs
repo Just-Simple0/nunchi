@@ -77,6 +77,11 @@ impl Instance {
         crate::write_private(&path, &format!("{} {started}", std::process::id()))
     }
 
+    /// Forgets the last run of the job, which may have held a socket this run does not get.
+    pub fn remove(job: &Job, home: &Path) -> anyhow::Result<()> {
+        crate::remove_if_present(&job.instance_path(home))
+    }
+
     pub fn read(job: &Job, home: &Path) -> anyhow::Result<Option<Self>> {
         let text = match std::fs::read_to_string(job.instance_path(home)) {
             Ok(text) => text,

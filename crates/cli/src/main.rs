@@ -116,7 +116,7 @@ enum RouteCommand {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
-    let (log, result) = match open_log(&cli.command) {
+    let (log, result) = match start_job(&cli.command) {
         Ok(log) => (log.clone(), run(cli, log).await),
         Err(err) => (None, Err(err)),
     };
@@ -134,8 +134,8 @@ async fn main() -> ExitCode {
     }
 }
 
-/// The log file of a process launchd runs; `None` for every other command.
-fn open_log(command: &Command) -> anyhow::Result<Option<Log>> {
+/// Prepares a process launchd runs and returns its log file; `None` for every other command.
+fn start_job(command: &Command) -> anyhow::Result<Option<Log>> {
     let job = match command {
         Command::Daemon { launchd: true } => Job::Daemon,
         Command::Inbox(inbox::Command::Serve {
@@ -150,8 +150,11 @@ fn open_log(command: &Command) -> anyhow::Result<Option<Log>> {
     };
     let home = nunchi_core::home_dir()?;
     nunchi_core::prepare_home(&home)?;
+    // Before anything else can fail, so a run that never gets its socket leaves no record.
+    let removed = Instance::remove(&job, &home);
     let log = Log::open(&job.log_path(&home))?;
     log.record_panics();
+    removed.inspect_err(|err| log.error(&format!("{err:#}")))?;
     Ok(Some(log))
 }
 
@@ -367,6 +370,15 @@ fn write_private(path: &Path, contents: &str) -> anyhow::Result<()> {
     file.write_all(contents.as_bytes())?;
     file.persist(path)?;
     Ok(())
+}
+
+fn remove_if_present(path: &Path) -> anyhow::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            Err(err).with_context(|| format!("removing {}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn print_task(task: &Task) {

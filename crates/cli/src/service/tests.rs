@@ -77,8 +77,8 @@ impl Host for Fake {
         self.start(label);
         Ok(())
     }
-    fn port_free(&self, port: u16) -> bool {
-        self.taken != Some(port)
+    fn port_in_use(&self, port: u16) -> bool {
+        self.taken == Some(port)
     }
     fn answers(&self, _: &Probe) -> bool {
         true
@@ -194,6 +194,32 @@ fn fresh_install_loads_private_files_and_answers_as_healthy() {
         assert_eq!(mode(&service.plist_path(&job)), 0o600);
     }
     assert!(service.status().unwrap());
+}
+
+#[test]
+fn answer_on_the_port_of_a_job_without_a_record_is_not_healthy() {
+    let rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    let pickle = Job::Inbox("pickle".into());
+    assert!(rig.service().job_state(&pickle).unwrap().answering);
+    Instance::remove(&pickle, &rig.fake.home).unwrap();
+    assert!(!rig.service().job_state(&pickle).unwrap().answering);
+    assert!(!rig.service().status().unwrap());
+}
+
+#[test]
+fn locked_home_refuses_install_and_uninstall() {
+    let rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    let lock = File::open(&rig.fake.home).unwrap();
+    lock.lock().unwrap();
+    rig.refuses(&["pickle"]);
+    let before = rig.snapshot();
+    assert!(rig.service().uninstall().is_err());
+    assert_eq!(rig.fake.take_calls(), [""; 0]);
+    assert!(rig.snapshot() == before);
+    drop(lock);
+    rig.service().uninstall().unwrap();
 }
 
 #[test]
@@ -493,7 +519,26 @@ fn plists_of_installed_daemon_and_inbox_jobs_keep_their_bytes() {
 }
 
 #[test]
-fn port_held_by_another_process_is_not_free() {
-    let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-    assert!(!Mac.port_free(held.local_addr().unwrap().port()));
+fn port_is_in_use_only_while_a_process_listens() {
+    for address in ["127.0.0.1:0", "0.0.0.0:0"] {
+        let listener = std::net::TcpListener::bind(address).unwrap();
+        assert!(Mac.port_in_use(listener.local_addr().unwrap().port()));
+    }
+    // Reserved (tcpmux), so unlike a port just released, no parallel test can get it.
+    assert!(!Mac.port_in_use(1));
+}
+
+#[test]
+fn port_with_only_closed_connections_is_not_in_use() {
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut client = std::net::TcpStream::connect(address).unwrap();
+    // The side that closes first keeps the port.
+    drop(listener.accept().unwrap());
+    assert_eq!(std::io::read_to_string(&mut client).unwrap(), "");
+    drop((client, listener));
+    // Without SO_REUSEADDR, which std sets, the leftover connection blocks a bind.
+    let plain = tokio::net::TcpSocket::new_v4().unwrap();
+    assert!(plain.bind(address).is_err());
+    assert!(!Mac.port_in_use(address.port()));
 }
