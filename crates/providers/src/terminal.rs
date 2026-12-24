@@ -1,7 +1,10 @@
 //! Hidden terminal input for login commands.
 
-use std::io::{self, Read, Write};
-use std::process::{Command, Stdio};
+use std::io::{self, ErrorKind, Read, Write};
+
+use rustix::termios::{
+    LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcsetattr,
+};
 
 use crate::LoginError;
 
@@ -9,23 +12,19 @@ fn terminal_error() -> LoginError {
     LoginError::Failed("cannot read a single hidden line from the terminal".into())
 }
 
-fn stty(args: &[&str]) -> Result<String, LoginError> {
-    let output = Command::new("/bin/stty")
-        .args(args)
-        .stdin(Stdio::inherit())
-        .output()
-        .map_err(|_| terminal_error())?;
-    if !output.status.success() {
-        return Err(terminal_error());
-    }
-    String::from_utf8(output.stdout).map_err(|_| terminal_error())
+/// Makes a read return once `min` bytes arrived, or after `time` tenths of a second without any.
+fn set_read(mode: &mut Termios, min: u8, time: u8) -> Result<(), LoginError> {
+    mode.special_codes[SpecialCodeIndex::VMIN] = min;
+    mode.special_codes[SpecialCodeIndex::VTIME] = time;
+    tcsetattr(io::stdin(), OptionalActions::Now, mode).map_err(|_| terminal_error())
 }
 
-struct Restore(String);
+struct Restore(Termios);
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        if stty(&[self.0.trim()]).is_err() {
+        // `Flush` discards unread input in the same step that turns echo back on.
+        if tcsetattr(io::stdin(), OptionalActions::Flush, &self.0).is_err() {
             eprintln!("terminal restore failed; run `stty sane`");
         }
         eprintln!();
@@ -34,23 +33,29 @@ impl Drop for Restore {
 
 /// Shows `prompt` and reads one pasted line without echoing it.
 pub(crate) fn hidden_line(prompt: &str) -> Result<String, LoginError> {
-    let _restore = Restore(stty(&["-g"])?);
+    let mut mode = tcgetattr(io::stdin()).map_err(|_| terminal_error())?;
+    let _restore = Restore(mode.clone());
     // Read control bytes directly so Ctrl-C also unwinds through Restore. Avoid
     // canonical-mode truncation of long lines on macOS.
-    stty(&[
-        "-echo", "-icanon", "-isig", "-iexten", "min", "1", "time", "0",
-    ])?;
+    mode.local_modes
+        .remove(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG | LocalModes::IEXTEN);
+    set_read(&mut mode, 1, 0)?;
     eprint!("{prompt}");
     io::stderr().flush().map_err(|_| terminal_error())?;
     let mut input = io::stdin().lock();
     let line = read_line(&mut input);
     // Drain what is left of the paste while echo is still off, above all when the line was
     // refused: it may be a secret, and the shell would show it, run it and keep it in its history.
-    stty(&["min", "0", "time", "1"])?;
+    set_read(&mut mode, 0, 1)?;
     let mut buffer = [0; 4096];
     let mut extra = false;
-    while input.read(&mut buffer).map_err(|_| terminal_error())? != 0 {
-        extra = true;
+    loop {
+        match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(_) => extra = true,
+            Err(err) if err.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return Err(terminal_error()),
+        }
     }
     let line = line?;
     if extra {
