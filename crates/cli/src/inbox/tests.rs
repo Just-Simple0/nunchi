@@ -11,6 +11,7 @@ use tokio::sync::oneshot;
 mod connections;
 mod limits;
 mod mcp;
+mod processes;
 mod receipts;
 mod reply_size;
 mod task_id;
