@@ -2,8 +2,8 @@
 
 mod offline;
 
-pub use offline::block_login;
 use offline::daemon_lock;
+pub use offline::{block_login, daemon_lock_held};
 use std::fs::{File, Permissions, TryLockError};
 use std::future::Future;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
@@ -278,6 +278,11 @@ impl Client {
         Self { socket }
     }
 
+    /// The process listening on the daemon socket, or `None` where the OS does not say.
+    pub async fn daemon_pid(&self) -> Result<Option<i32>> {
+        Ok(self.connect().await?.peer_cred()?.pid())
+    }
+
     pub async fn agents(&self) -> Result<Vec<AgentInfo>> {
         match self.call(&Request::Agents {}).await? {
             Reply::Agents(agents) => Ok(agents),
@@ -376,6 +381,17 @@ impl Client {
         }
     }
 
+    async fn connect(&self) -> Result<UnixStream> {
+        UnixStream::connect(&self.socket)
+            .await
+            .map_err(|err| match err.kind() {
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+                    Error::DaemonUnavailable(self.socket.display().to_string())
+                }
+                _ => err.into(),
+            })
+    }
+
     async fn call(&self, request: &Request) -> Result<Reply> {
         let bytes = encode_line(request)?;
         if bytes.len() > MAX_REQUEST_BYTES {
@@ -383,15 +399,7 @@ impl Client {
                 "request exceeds {MAX_REQUEST_BYTES} bytes"
             )));
         }
-        let stream = UnixStream::connect(&self.socket)
-            .await
-            .map_err(|err| match err.kind() {
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
-                    Error::DaemonUnavailable(self.socket.display().to_string())
-                }
-                _ => err.into(),
-            })?;
-        let (read, mut write) = stream.into_split();
+        let (read, mut write) = self.connect().await?.into_split();
         write.write_all(&bytes).await?;
 
         let mut line = String::new();

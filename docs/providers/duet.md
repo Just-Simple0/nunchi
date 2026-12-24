@@ -94,7 +94,9 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
 
 ## 5. 연결 절차 (사람이 1회)
 1. `nunchi inbox token duet | pbcopy`로 토큰을 만들어 클립보드에 넣어. Keychain service `nunchi`, account `inbox-duet`에 저장돼.
-2. `nunchi inbox serve duet`을 띄우고 Funnel에 경로를 추가해. nunchi를 새로 빌드하면 데몬과 `serve`를 같은 빌드로 함께 다시 시작해.
+2. `nunchi service install duet`으로 데몬과 `serve`를 상시 실행하고(Pickle도 쓰면 `install pickle duet`) Funnel에 경로를 추가해.
+   nunchi를 새로 빌드하면 같은 `install`을 다시 실행해. 확인은 `nunchi service status`, 제거는 6절대로 경로를 닫은 뒤 `nunchi service uninstall`이야.
+   자세한 내용은 `pickle-inbox.md` 1절의 상시 실행을 봐. 터미널에서 `nunchi inbox serve duet`을 직접 띄워도 되지만, 그때는 새 빌드로 데몬과 함께 다시 시작해.
    ```sh
    tailscale funnel --bg --set-path=/duet http://127.0.0.1:8788/duet
    tailscale funnel status
@@ -123,9 +125,11 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
 - **프롬프트 주입, 양방향:**
   - Duet은 메일과 웹을 읽어. Duet의 답은 신뢰할 수 없는 데이터라서 기존 nonce 울타리로 감싸.
   - 위임한 본문은 Duet에게 지시가 돼. 본문 앞에 출처와 승인 안내를 붙여. 루틴 안에서는 Duet이 매번 묻지 않을 수 있다고 공식 문서가 밝혔으니, 되돌리기 어려운 작업은 맡기지 마.
-- **포트 선점:** Funnel은 8788을 연 프로세스가 nunchi인지 확인하지 않아. serve가 멈춘 사이 다른 프로세스가 포트를 잡으면 토큰을 받을 수 있어.
-  serve를 끄거나 serve가 비정상 종료하면 바로 Funnel 경로를 닫아.
-  `--bg` 규칙은 재부팅 뒤에도 남지만 serve는 자동으로 뜨지 않아. 재부팅 전에 경로를 닫고, 못 닫았으면 부팅 직후 `tailscale funnel status`부터 확인해.
+- **포트 선점:** Funnel은 8788을 연 프로세스가 nunchi인지 확인하지 않아. 다른 프로세스가 포트를 잡으면 토큰을 받을 수 있어.
+  `nunchi service`로 설치하면 launchd가 포트를 계속 잡고 있어서 serve가 죽거나 다시 시작하는 동안에는 뺏기지 않아.
+  남은 틈은 두 가지야. 로그인 직후 launchd가 포트를 잡기 전의 짧은 시간과, `uninstall`로 포트가 풀린 뒤야. `uninstall` 전에는 꼭 경로를 먼저 닫아.
+  `--bg` 규칙은 재부팅 뒤에도 남아. 로그인하면 `nunchi service status`로 serve가 응답하는지 확인해. Mac이 잠든 동안에는 아무 요청도 받지 못해.
+  serve를 터미널에서 직접 띄웠다면 자동으로 다시 뜨지 않고 포트도 지켜지지 않아. 끄거나 비정상 종료하면 바로 경로를 닫고, 재부팅 전에도 닫아.
   루트 `/` 규칙이 남아 있으면 `/duet`을 닫은 뒤 Duet의 토큰이 그쪽으로 넘어가. 루트 규칙은 두지 마.
   ```sh
   tailscale funnel --https=443 --set-path=/duet off   # /duet만 닫기(2026-12-24 동작 확인. 다른 경로가 열려 있을 때는 아직)
@@ -135,7 +139,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
   경로가 열린 채 serve가 꺼져 있었고 그사이 8788을 다른 프로세스가 썼을 수 있으면 토큰이 샌 것으로 보고 `nunchi inbox token duet --rotate`로 바꾼 뒤 커넥터를 다시 추가해.
 - **kill switch:** Duet 쪽 정지나 경고를 nunchi가 알 방법이 없어서 자동 차단은 없어.
   원장의 경로 차단은 새 작업 접수만 막고 이미 대기 중인 작업의 수령은 막지 않아(`Hub::inbox`는 차단 여부를 보지 않아).
-  즉시 멈추려면 serve를 끄고 Funnel 경로를 닫아. claude.ai에서 커넥터를 끊어도 돼.
+  즉시 멈추려면 Funnel 경로를 닫고 serve를 꺼(`nunchi service`로 띄운 serve는 죽여도 다시 떠. `uninstall`해야 해). claude.ai에서 커넥터를 끊어도 돼.
 - **약관:** 커스텀 커넥터는 공개된 공식 기능이야. nunchi는 Claude 계정에 로그인하거나 비공개 API를 부르지 않아.
   소비자 약관(2025-10-08 시행) 3절은 명시적으로 허용된 경우가 아니면 봇이나 스크립트로 서비스에 접속하는 것을 금지해. 이 설계는 Duet이 nunchi에 접속하는 방향이라 해당하지 않는다고 봐(법률 검토가 아닌 내 해석이야).
   그래서 Duet을 깨우려고 claude.ai를 자동으로 조작하는 방식은 쓰지 않아. 7절은 연결한 제3자 서비스의 책임을 사용자에게 둬.

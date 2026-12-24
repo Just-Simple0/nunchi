@@ -19,6 +19,20 @@ pub(super) fn daemon_lock(socket: &Path) -> Result<Option<File>> {
     }
 }
 
+/// Whether some daemon holds this home's lock. Unlike starting one, this creates nothing.
+pub fn daemon_lock_held(home: &Path) -> Result<bool> {
+    let lock = match File::open(socket_path(home).with_file_name("daemon.lock")) {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    match lock.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(err)) => Err(err.into()),
+    }
+}
+
 /// A missing socket alone does not prove the daemon has stopped writing.
 pub async fn block_login(home: &Path, agent: &str, reason: &str) -> Result<BlockSource> {
     crate::hub::Hub::validate_block(agent, reason)?;

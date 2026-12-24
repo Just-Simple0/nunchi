@@ -82,6 +82,29 @@ async fn exercise_with(client: Client, settings: Settings, scenario: impl AsyncF
 }
 
 #[tokio::test]
+async fn service_probe_recognizes_a_working_inbox_and_nothing_else() {
+    let probe = |base: &str| {
+        let port = base.rsplit(':').next().unwrap().parse().unwrap();
+        spawn_blocking(move || crate::service::inbox_answers(port))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client::new(nunchi_core::socket_path(dir.path()));
+    exercise(client, POLICY, async |p| {
+        assert!(probe(&p.base).await.unwrap());
+    })
+    .await;
+    let open = Router::new().fallback(async || "hello");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, shutdown) = oneshot::channel::<()>();
+    let server = serve::serve(listener, open, async { shutdown.await.unwrap() });
+    tokio::join!(server, async {
+        assert!(!probe(&base).await.unwrap());
+        stop.send(()).unwrap();
+    });
+}
+
+#[tokio::test]
 async fn ping_accepts_only_the_current_token_and_allowed_hosts() {
     let dir = tempfile::tempdir().unwrap();
     let client = Client::new(nunchi_core::socket_path(dir.path()));

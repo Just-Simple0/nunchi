@@ -1,7 +1,11 @@
 mod dots;
 mod inbox;
+mod launchd;
 mod route;
+mod service;
 
+use std::io::{BufRead, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -9,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use launchd::{Instance, Job, Log};
 use nunchi_core::config::Config;
 use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, MAX_WAIT, Server};
@@ -31,9 +36,16 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Run the hub daemon in the foreground
-    Daemon,
+    Daemon {
+        /// Run as a launchd job: log to a file
+        #[arg(long, hide = true)]
+        launchd: bool,
+    },
     /// Serve the MCP tools over stdio
     Mcp,
+    /// Keep the daemon and inbox servers running as macOS LaunchAgents
+    #[command(subcommand)]
+    Service(service::Command),
     /// Issue a token or run a loopback inbox server
     #[command(subcommand)]
     Inbox(inbox::Command),
@@ -103,29 +115,64 @@ enum RouteCommand {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match run(Cli::parse()).await {
+    let cli = Cli::parse();
+    let (log, result) = match open_log(&cli.command) {
+        Ok(log) => (log.clone(), run(cli, log).await),
+        Err(err) => (None, Err(err)),
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("nunchi: {}", terminal_text(&format!("{err:#}")));
+            let text = format!("{err:#}");
+            eprintln!("nunchi: {}", terminal_text(&text));
+            // launchd discards stderr.
+            if let Some(log) = log {
+                log.error(&text);
+            }
             ExitCode::FAILURE
         }
     }
 }
 
-async fn run(cli: Cli) -> anyhow::Result<()> {
+/// The log file of a process launchd runs; `None` for every other command.
+fn open_log(command: &Command) -> anyhow::Result<Option<Log>> {
+    let job = match command {
+        Command::Daemon { launchd: true } => Job::Daemon,
+        Command::Inbox(inbox::Command::Serve {
+            agent,
+            launchd: true,
+        }) => {
+            anyhow::ensure!(!agent.contains('/'), "invalid agent id");
+            Job::Inbox(agent.clone())
+        }
+        _ => return Ok(None),
+    };
+    let home = nunchi_core::home_dir()?;
+    nunchi_core::prepare_home(&home)?;
+    let log = Log::open(&job.log_path(&home))?;
+    log.record_panics();
+    Ok(Some(log))
+}
+
+async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<()> {
     let home = nunchi_core::home_dir()?;
     let client = Client::new(nunchi_core::socket_path(&home));
     match cli.command {
-        Command::Daemon => daemon(&home).await,
+        Command::Daemon { .. } => daemon(&home, log).await,
+        Command::Service(command) => {
+            tokio::task::spawn_blocking(move || service::run(command, &home)).await?
+        }
         Command::Dots(command) => {
             tokio::task::spawn_blocking(move || dots::run(command, &home)).await?
         }
         Command::Inbox(command) => {
-            tracing_subscriber::fmt()
-                .with_writer(std::io::stderr)
+            let subscriber = tracing_subscriber::fmt()
                 .with_ansi(false)
-                .with_env_filter("nunchi::inbox=info")
-                .init();
+                .with_env_filter("nunchi::inbox=info");
+            match log {
+                Some(log) => subscriber.with_writer(log).init(),
+                None => subscriber.with_writer(std::io::stderr).init(),
+            }
             inbox::run(command, client).await
         }
         Command::Mcp => {
@@ -260,16 +307,22 @@ where
     }
 }
 
-async fn daemon(home: &Path) -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+async fn daemon(home: &Path, log: Option<Log>) -> anyhow::Result<()> {
+    let subscriber = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
+    let launchd = log.is_some();
+    match log {
+        Some(log) => subscriber.with_ansi(false).with_writer(log).init(),
+        None => subscriber.init(),
+    }
     nunchi_core::prepare_home(home).with_context(|| format!("preparing {}", home.display()))?;
     let socket = nunchi_core::socket_path(home);
     let server = Server::bind(&socket).await?;
+    if launchd {
+        Instance::record(&Job::Daemon, home)?;
+    }
     let providers = nunchi_providers::build(&Config::load(home)?, home)?;
     let ledger = Ledger::open(&nunchi_core::ledger_path(home))?;
     let hub = Arc::new(Hub::new(ledger, providers)?);
@@ -290,6 +343,29 @@ fn shutdown_signal() -> anyhow::Result<impl Future<Output = ()>> {
             _ = interrupt.recv() => {}
         }
     })
+}
+
+/// Asks at the terminal; anything but `yes` is a no. Blocks, so call it off the runtime.
+fn confirm(question: &str) -> anyhow::Result<bool> {
+    print!("{question} Type `yes` to confirm: ");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .context("reading the confirmation")?;
+    Ok(line.trim() == "yes")
+}
+
+/// Replaces `path` atomically with a file only the user can read.
+fn write_private(path: &Path, contents: &str) -> anyhow::Result<()> {
+    let dir = path.parent().context("no parent directory")?;
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    file.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(contents.as_bytes())?;
+    file.persist(path)?;
+    Ok(())
 }
 
 fn print_task(task: &Task) {

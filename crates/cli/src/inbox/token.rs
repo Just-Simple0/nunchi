@@ -10,19 +10,19 @@ use nunchi_providers::inbox::{FrontEnd, front_end};
 use nunchi_providers::keychain::{Keychain, SecretStore, account_home};
 use subtle::ConstantTimeEq;
 
-pub(super) struct Token {
+pub(crate) struct Token {
     pub agent: String,
     store: Arc<dyn SecretStore>,
     suffix: String,
     lock: Option<PathBuf>,
 }
 
-pub(super) struct Credentials {
+pub(crate) struct Credentials {
     pub bearer: String,
     pub bootstrap: Option<Bootstrap>,
 }
 
-pub(super) struct Bootstrap {
+pub(crate) struct Bootstrap {
     expires: u64,
     code: String,
 }
@@ -62,8 +62,19 @@ impl Token {
     }
 
     pub fn for_home(agent: String, home: &Path) -> anyhow::Result<Self> {
-        let mut token = Self::new(agent, Arc::new(Keychain))?;
+        // Refuse a bad agent id before touching the home.
+        Self::new(agent.clone(), Arc::new(Keychain))?;
         nunchi_core::prepare_home(home)?;
+        Self::in_home(agent, home, Arc::new(Keychain))
+    }
+
+    /// The token of an existing home, which is left as it is.
+    pub fn in_home(
+        agent: String,
+        home: &Path,
+        store: Arc<dyn SecretStore>,
+    ) -> anyhow::Result<Self> {
+        let mut token = Self::new(agent, store)?;
         let (home, suffix) = account_home(home)?;
         token.suffix = suffix;
         token.lock = Some(home.join("inbox.lock"));

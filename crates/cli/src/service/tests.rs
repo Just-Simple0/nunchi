@@ -1,0 +1,469 @@
+use super::*;
+use crate::inbox::token::Token;
+use crate::launchd::Instance;
+use nunchi_providers::keychain::MemoryStore;
+use std::cell::RefCell;
+use std::os::unix::fs::MetadataExt;
+
+const CONFIG: &str = "[agents.pickle]\ntransport='official'\npublic_host='x'\nlisten_port=18787\n\
+                      [agents.duet]\ntransport='official'\npublic_host='x'\nlisten_port=18788\n";
+
+/// launchd as the installer sees it: a job that starts records a new instance.
+#[derive(Default)]
+struct Fake {
+    home: PathBuf,
+    loaded: RefCell<BTreeSet<String>>,
+    calls: RefCell<Vec<String>>,
+    disabled: Option<&'static str>,
+    taken: Option<u16>,
+    /// Jobs whose label contains this never start.
+    dead: Option<&'static str>,
+    refuse_bootstrap: Option<&'static str>,
+    refuse_bootout: Option<&'static str>,
+}
+
+fn hit(pattern: Option<&str>, label: &str) -> bool {
+    pattern.is_some_and(|pattern| label.contains(pattern))
+}
+
+impl Fake {
+    fn start(&self, label: &str) {
+        if hit(self.dead, label) {
+            return;
+        }
+        let job = match label.strip_prefix(INBOX_LABEL) {
+            Some(rest) => Job::Inbox(rest.split(HOME_MARK).next().unwrap().to_owned()),
+            None => Job::Daemon,
+        };
+        Instance::record(&job, &self.home).unwrap();
+    }
+
+    fn call(&self, action: &str, label: &str) {
+        let name = label.split(HOME_MARK).next().unwrap();
+        self.calls.borrow_mut().push(format!("{action} {name}"));
+    }
+
+    fn take_calls(&self) -> Vec<String> {
+        self.calls.take()
+    }
+}
+
+impl Host for Fake {
+    fn loaded(&self, label: &str) -> anyhow::Result<bool> {
+        Ok(self.loaded.borrow().contains(label))
+    }
+    fn disabled(&self, label: &str) -> anyhow::Result<bool> {
+        Ok(hit(self.disabled, label))
+    }
+    fn bootstrap(&self, plist: &Path) -> anyhow::Result<()> {
+        let label = plist.file_stem().unwrap().to_str().unwrap();
+        self.call("bootstrap", label);
+        ensure!(!hit(self.refuse_bootstrap, label), "refused");
+        self.loaded.borrow_mut().insert(label.to_owned());
+        self.start(label);
+        Ok(())
+    }
+    fn bootout(&self, label: &str) -> anyhow::Result<()> {
+        self.call("bootout", label);
+        ensure!(!hit(self.refuse_bootout, label), "refused");
+        self.loaded.borrow_mut().remove(label);
+        Ok(())
+    }
+    fn terminate(&self, label: &str) -> anyhow::Result<()> {
+        self.call("terminate", label);
+        self.start(label);
+        Ok(())
+    }
+    fn port_free(&self, port: u16) -> bool {
+        self.taken != Some(port)
+    }
+    fn answers(&self, _: &Probe) -> bool {
+        true
+    }
+    fn wait(
+        &self,
+        _: Duration,
+        check: &mut dyn FnMut() -> anyhow::Result<bool>,
+    ) -> anyhow::Result<bool> {
+        check()
+    }
+}
+
+struct Rig {
+    dir: tempfile::TempDir,
+    store: Arc<MemoryStore>,
+    fake: Fake,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::write(home.join("config.toml"), CONFIG).unwrap();
+        std::fs::write(dir.path().join("build"), "one").unwrap();
+        let store = Arc::new(MemoryStore::default());
+        for agent in ["pickle", "duet"] {
+            let token = Token::in_home(agent.into(), &home, store.clone()).unwrap();
+            token.issue(false, false).unwrap();
+        }
+        let home = home.canonicalize().unwrap();
+        let fake = Fake {
+            home,
+            ..Fake::default()
+        };
+        Self { dir, store, fake }
+    }
+
+    fn agents_dir(&self) -> PathBuf {
+        self.dir.path().join("LaunchAgents")
+    }
+
+    fn service(&self) -> Service<'_> {
+        let store = self.store.clone();
+        Service::new(&self.fake.home, self.agents_dir(), &self.fake, store).unwrap()
+    }
+
+    fn install(&self, agents: &[&str]) -> anyhow::Result<()> {
+        let agents: Vec<_> = agents.iter().map(|agent| (*agent).to_owned()).collect();
+        // The daemon check needs a runtime, which `nunchi` provides.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _guard = runtime.enter();
+        self.service()
+            .install(&agents, &self.dir.path().join("build"))
+    }
+
+    /// Every file below the test directory with its contents, for before/after comparison.
+    fn snapshot(&self) -> Vec<(PathBuf, u32, Vec<u8>)> {
+        let mut found = Vec::new();
+        let mut dirs = vec![self.dir.path().to_owned()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let mode = path.metadata().unwrap().mode();
+                let contents = if path.is_dir() {
+                    dirs.push(path.clone());
+                    Vec::new()
+                } else {
+                    std::fs::read(&path).unwrap()
+                };
+                found.push((path, mode, contents));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    fn plists(&self) -> usize {
+        std::fs::read_dir(self.agents_dir()).map_or(0, Iterator::count)
+    }
+
+    /// Installing `agents` fails and leaves files and launchd exactly as they were.
+    fn refuses(&self, agents: &[&str]) {
+        let before = self.snapshot();
+        let loaded = self.fake.loaded.borrow().clone();
+        self.fake.take_calls();
+        assert!(self.install(agents).is_err());
+        assert_eq!(self.fake.take_calls(), [""; 0]);
+        assert_eq!(*self.fake.loaded.borrow(), loaded);
+        assert!(self.snapshot() == before);
+    }
+}
+
+#[test]
+fn fresh_install_loads_private_files_and_answers_as_healthy() {
+    let rig = Rig::new();
+    rig.install(&["pickle", "duet"]).unwrap();
+    assert_eq!(
+        rig.fake.take_calls(),
+        [
+            "bootstrap dev.nunchi.daemon",
+            "bootstrap dev.nunchi.inbox.duet",
+            "bootstrap dev.nunchi.inbox.pickle"
+        ]
+    );
+    let service = rig.service();
+    let mode = |path: &Path| path.metadata().unwrap().mode() & 0o777;
+    assert_eq!(mode(&service.binary()), 0o700);
+    assert_eq!(mode(service.binary().parent().unwrap()), 0o700);
+    assert_eq!(std::fs::read(service.binary()).unwrap(), b"one");
+    for job in service.present().unwrap() {
+        assert_eq!(mode(&service.plist_path(&job)), 0o600);
+    }
+    assert!(service.status().unwrap());
+}
+
+#[test]
+fn update_replaces_the_binary_and_restarts_every_job_without_unloading() {
+    let rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    rig.fake.take_calls();
+    let binary = rig.service().binary();
+    let inode = binary.metadata().unwrap().ino();
+    let mut running = File::open(&binary).unwrap();
+    std::fs::write(rig.dir.path().join("build"), "two").unwrap();
+    rig.install(&["pickle", "duet"]).unwrap();
+    assert_eq!(
+        rig.fake.take_calls(),
+        [
+            "terminate dev.nunchi.daemon",
+            "terminate dev.nunchi.inbox.pickle",
+            "bootstrap dev.nunchi.inbox.duet"
+        ]
+    );
+    assert_eq!(std::fs::read(&binary).unwrap(), b"two");
+    assert_ne!(binary.metadata().unwrap().ino(), inode);
+    // A process still running the old build keeps its own file.
+    assert_eq!(std::io::read_to_string(&mut running).unwrap(), "one");
+}
+
+#[test]
+fn installing_from_the_installed_binary_keeps_its_contents() {
+    let rig = Rig::new();
+    rig.install(&[]).unwrap();
+    let service = rig.service();
+    service.replace_binary(&service.binary()).unwrap();
+    assert_eq!(std::fs::read(service.binary()).unwrap(), b"one");
+}
+
+#[test]
+fn invalid_input_changes_nothing() {
+    let rig = Rig::new();
+    rig.refuses(&["muse"]);
+    let config = rig.fake.home.join("config.toml");
+    for text in [
+        CONFIG.replace("18788", "18787"),
+        format!("{CONFIG}[agents.nobody]\ntransport='private'"),
+        "[agents.pickle]\ntransport='private'\n[agents.duet]\ntransport='official'".into(),
+        "not toml".into(),
+    ] {
+        std::fs::write(&config, text).unwrap();
+        rig.refuses(&["pickle", "duet"]);
+    }
+    std::fs::write(&config, CONFIG).unwrap();
+    let service = rig.service();
+    let digest = account_home(&service.home).unwrap().1;
+    rig.store.delete(&format!("inbox-duet{digest}")).unwrap();
+    rig.refuses(&["pickle", "duet"]);
+}
+
+#[test]
+fn port_or_job_that_is_not_ours_to_take_is_refused() {
+    let mut rig = Rig::new();
+    rig.fake.taken = Some(18787);
+    rig.refuses(&["pickle"]);
+    rig.fake.taken = None;
+    rig.fake.disabled = Some("inbox.pickle");
+    rig.refuses(&["pickle"]);
+    rig.fake.disabled = None;
+    rig.install(&["pickle"]).unwrap();
+    // launchd holds the port of a loaded job.
+    rig.fake.taken = Some(18787);
+    rig.install(&["pickle"]).unwrap();
+}
+
+#[test]
+fn daemon_outside_launchd_is_refused() {
+    let rig = Rig::new();
+    let lock = File::create(rig.fake.home.join("daemon.lock")).unwrap();
+    lock.lock().unwrap();
+    rig.refuses(&[]);
+    drop(lock);
+    let socket = nunchi_core::socket_path(&rig.fake.home);
+    let _daemon = std::os::unix::net::UnixListener::bind(socket).unwrap();
+    // Listening in this process, which no loaded job has recorded.
+    let refused = || {
+        assert!(rig.install(&[]).is_err());
+        assert_eq!(rig.fake.take_calls(), [""; 0]);
+    };
+    refused();
+    let service = rig.service();
+    Instance::record(&Job::Daemon, &rig.fake.home).unwrap();
+    refused();
+    let label = service.label(&Job::Daemon);
+    let plist = plist::render(&Job::Daemon, &label, &service.binary(), &service.home, None);
+    std::fs::create_dir(rig.agents_dir()).unwrap();
+    std::fs::write(service.plist_path(&Job::Daemon), plist.unwrap()).unwrap();
+    rig.fake.loaded.borrow_mut().insert(label);
+    // The same listener is ours once the loaded job recorded this process.
+    rig.install(&[]).unwrap();
+    std::fs::write(Job::Daemon.instance_path(&rig.fake.home), "1 1").unwrap();
+    rig.fake.take_calls();
+    refused();
+}
+
+#[test]
+fn update_refuses_to_drop_an_agent_or_change_a_loaded_job() {
+    let rig = Rig::new();
+    rig.install(&["pickle", "duet"]).unwrap();
+    rig.refuses(&["duet"]);
+    let config = CONFIG.replace("18787", "18789");
+    std::fs::write(rig.fake.home.join("config.toml"), config).unwrap();
+    rig.refuses(&["pickle", "duet"]);
+    std::fs::write(rig.fake.home.join("config.toml"), CONFIG).unwrap();
+    // Loaded without a plist, launchd may be running anything.
+    std::fs::remove_file(rig.service().plist_path(&Job::Daemon)).unwrap();
+    rig.refuses(&["pickle", "duet"]);
+}
+
+#[test]
+fn failed_fresh_install_removes_what_it_created() {
+    for (dead, refuse_bootstrap) in [(Some("inbox.pickle"), None), (None, Some("inbox.pickle"))] {
+        let mut rig = Rig::new();
+        rig.fake.dead = dead;
+        rig.fake.refuse_bootstrap = refuse_bootstrap;
+        assert!(rig.install(&["pickle"]).is_err());
+        assert_eq!(*rig.fake.loaded.borrow(), BTreeSet::new());
+        assert_eq!(rig.plists(), 0);
+        assert!(!rig.service().binary().exists());
+        assert!(rig.fake.home.join("config.toml").exists());
+    }
+}
+
+#[test]
+fn failed_update_removes_only_the_added_job() {
+    let mut rig = Rig::new();
+    rig.install(&["duet"]).unwrap();
+    let before = rig.fake.loaded.borrow().clone();
+    rig.fake.dead = Some("inbox.pickle");
+    assert!(rig.install(&["pickle", "duet"]).is_err());
+    assert_eq!(*rig.fake.loaded.borrow(), before);
+    assert_eq!(rig.plists(), 2);
+    assert!(rig.service().binary().exists());
+}
+
+#[test]
+fn failed_install_keeps_a_plist_that_was_already_there() {
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    rig.fake.loaded.borrow_mut().clear();
+    rig.fake.dead = Some("inbox.pickle");
+    assert!(rig.install(&["pickle"]).is_err());
+    assert_eq!(*rig.fake.loaded.borrow(), BTreeSet::new());
+    assert_eq!(rig.plists(), 2);
+    assert!(rig.service().binary().exists());
+}
+
+#[test]
+fn answer_from_a_process_that_did_not_restart_is_not_success() {
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    rig.fake.dead = Some("daemon");
+    let err = rig.install(&["pickle"]).unwrap_err();
+    let log = Job::Daemon.log_path(&rig.fake.home);
+    assert!(err.to_string().contains(log.to_str().unwrap()));
+    assert_eq!(rig.plists(), 2);
+    assert_eq!(rig.fake.loaded.borrow().len(), 2);
+}
+
+#[test]
+fn rollback_that_cannot_unload_keeps_the_files_of_the_job() {
+    let mut rig = Rig::new();
+    rig.fake.dead = Some("daemon");
+    rig.fake.refuse_bootout = Some("daemon");
+    assert!(rig.install(&["pickle"]).is_err());
+    assert!(rig.service().plist_path(&Job::Daemon).exists());
+    assert_eq!(rig.plists(), 1);
+    assert!(rig.service().binary().exists());
+}
+
+#[test]
+fn uninstall_keeps_a_job_that_did_not_stop_and_can_run_again() {
+    let mut rig = Rig::new();
+    rig.install(&["pickle", "duet"]).unwrap();
+    rig.fake.refuse_bootout = Some("inbox.pickle");
+    assert!(rig.service().uninstall().is_err());
+    let pickle = Job::Inbox("pickle".into());
+    assert_eq!(rig.plists(), 1);
+    assert!(rig.service().plist_path(&pickle).exists());
+    assert!(rig.service().binary().exists());
+    assert!(!rig.service().status().unwrap());
+
+    rig.fake.refuse_bootout = None;
+    for _ in 0..2 {
+        rig.service().uninstall().unwrap();
+        assert_eq!(rig.plists(), 0);
+        assert_eq!(*rig.fake.loaded.borrow(), BTreeSet::new());
+        assert!(!rig.service().binary().exists());
+        assert!(rig.fake.home.join("config.toml").exists());
+    }
+}
+
+#[test]
+fn homes_have_separate_labels_and_do_not_see_each_other() {
+    let (one, two) = (Rig::new(), Rig::new());
+    one.install(&["pickle"]).unwrap();
+    let service = |home: &Path, suffix: Option<&str>| {
+        let mut service =
+            Service::new(home, one.agents_dir(), &one.fake, one.store.clone()).unwrap();
+        if let Some(suffix) = suffix {
+            service.suffix = suffix.into();
+        }
+        service
+    };
+    assert_eq!(one.service().present().unwrap().len(), 2);
+    assert!(service(&two.fake.home, None).present().unwrap().is_empty());
+    let default = service(&two.fake.home, Some(""));
+    assert!(default.present().unwrap().is_empty());
+    assert_eq!(default.label(&Job::Daemon), "dev.nunchi.daemon");
+    let inbox = Job::Inbox("pickle".into());
+    assert_eq!(default.label(&inbox), "dev.nunchi.inbox.pickle");
+    assert_eq!(default.job("dev.nunchi.inbox.pickle"), Some(inbox));
+}
+
+#[test]
+fn plist_escapes_values_and_holds_the_loopback_socket() {
+    let render = |job: &Job, home: &str, port| {
+        let home = Path::new(home);
+        plist::render(job, "label", &home.join("bin/nunchi"), home, port)
+    };
+    let inbox = Job::Inbox("pickle".into());
+    let text = render(&inbox, "/tmp/a&b<c>", Some(18787)).unwrap();
+    assert!(!text.contains("a&b"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("job.plist");
+    std::fs::write(&path, &text).unwrap();
+    assert_eq!(plist::port(&text), Some(18787));
+    let daemon = render(&Job::Daemon, "/tmp/home", None).unwrap();
+    assert_eq!(plist::port(&daemon), None);
+    assert!(!daemon.contains("Sockets"));
+    assert!(render(&inbox, "/tmp/a\nb", None).is_err());
+
+    // Read it back the way macOS does.
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("/usr/bin/plutil")
+            .args(["-convert", "json", "-o", "-"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "Label": "label",
+                "ProgramArguments":
+                    ["/tmp/a&b<c>/bin/nunchi", "inbox", "serve", "pickle", "--launchd"],
+                "EnvironmentVariables": {"NUNCHI_HOME": "/tmp/a&b<c>"},
+                "KeepAlive": true,
+                "ThrottleInterval": 60,
+                "ExitTimeOut": 40,
+                "Umask": 0o077,
+                "StandardOutPath": "/dev/null",
+                "StandardErrorPath": "/dev/null",
+                "Sockets": {"http": {
+                    "SockNodeName": "127.0.0.1",
+                    "SockServiceName": "18787",
+                    "SockFamily": "IPv4",
+                    "SockType": "stream"
+                }}
+            })
+        );
+    }
+}
+
+#[test]
+fn port_held_by_another_process_is_not_free() {
+    let held = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    assert!(!Mac.port_free(held.local_addr().unwrap().port()));
+}
