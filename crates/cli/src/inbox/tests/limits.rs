@@ -1,6 +1,7 @@
 use super::*;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
 
 #[tokio::test]
@@ -41,8 +42,8 @@ impl axum::serve::Listener for Connections {
     }
 }
 
-struct Requests {
-    connections: mpsc::Sender<DuplexStream>,
+pub(super) struct Requests {
+    pub(super) connections: mpsc::Sender<DuplexStream>,
     bearer: String,
 }
 
@@ -55,16 +56,37 @@ impl Requests {
     }
 
     async fn open(&self, path: &str, bearer: &str, framing: &str) -> BufReader<DuplexStream> {
-        let (mut client, server) = duplex(4096);
-        self.connections.send(server).await.unwrap();
         let headers = format!(
             "POST {path} HTTP/1.1\r\nHost: localhost\r\n\
              Authorization: Bearer {bearer}\r\nContent-Type: application/json\r\n\
              Accept: application/json, text/event-stream\r\n\
              {framing}\r\nExpect: 100-continue\r\n\r\n"
         );
-        client.write_all(headers.as_bytes()).await.unwrap();
+        self.send(&headers).await
+    }
+
+    pub(super) async fn get(&self, path: &str) -> BufReader<DuplexStream> {
+        self.send(&format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+            .await
+    }
+
+    /// Opens a connection and writes `bytes`, which need not be a complete request.
+    pub(super) async fn send(&self, bytes: &str) -> BufReader<DuplexStream> {
+        let (mut client, server) = duplex(4096);
+        self.connections.send(server).await.unwrap();
+        client.write_all(bytes.as_bytes()).await.unwrap();
         BufReader::new(client)
+    }
+
+    /// Takes all eight slots with requests whose bodies never finish.
+    async fn fill_slots(&self, path: &str) -> Vec<BufReader<DuplexStream>> {
+        let mut pending = Vec::new();
+        for _ in 0..8 {
+            let mut io = self.post(path, &self.bearer).await;
+            assert_eq!(status(&mut io).await, 100);
+            pending.push(io);
+        }
+        pending
     }
 }
 
@@ -94,7 +116,7 @@ fn routes() -> [Route; 2] {
     ]
 }
 
-async fn status(io: &mut BufReader<DuplexStream>) -> u16 {
+pub(super) async fn status(io: &mut BufReader<DuplexStream>) -> u16 {
     let mut line = String::new();
     io.read_line(&mut line).await.unwrap();
     let code = line.split_whitespace().nth(1).unwrap().parse().unwrap();
@@ -109,21 +131,32 @@ async fn status(io: &mut BufReader<DuplexStream>) -> u16 {
 
 async fn exercise_limits(settings: Settings, scenario: impl AsyncFnOnce(Requests)) {
     let (app, _, bearer) = test_router(Client::new("/missing".into()), settings).await;
+    exercise_app(app, bearer, async |requests, stop, server| {
+        scenario(requests).await;
+        stop.send(()).unwrap();
+        server.await.unwrap();
+    })
+    .await;
+}
+
+/// Leaves shutdown to the scenario. The bound is just past the 30-second connection limit.
+pub(super) async fn exercise_app(
+    app: Router,
+    bearer: String,
+    scenario: impl AsyncFnOnce(Requests, oneshot::Sender<()>, JoinHandle<()>),
+) {
     let (connections, incoming) = mpsc::channel(1);
     let (stop, shutdown) = oneshot::channel();
-    let server = axum::serve(Connections(incoming), app)
-        .with_graceful_shutdown(async { shutdown.await.unwrap() });
+    let server = tokio::spawn(serve::serve(Connections(incoming), app, async {
+        shutdown.await.unwrap()
+    }));
     let requests = Requests {
         connections,
         bearer,
     };
-    let (result, ()) = tokio::join!(async { server.await }, async {
-        timeout(Duration::from_secs(11), scenario(requests))
-            .await
-            .unwrap();
-        stop.send(()).unwrap();
-    });
-    result.unwrap();
+    timeout(Duration::from_secs(31), scenario(requests, stop, server))
+        .await
+        .unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -194,12 +227,7 @@ async fn eight_pending_bodies_block_the_next_request_until_one_finishes() {
     for (route, next) in routes().into_iter().zip([CLAIM, mcp::PATH]) {
         exercise_limits(route.settings, async |p| {
             let start = Instant::now();
-            let mut pending = Vec::new();
-            for _ in 0..8 {
-                let mut io = p.post(route.path, &p.bearer).await;
-                assert_eq!(status(&mut io).await, 100);
-                pending.push(io);
-            }
+            let mut pending = p.fill_slots(route.path).await;
             assert_eq!(status(&mut p.post(next, &p.bearer).await).await, 503);
             let mut first = pending.pop().unwrap();
             first.write_all(b"{}").await.unwrap();
@@ -209,4 +237,46 @@ async fn eight_pending_bodies_block_the_next_request_until_one_finishes() {
         })
         .await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_out_requests_return_their_slots() {
+    for route in routes() {
+        exercise_limits(route.settings, async |p| {
+            let start = Instant::now();
+            for mut io in p.fill_slots(route.path).await {
+                assert_eq!(status(&mut io).await, 408);
+            }
+            assert_eq!(start.elapsed(), Duration::from_secs(10));
+            p.fill_slots(route.path).await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn clients_that_disconnect_mid_body_return_their_slots() {
+    for route in routes() {
+        exercise_limits(route.settings, async |p| {
+            let start = Instant::now();
+            for mut io in p.fill_slots(route.path).await {
+                io.write_all(b"{").await.unwrap();
+                io.shutdown().await.unwrap();
+                // The server closing its side marks the end of the request.
+                io.read_to_end(&mut Vec::new()).await.unwrap();
+            }
+            p.fill_slots(route.path).await;
+            assert_eq!(start.elapsed(), Duration::ZERO);
+        })
+        .await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn bootstrap_is_answered_while_every_slot_is_taken() {
+    exercise_limits(rest(POLICY), async |p| {
+        let _pending = p.fill_slots(REPLY).await;
+        assert_eq!(status(&mut p.get("/v1/bootstrap/wrong").await).await, 404);
+    })
+    .await;
 }

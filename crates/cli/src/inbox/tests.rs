@@ -8,6 +8,7 @@ use nunchi_providers::keychain::MemoryStore;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+mod connections;
 mod limits;
 mod mcp;
 mod reply_size;
@@ -72,13 +73,11 @@ async fn exercise_with(client: Client, settings: Settings, scenario: impl AsyncF
         value,
     };
     let (stop, shutdown) = oneshot::channel();
-    let server =
-        axum::serve(listener, app).with_graceful_shutdown(async { shutdown.await.unwrap() });
-    let (result, ()) = tokio::join!(async { server.await }, async {
+    let server = serve::serve(listener, app, async { shutdown.await.unwrap() });
+    tokio::join!(server, async {
         scenario(probe).await;
         stop.send(()).unwrap();
     });
-    result.unwrap();
 }
 
 #[tokio::test]
