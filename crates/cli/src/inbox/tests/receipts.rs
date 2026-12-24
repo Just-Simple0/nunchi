@@ -2,6 +2,32 @@ use super::*;
 use nunchi_core::model::TaskState;
 
 #[tokio::test]
+async fn a_task_back_in_the_queue_is_read_with_a_warning_before_it_is_claimed_again() {
+    // The lease is already over when the next request arrives.
+    let policy = Policy {
+        lease_secs: 0,
+        ..POLICY
+    };
+    mcp::exercise_hub_with(rest(policy), async |hub, _, p| {
+        let task = hub.submit("alpha", "do it").await.unwrap();
+        let path = format!("/v1/tasks/{}", task.id);
+        for (claims, warns) in [(0, false), (1, true)] {
+            let read = p.get(&path).bearer_auth(&p.value).send().await.unwrap();
+            let read: Value = read.json().await.unwrap();
+            assert_eq!(
+                (&read["state"], &read["claims"]),
+                (&json!("submitted"), &json!(claims))
+            );
+            assert_eq!(read["text"].as_str().unwrap().contains("반복하지"), warns);
+            let claim = p.http.post(format!("{}{path}/claim", p.base));
+            let claim = claim.bearer_auth(&p.value).json(&json!({}));
+            assert_eq!(claim.send().await.unwrap().status(), 200);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_rest_reply_reusing_a_key_for_the_other_kind_is_refused_not_lost() {
     mcp::exercise_hub_with(rest(POLICY), async |hub, _, p| {
         let task = hub.submit("alpha", "do it").await.unwrap();

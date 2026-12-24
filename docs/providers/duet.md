@@ -94,7 +94,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
 
 ## 5. 연결 절차 (사람이 1회)
 1. `nunchi inbox token duet | pbcopy`로 토큰을 만들어 클립보드에 넣어. Keychain service `nunchi`, account `inbox-duet`에 저장돼.
-2. `nunchi inbox serve duet`을 띄우고 Funnel에 경로를 추가해.
+2. `nunchi inbox serve duet`을 띄우고 Funnel에 경로를 추가해. nunchi를 새로 빌드하면 데몬과 `serve`를 같은 빌드로 함께 다시 시작해.
    ```sh
    tailscale funnel --bg --set-path=/duet http://127.0.0.1:8788/duet
    tailscale funnel status

@@ -157,6 +157,10 @@ fn receipt_replays_only_for_the_lease_that_created_it() {
         }
     }
     assert!(matches!(
+        run(reply_with(&id, Some(&first), "progress", true, "답변")),
+        (Outcome::KeyReused, false)
+    ));
+    assert!(matches!(
         run(reply(&id, Some(&second), "done")),
         (
             Outcome::Replied {
