@@ -11,7 +11,7 @@ pub enum KeyError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error("cannot resolve dots home: {0}")]
-    Home(#[from] std::io::Error),
+    Home(std::io::Error),
     #[error("cannot generate dots key")]
     Random,
     #[error("invalid stored dots keys")]
@@ -24,6 +24,12 @@ pub enum KeyError {
     NotPersisted,
     #[error("refusing symlinked dots socket or directory")]
     UnsafeSocket,
+}
+
+impl From<std::io::Error> for KeyError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Home(err)
+    }
 }
 
 /// Intentionally neither Debug nor serializable.
@@ -147,6 +153,13 @@ pub fn delete_key(
 mod tests {
     use super::*;
     use crate::keychain::MemoryStore;
+
+    #[test]
+    fn home_error_shows_its_cause_once() {
+        let err = KeyError::from(std::io::Error::other("boom"));
+        assert_eq!(err.to_string().matches("boom").count(), 1);
+        assert!(std::error::Error::source(&err).is_none());
+    }
 
     enum Fault {
         CreateError(MemoryStore),

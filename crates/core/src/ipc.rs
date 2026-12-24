@@ -404,16 +404,14 @@ impl Client {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
                     Error::DaemonUnavailable(self.socket.display().to_string())
                 }
-                _ => err.into(),
+                _ => Error::Connect(err),
             })
     }
 
     async fn call(&self, request: &Request) -> Result<Reply> {
         let bytes = encode_line(request)?;
         if bytes.len() > MAX_REQUEST_BYTES {
-            return Err(Error::Protocol(format!(
-                "request exceeds {MAX_REQUEST_BYTES} bytes"
-            )));
+            return Err(Error::RequestTooLarge(MAX_REQUEST_BYTES));
         }
         let (read, mut write) = self.connect().await?.into_split();
         write.write_all(&bytes).await?;
@@ -433,10 +431,10 @@ impl Client {
         }
         let envelope: Envelope<&RawValue> = serde_json::from_str(&line).map_err(protocol_error)?;
         if envelope.v != PROTOCOL_VERSION {
-            return Err(Error::Protocol(format!(
-                "daemon speaks protocol {}, this client speaks {PROTOCOL_VERSION}",
-                envelope.v
-            )));
+            return Err(Error::VersionMismatch {
+                daemon: envelope.v,
+                client: PROTOCOL_VERSION,
+            });
         }
         match serde_json::from_str(envelope.body.get()).map_err(protocol_error)? {
             Reply::Error(message) => Err(Error::Remote(message)),

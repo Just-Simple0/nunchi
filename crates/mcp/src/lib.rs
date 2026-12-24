@@ -229,7 +229,7 @@ const MAYBE_SUBMITTED_NOTE: &str =
 /// caller must check before resending.
 fn ask_failed(err: &Error, fence: &Fence) -> String {
     let mut text = error_text(fence, err);
-    if matches!(err, Error::Io(_) | Error::Protocol(_)) {
+    if err.is_outcome_unknown() {
         text.push('\n');
         text.push_str(MAYBE_SUBMITTED_NOTE);
     }
@@ -283,12 +283,15 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         Error::RouteNotConfirmed(_)
         | Error::Remote(_)
         | Error::Protocol(_)
+        | Error::RequestTooLarge(_)
+        | Error::VersionMismatch { .. }
         | Error::RouteDisabled { .. }
         | Error::TaskTooLong { .. }
         | Error::UnknownProvider(_)
         | Error::TaskNotFound(_)
         | Error::Ledger(_)
         | Error::Io(_)
+        | Error::Connect(_)
         | Error::Config(_) => format!("nunchi error:\n{}", fence.wrap(&err.to_string())),
     };
     if err.is_route_disabled() {
