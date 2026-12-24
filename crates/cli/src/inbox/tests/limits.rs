@@ -213,13 +213,17 @@ async fn mcp_requests_stop_at_the_authenticated_rate_limit() {
 
 #[tokio::test(start_paused = true)]
 async fn invalid_bearer_is_rejected_before_reading_the_body() {
-    exercise_limits(rest(POLICY), async |p| {
-        let start = Instant::now();
-        let mut io = p.post(CLAIM, "invalid").await;
-        assert_eq!(status(&mut io).await, 401);
-        assert_eq!(start.elapsed(), Duration::ZERO);
-    })
-    .await;
+    let [reply, mcp] = routes().map(|route| (route.settings, route.path, route.body_limit + 1));
+    for (settings, path, size) in [(rest(POLICY), CLAIM, 2), reply, mcp] {
+        exercise_limits(settings, async |p| {
+            let start = Instant::now();
+            let framing = format!("Content-Length: {size}");
+            let mut io = p.open(path, "invalid", &framing).await;
+            assert_eq!(status(&mut io).await, 401, "{path}");
+            assert_eq!(start.elapsed(), Duration::ZERO);
+        })
+        .await;
+    }
 }
 
 #[tokio::test(start_paused = true)]

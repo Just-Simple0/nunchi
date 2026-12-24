@@ -202,7 +202,12 @@ impl Ledger {
     }
 
     pub fn task(&self, id: &str) -> Result<Option<Task>> {
-        load_task(&self.lock(), id)
+        let conn = self.lock();
+        let Some(mut task) = load_task(&conn, id)? else {
+            return Ok(None);
+        };
+        task.maybe_handled = task.state == TaskState::Failed && inbox::was_claimed(&conn, id)?;
+        Ok(Some(task))
     }
 
     /// Runs `call` on the blocking pool so SQLite never stalls the async runtime.
@@ -358,6 +363,7 @@ fn insert_task(conn: &Connection, agent: &str, prompt: &str) -> Result<Task> {
         error: None,
         created_ms: now,
         updated_ms: now,
+        maybe_handled: false,
     };
     conn.execute(
         &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"),
@@ -406,6 +412,7 @@ fn load_task(conn: &Connection, id: &str) -> Result<Option<Task>> {
         .optional()?)
 }
 
+/// Reads `TASK_COLUMNS`; `maybe_handled` is not one of them, so `Ledger::task` fills it in.
 fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
         id: row.get(0)?,
@@ -416,6 +423,7 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         error: row.get(5)?,
         created_ms: row.get(6)?,
         updated_ms: row.get(7)?,
+        maybe_handled: false,
     })
 }
 

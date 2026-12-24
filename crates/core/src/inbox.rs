@@ -80,6 +80,19 @@ pub enum Action {
     },
 }
 
+impl Action {
+    /// False when the action names a task by something other than the hyphenated,
+    /// 36-byte UUID the hub issues, so no such task can exist.
+    pub fn has_valid_id(&self) -> bool {
+        match self {
+            Self::List | Self::Count => true,
+            Self::Get(id) | Self::Claim(id) | Self::Reply { id, .. } => {
+                id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Preview {
     pub id: String,
