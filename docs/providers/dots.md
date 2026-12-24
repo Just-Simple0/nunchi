@@ -205,6 +205,7 @@ redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 �
   CLI `ask --wait dots` completed(약 25초), OMO MCP `send_task` completed(약 15초), 진행 보고가 있는 작업도 delivered → progress → reply로 끝났어(약 75초).
   첫 MCP 시도는 polling(5초)과 uvicorn keep-alive(5초)가 겹쳐 닫힌 연결을 재사용하다 실패했어. 연결 재사용을 끄고 조회 GET을 재시도하도록 고친 뒤 통과했어.
   dot이 "기존 구독 유지"라고 답해도 실제 구독은 없을 수 있어(스파이크 때 폐기한 옛 연결). `nunchi dots subscriptions`로 확인해.
+- 사이드카와 Funnel 없이 쓰는 Slack 경로(`transport = "slack"`)는 `slack.md`를 봐.
 - 미확인: OpenAI 쪽 정책 거절 응답 모양, refresh 토큰 만료 뒤 동작, 긴 작업의 보통 지연, `:8443` 실패 원인도 아직 몰라.
 
 ## 9. 대체 경로 (이번 범위 아님)

@@ -85,7 +85,9 @@ impl Settings {
         let profile = profile(id)?;
         if agent.transport != Transport::Official {
             return Err(Error::Config(
-                "unsupported: inbox requires official transport".into(),
+                "unsupported: the inbox server runs only with transport = \"official\"; the `slack` \
+                 transport needs no server, so leave the agent out of `nunchi service install`"
+                    .into(),
             ));
         }
         let opts: Options = agent
