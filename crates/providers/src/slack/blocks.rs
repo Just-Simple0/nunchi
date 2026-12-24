@@ -105,9 +105,22 @@ struct Style {
     code: bool,
 }
 
+/// Everything a block may carry that is read here or holds no content. A block with anything else,
+/// such as a section's `accessory`, would lose it silently.
+const KEYS: [&str; 6] = ["type", "block_id", "text", "fields", "elements", "expand"];
+
+fn fully_read(block: &Value) -> bool {
+    block
+        .as_object()
+        .is_some_and(|block| block.keys().all(|key| KEYS.contains(&key.as_str())))
+}
+
 pub(super) fn plain(text: &str, blocks: Value) -> String {
+    let known = blocks
+        .as_array()
+        .is_some_and(|blocks| blocks.iter().all(fully_read));
     match serde_json::from_value::<Vec<Block>>(blocks) {
-        Ok(blocks) if !blocks.is_empty() => lines(blocks.into_iter().map(|block| {
+        Ok(blocks) if known && !blocks.is_empty() => lines(blocks.into_iter().map(|block| {
             match block {
                 Block::RichText { elements } => lines(elements.into_iter().map(container)),
                 Block::Markdown { text } => text,

@@ -48,6 +48,8 @@ fn text_is_used_whole_when_any_block_is_not_understood() {
         json!(null),
         json!([]),
         json!([known, {"type": "table", "rows": []}]),
+        json!([known, {"type": "section", "text": {"type": "plain_text", "text": "Result"},
+            "accessory": {"type": "button", "text": {"type": "plain_text", "text": "42"}}}]),
         json!([known, {"type": "rich_text", "elements": [
             {"type": "rich_text_section", "elements": [{"type": "new_kind"}]}
         ]}]),
