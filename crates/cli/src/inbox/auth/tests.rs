@@ -1,10 +1,11 @@
 use super::*;
 use nunchi_providers::keychain::{MemoryStore, SecretStore, StoreError};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::Barrier;
 use tokio::task::JoinSet;
 
 mod bootstrap;
+mod unavailable;
 
 struct ReadGate {
     entered: tokio::sync::oneshot::Sender<()>,
@@ -17,6 +18,7 @@ struct CountingStore {
     reads: AtomicUsize,
     bootstrap_reads: AtomicUsize,
     next_error: std::sync::Mutex<Option<StoreError>>,
+    next_panics: AtomicBool,
     gate: std::sync::Mutex<Option<ReadGate>>,
 }
 
@@ -32,6 +34,10 @@ impl SecretStore for CountingStore {
             gate.entered.send(()).unwrap();
             gate.release.recv().unwrap();
         }
+        assert!(
+            !self.next_panics.swap(false, Ordering::SeqCst),
+            "injected read panic"
+        );
         if let Some(error) = self.next_error.lock().unwrap().take() {
             return Err(error);
         }
