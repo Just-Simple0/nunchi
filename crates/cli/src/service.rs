@@ -1,0 +1,303 @@
+//! `nunchi service`: run the daemon and inbox servers as macOS LaunchAgents. launchd owns each
+//! inbox port, so no other process can take it while `serve` restarts.
+
+mod host;
+mod install;
+mod plist;
+
+#[cfg(test)]
+pub(crate) use host::inbox_answers;
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, ensure};
+use nunchi_core::config::Config;
+use nunchi_providers::keychain::{Keychain, SecretStore, account_home};
+
+use crate::launchd::{Instance, Job};
+use crate::{remove_if_present, terminal_text};
+use host::{Host, Mac, Probe};
+
+const DAEMON_LABEL: &str = "dev.nunchi.daemon";
+const INBOX_LABEL: &str = "dev.nunchi.inbox.";
+/// Marks the labels of homes other than `~/.nunchi`.
+const HOME_MARK: &str = ".home-";
+/// ExitTimeOut (40), after which launchd kills the process.
+const UNLOAD_LIMIT: Duration = Duration::from_secs(60);
+
+#[derive(clap::Subcommand)]
+pub(super) enum Command {
+    /// Install or update the daemon and the named agents' inbox servers
+    Install { agents: Vec<String> },
+    /// Show whether each installed job is loaded and answering
+    Status,
+    /// Stop and remove every job of this home (interactive only)
+    Uninstall,
+}
+
+pub(super) fn run(command: Command, home: &Path) -> anyhow::Result<()> {
+    ensure!(
+        cfg!(target_os = "macos"),
+        "unsupported: `nunchi service` needs macOS"
+    );
+    let user = std::env::var_os("HOME").map(PathBuf::from);
+    let user = user
+        .filter(|dir| dir.is_absolute())
+        .context("HOME must be an absolute path")?;
+    let service = Service::new(
+        home,
+        user.join("Library/LaunchAgents"),
+        &Mac,
+        Arc::new(Keychain),
+    )?;
+    match command {
+        Command::Install { agents } => {
+            println!("installing; a restart can take up to two and a half minutes");
+            service.install(&agents, &std::env::current_exe()?)?;
+            service.report()
+        }
+        Command::Status => service.report(),
+        Command::Uninstall => {
+            ensure!(
+                std::io::stdin().is_terminal(),
+                "`nunchi service uninstall` needs an interactive terminal to confirm; refusing"
+            );
+            println!(
+                "This stops the daemon and every inbox server of {}.\n\
+                 Their ports become free for any process, so close their Funnel paths first \
+                 (check with `tailscale funnel status`).",
+                terminal_text(&service.home.display().to_string())
+            );
+            ensure!(
+                crate::confirm("Funnel is closed; uninstall?")?,
+                "not confirmed; nothing was removed"
+            );
+            service.uninstall()?;
+            println!("uninstalled; config, ledger, logs and Keychain items were kept");
+            Ok(())
+        }
+    }
+}
+
+struct Service<'a> {
+    /// Canonical, so an alias of the home finds the same jobs.
+    home: PathBuf,
+    /// Empty for `~/.nunchi`.
+    suffix: String,
+    agents_dir: PathBuf,
+    host: &'a dyn Host,
+    store: Arc<dyn SecretStore>,
+}
+
+impl<'a> Service<'a> {
+    fn new(
+        home: &Path,
+        agents_dir: PathBuf,
+        host: &'a dyn Host,
+        store: Arc<dyn SecretStore>,
+    ) -> anyhow::Result<Self> {
+        let (home, account) =
+            account_home(home).with_context(|| format!("reading {}", home.display()))?;
+        let suffix = match account.strip_prefix('@') {
+            Some(digest) => format!("{HOME_MARK}{}", &digest[..12]),
+            None => String::new(),
+        };
+        Ok(Self {
+            home,
+            suffix,
+            agents_dir,
+            host,
+            store,
+        })
+    }
+
+    fn label(&self, job: &Job) -> String {
+        match job {
+            Job::Daemon => format!("{DAEMON_LABEL}{}", self.suffix),
+            Job::Inbox(agent) => format!("{INBOX_LABEL}{agent}{}", self.suffix),
+        }
+    }
+
+    /// The job of this home that `label` names, if any.
+    fn job(&self, label: &str) -> Option<Job> {
+        let name = label.strip_suffix(self.suffix.as_str())?;
+        if name == DAEMON_LABEL {
+            return Some(Job::Daemon);
+        }
+        let agent = name.strip_prefix(INBOX_LABEL)?;
+        (!agent.contains(HOME_MARK)).then(|| Job::Inbox(agent.to_owned()))
+    }
+
+    fn plist_path(&self, job: &Job) -> PathBuf {
+        self.agents_dir.join(format!("{}.plist", self.label(job)))
+    }
+
+    fn binary(&self) -> PathBuf {
+        self.home.join("bin/nunchi")
+    }
+
+    fn installed_plist(&self, job: &Job) -> anyhow::Result<Option<String>> {
+        let path = self.plist_path(job);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(text)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err).with_context(|| format!("reading {}", path.display())),
+        }
+    }
+
+    /// Jobs of this home that have a plist or are loaded. Configured inboxes are checked too, so
+    /// a job whose plist was deleted by hand is still found.
+    fn present(&self) -> anyhow::Result<BTreeSet<Job>> {
+        let mut candidates = BTreeSet::from([Job::Daemon]);
+        if let Ok(config) = Config::load(&self.home) {
+            let inboxes = config
+                .agents
+                .into_keys()
+                .filter(|agent| nunchi_providers::inbox::front_end(agent).is_some());
+            candidates.extend(inboxes.map(Job::Inbox));
+        }
+        match std::fs::read_dir(&self.agents_dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let name = entry?.file_name();
+                    let label = name.to_str().and_then(|name| name.strip_suffix(".plist"));
+                    candidates.extend(label.and_then(|label| self.job(label)));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+        let mut present = BTreeSet::new();
+        for job in candidates {
+            if self.installed_plist(&job)?.is_some() || self.host.loaded(&self.label(&job))? {
+                present.insert(job);
+            }
+        }
+        Ok(present)
+    }
+
+    /// Keeps a second install or uninstall of this home out until the file is dropped.
+    fn exclusive(&self) -> anyhow::Result<File> {
+        let home = File::open(&self.home)?;
+        home.try_lock()
+            .context("another `nunchi service` command is running for this home")?;
+        Ok(home)
+    }
+
+    /// Unloads a job and waits until launchd has let go of it.
+    fn unload(&self, job: &Job) -> anyhow::Result<()> {
+        let label = self.label(job);
+        if !self.host.loaded(&label)? {
+            return Ok(());
+        }
+        self.host.bootout(&label)?;
+        let gone = self
+            .host
+            .wait(UNLOAD_LIMIT, &mut || Ok(!self.host.loaded(&label)?))?;
+        ensure!(gone, "{label} is still loaded");
+        Ok(())
+    }
+
+    fn remove_files(&self, job: &Job) -> anyhow::Result<()> {
+        Instance::remove(job, &self.home)?;
+        remove_if_present(&self.plist_path(job))
+    }
+
+    fn remove_binary(&self) -> anyhow::Result<()> {
+        remove_if_present(&self.binary())?;
+        for dir in ["bin", "run"] {
+            match std::fs::remove_dir(self.home.join(dir)) {
+                Err(err)
+                    if !matches!(
+                        err.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+                    ) =>
+                {
+                    return Err(err).with_context(|| format!("removing {dir}"));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn uninstall(&self) -> anyhow::Result<()> {
+        let _lock = self.exclusive()?;
+        let mut failures = Vec::new();
+        for job in self.present()?.iter().rev() {
+            if let Err(err) = self.unload(job).and_then(|()| self.remove_files(job)) {
+                failures.push(format!("{}: {err:#}", self.label(job)));
+            }
+        }
+        ensure!(
+            failures.is_empty(),
+            "not everything was removed; run it again: {}",
+            failures.join("; ")
+        );
+        self.remove_binary()
+    }
+
+    fn report(&self) -> anyhow::Result<()> {
+        ensure!(self.status()?, "a service is not healthy");
+        Ok(())
+    }
+
+    /// Prints one line per job and returns whether all of them are healthy.
+    fn status(&self) -> anyhow::Result<bool> {
+        let mut jobs = self.present()?;
+        if jobs.is_empty() {
+            println!("no services are installed for this home");
+            return Ok(true);
+        }
+        // Inbox servers are no use without it, so report it even when it is missing.
+        jobs.insert(Job::Daemon);
+        let mut healthy = true;
+        for job in jobs {
+            let state = self.job_state(&job)?;
+            println!(
+                "{}\tinstalled={} loaded={} answering={}{}\t{}",
+                terminal_text(&self.label(&job)),
+                state.installed,
+                state.loaded,
+                state.answering,
+                if state.disabled { " disabled=true" } else { "" },
+                terminal_text(&job.log_path(&self.home).display().to_string())
+            );
+            healthy &= state.installed && state.loaded && state.answering;
+        }
+        Ok(healthy)
+    }
+
+    fn job_state(&self, job: &Job) -> anyhow::Result<JobState> {
+        let label = self.label(job);
+        let plist = self.installed_plist(job)?;
+        // The installed port, not config.toml's: that is where launchd listens.
+        let probe = match job {
+            Job::Daemon => Some(Probe::Ipc(nunchi_core::socket_path(&self.home))),
+            Job::Inbox(_) => plist.as_deref().and_then(plist::port).map(Probe::Http),
+        };
+        // Without a record the job does not hold its socket, so any answer is another process's.
+        let recorded = Instance::read(job, &self.home)?.is_some();
+        Ok(JobState {
+            installed: plist.is_some(),
+            loaded: self.host.loaded(&label)?,
+            answering: recorded && probe.is_some_and(|probe| self.host.answers(&probe)),
+            disabled: self.host.disabled(&label)?,
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct JobState {
+    installed: bool,
+    loaded: bool,
+    answering: bool,
+    disabled: bool,
+}

@@ -1,5 +1,4 @@
 use std::io::{IsTerminal, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -158,11 +157,7 @@ fn launcher(
 
 fn write_private(dir: &Path, name: &str, contents: &str) -> anyhow::Result<PathBuf> {
     let path = dir.join(name);
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    file.as_file()
-        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(contents.as_bytes())?;
-    file.persist(&path)?;
+    super::write_private(&path, contents)?;
     Ok(path)
 }
 
@@ -170,6 +165,7 @@ fn write_private(dir: &Path, name: &str, contents: &str) -> anyhow::Result<PathB
 mod tests {
     use super::*;
     use nunchi_providers::keychain::MemoryStore;
+    use std::os::unix::fs::PermissionsExt;
 
     pub(super) const CONFIG: &str = "[agents.dots]\ntransport='official'\npublic_base_url='https://test.example'\nredirect_uri=''";
 

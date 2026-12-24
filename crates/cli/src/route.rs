@@ -1,8 +1,8 @@
 //! `nunchi route`: list kill-switch state and re-enable a route after a person confirms it.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::IsTerminal;
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use nunchi_core::ipc::Client;
 use nunchi_core::model::{BlockSource, RouteBlock};
 
@@ -71,15 +71,7 @@ pub async fn enable(client: &Client, agent: &str) -> anyhow::Result<()> {
         route.transport,
         describe(&block)
     );
-    print!("Re-enable it? Type `yes` to confirm: ");
-    std::io::stdout().flush()?;
-    let answer = tokio::task::spawn_blocking(|| {
-        let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line).map(|_| line)
-    })
-    .await?
-    .context("reading the confirmation")?;
-    if answer.trim() != "yes" {
+    if !tokio::task::spawn_blocking(|| crate::confirm("Re-enable it?")).await?? {
         bail!("not confirmed; the route stays disabled");
     }
     let route = client

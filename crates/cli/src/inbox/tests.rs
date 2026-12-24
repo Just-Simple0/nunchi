@@ -55,6 +55,13 @@ async fn test_router(client: Client, settings: Settings) -> (Router, Token, Stri
     (app, issuer, value)
 }
 
+#[tokio::test]
+async fn launchd_job_fails_without_a_handover_instead_of_binding() {
+    // Port 0 can always be bound, so only the handover can fail here.
+    let err = listener(true, 0).await.unwrap_err();
+    assert!(err.is::<std::io::Error>());
+}
+
 async fn exercise(client: Client, policy: Policy, scenario: impl AsyncFnOnce(Probe)) {
     exercise_with(client, rest(policy), scenario).await;
 }
@@ -77,6 +84,29 @@ async fn exercise_with(client: Client, settings: Settings, scenario: impl AsyncF
     let server = serve::serve(listener, app, async { shutdown.await.unwrap() });
     tokio::join!(server, async {
         scenario(probe).await;
+        stop.send(()).unwrap();
+    });
+}
+
+#[tokio::test]
+async fn service_probe_recognizes_a_working_inbox_and_nothing_else() {
+    let probe = |base: &str| {
+        let port = base.rsplit(':').next().unwrap().parse().unwrap();
+        spawn_blocking(move || crate::service::inbox_answers(port))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let client = Client::new(nunchi_core::socket_path(dir.path()));
+    exercise(client, POLICY, async |p| {
+        assert!(probe(&p.base).await.unwrap());
+    })
+    .await;
+    let open = Router::new().fallback(async || "hello");
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, shutdown) = oneshot::channel::<()>();
+    let server = serve::serve(listener, open, async { shutdown.await.unwrap() });
+    tokio::join!(server, async {
+        assert!(!probe(&base).await.unwrap());
         stop.send(()).unwrap();
     });
 }

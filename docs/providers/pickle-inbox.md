@@ -42,7 +42,22 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   위 명령을 실행하기 전에 `tailscale funnel reset`으로 지워. `reset`은 다른 공개 경로도 모두 꺼.
   Funnel 공개 포트는 443·8443·10000만 돼. 리버스 프록시 대상은 `http://127.0.0.1`만 지원해. TLS 인증서는 Tailscale이 자동 발급해.
   Funnel은 아직 베타야. nunchi는 Funnel을 직접 켜고 끄지 않아. 사람이 켜고, `nunchi`는 문서로만 안내해.
-  **공개했다면 serve를 종료할 때 반드시 `tailscale funnel reset`도 실행해.** 포워딩이 남으면 나중에 같은 포트를 쓰는 다른 서비스가 공개될 수 있어.
+  **공개했다면 터미널에서 띄운 serve를 종료하거나 `nunchi service uninstall`을 실행할 때 반드시 `tailscale funnel reset`도 실행해.** 포워딩이 남으면 나중에 같은 포트를 쓰는 다른 서비스가 공개될 수 있어.
+- **상시 실행(macOS LaunchAgent):** `nunchi service`가 데몬과 지정한 비서의 `serve`를 로그인할 때 띄우고, 죽으면 다시 띄워. 공개할 거면 이 방식을 권해.
+  ```sh
+  nunchi service install pickle        # 여러 비서면 install pickle duet. 설정과 토큰이 먼저 있어야 해
+  nunchi service status                # 설치·등록·응답 여부와 로그 위치. 이상이 있으면 종료 코드 1
+  nunchi service uninstall             # Funnel을 먼저 닫아. 터미널에서 yes를 입력해야 해
+  ```
+  - 설치 전에 터미널에서 띄운 데몬과 `serve`를 꺼. 켜져 있으면 아무것도 바꾸지 않고 거절해.
+  - 업데이트는 새로 빌드한 바이너리로 같은 `install`을 다시 실행해. 이미 설치한 비서를 모두 적어야 해. 바이너리를 `$NUNCHI_HOME/bin/nunchi`로 바꾸고
+    데몬과 `serve`를 함께 다시 시작해. 길면 2분 30초쯤 걸려.
+  - 포트는 launchd가 잡고 `serve`에 넘겨줘. 그래서 `serve`가 죽거나 다시 시작하는 동안에도 다른 프로세스가 포트를 가져갈 수 없고, 그사이 온 연결은 새 `serve`가 받아.
+  - `listen_port`처럼 등록 내용이 바뀌는 설정은 `install`이 거절해. Funnel을 닫고 `uninstall`한 뒤 다시 설치해. 나머지 설정은 같은 `install`로 반영돼.
+  - 로그는 `$NUNCHI_HOME/logs/`의 `daemon.log`와 `inbox-<비서>.log`야. 프로세스마다 5 MiB 파일을 최대 두 개까지 남겨.
+  - `uninstall`해도 설정·원장·로그·Keychain 항목은 남아.
+  - 남은 한계: 로그인 직후 launchd가 포트를 잡기 전 짧은 틈에는 다른 프로세스가 먼저 잡을 수 있어. `uninstall`하면 포트가 풀려.
+    Mac이 잠든 동안에는 요청을 받지 못해.
 - **Host 검사:** 허용 Host는 루프백과 설정의 공개 호스트(`public_host`)만이야. 나머지는 거절해(DNS rebinding 대비).
 
 ## 2. 어댑터와 capability
@@ -56,7 +71,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   # 선택: listen_port(8787), lease_secs(600), expire_secs(86400), max_claims(3), max_reply_bytes(65536)
   ```
   기존 `transport = "private"` 경로는 그대로 남아. 경로 전환은 설정 변경으로 끝나.
-  데몬과 `nunchi inbox serve pickle`은 같은 홈의 설정을 읽어. 변경하면 둘 다 다시 시작해.
+  데몬과 `nunchi inbox serve pickle`은 같은 홈의 설정을 읽어. 변경하면 둘 다 다시 시작해(`nunchi service`로 띄웠다면 같은 `install`을 다시 실행해).
   nunchi를 새로 빌드했을 때도 둘을 같은 빌드로 함께 다시 시작해. 버전이 섞이면 답이 기록됐는데도 503이 나올 수 있어.
   `public_host`는 ASCII 호스트 이름만 받고 소문자로 바꿔. 스킴·포트·경로, 모르는 키, 0 이하 숫자는 시작 오류야.
   `max_reply_bytes`는 1~173,397바이트야(기본 65,536). IPC에서도 JSON으로 다시 인코딩하면 제어 문자 1바이트가

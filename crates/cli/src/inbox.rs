@@ -2,12 +2,13 @@ mod api;
 mod auth;
 mod mcp;
 mod serve;
-mod token;
+pub(crate) mod token;
 
 #[cfg(test)]
 mod tests;
 
 use std::net::Ipv4Addr;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,11 +28,13 @@ use nunchi_core::inbox::{Action, Outcome};
 use nunchi_core::ipc::Client;
 use nunchi_core::model::TaskState;
 use nunchi_providers::inbox::{FrontEnd, Settings};
+use nunchi_providers::keychain::SecretStore;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio::task::spawn_blocking;
 
+use crate::launchd::{Instance, Job};
 use token::Token;
 
 const PING: &str = "/v1/ping";
@@ -57,7 +60,32 @@ pub(super) enum Command {
         bootstrap: bool,
     },
     /// Serve one agent's inbox on 127.0.0.1
-    Serve { agent: String },
+    Serve {
+        agent: String,
+        /// Run as a launchd job: adopt its socket and log to a file
+        #[arg(long, hide = true)]
+        launchd: bool,
+    },
+}
+
+fn settings(agent: &str, config: &Config) -> anyhow::Result<Settings> {
+    let section = config
+        .agents
+        .get(agent)
+        .with_context(|| format!("missing inbox agent `{agent}` in config.toml"))?;
+    Ok(Settings::parse(agent, section)?)
+}
+
+/// The port `serve` would listen on, once the agent has everything `serve` needs to start.
+pub(super) fn ready_port(
+    agent: &str,
+    config: &Config,
+    home: &Path,
+    store: Arc<dyn SecretStore>,
+) -> anyhow::Result<u16> {
+    let port = settings(agent, config)?.listen_port;
+    Token::in_home(agent.to_owned(), home, store)?.load()?;
+    Ok(port)
 }
 
 pub(super) async fn run(command: Command, client: Client) -> anyhow::Result<()> {
@@ -72,25 +100,31 @@ pub(super) async fn run(command: Command, client: Client) -> anyhow::Result<()> 
             let value = spawn_blocking(move || token.issue(rotate, bootstrap)).await??;
             println!("{value}");
         }
-        Command::Serve { agent } => {
-            let config = Config::load(&home)?;
-            let settings = Settings::parse(
-                &agent,
-                config
-                    .agents
-                    .get(&agent)
-                    .context("missing inbox agent in config.toml")?,
-            )?;
-            let token = Token::for_home(agent, &home)?;
+        Command::Serve { agent, launchd } => {
+            let settings = settings(&agent, &Config::load(&home)?)?;
             let port = settings.listen_port;
+            // Before the router: reading the token spawns `security`, which must not inherit it.
+            let listener = listener(launchd, port).await?;
+            let token = Token::for_home(agent.clone(), &home)?;
             let app = router(token, settings, client).await?;
-            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
             let shutdown = super::shutdown_signal()?;
+            if launchd {
+                Instance::record(&Job::Inbox(agent), &home)?;
+            }
             tracing::info!(addr = %listener.local_addr()?, "nunchi inbox listening");
             serve::serve(listener, app, shutdown).await;
         }
     }
     Ok(())
+}
+
+/// The socket to serve on. A launchd job never binds the port itself: when the handover fails,
+/// another process may hold the port, and binding would hide that.
+async fn listener(launchd: bool, port: u16) -> anyhow::Result<TcpListener> {
+    if launchd {
+        return Ok(TcpListener::from_std(crate::launchd::listener(port)?)?);
+    }
+    Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?)
 }
 
 struct Inbox {
