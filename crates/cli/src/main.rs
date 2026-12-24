@@ -213,12 +213,19 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<()> {
             wait,
             timeout,
         } => {
-            let task = client.ask(&agent, &prompt).await?;
+            let task = client.ask(&agent, &prompt).await.map_err(ask_failed)?;
             let task = if wait {
                 wait_for_task(Duration::from_secs(timeout), |slice| {
                     client.wait(&task.id, slice)
                 })
-                .await?
+                .await
+                .with_context(|| {
+                    format!(
+                        "task {id} was submitted, but waiting for it failed; do not ask again, \
+                         check it with `nunchi wait {id}`",
+                        id = task.id
+                    )
+                })?
             } else {
                 task
             };
@@ -290,6 +297,17 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<()> {
             }
         }
         Command::Logout { agent } => Ok(nunchi_providers::logout(&agent, &home).await?),
+    }
+}
+
+/// A reply lost after the request left may hide an accepted task, so say so before a resend.
+fn ask_failed(err: nunchi_core::Error) -> anyhow::Error {
+    let unknown = err.is_outcome_unknown();
+    let err = anyhow::Error::new(err);
+    if unknown {
+        err.context("the task may have been submitted; check `nunchi history` before asking again")
+    } else {
+        err
     }
 }
 

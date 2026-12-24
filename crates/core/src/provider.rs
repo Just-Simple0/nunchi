@@ -94,7 +94,7 @@ pub enum ProviderError {
     #[error("route blocked by the agent: {reason}")]
     Blocked { reason: String },
     #[error("provider state: {0}")]
-    State(#[source] crate::Error),
+    State(crate::Error),
 }
 
 /// Where an adapter reports task events. Adapters may clone and keep it to

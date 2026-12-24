@@ -49,7 +49,11 @@ async fn client_rejects_v2_before_decoding_removed_reply() {
         );
     };
     let (result, ()) = tokio::join!(client.agents(), old_daemon);
-    assert!(
-        matches!(result, Err(Error::Protocol(message)) if message == "daemon speaks protocol 2, this client speaks 3")
-    );
+    assert!(matches!(
+        result,
+        Err(Error::VersionMismatch {
+            daemon: 2,
+            client: 3
+        })
+    ));
 }

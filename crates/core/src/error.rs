@@ -1,3 +1,5 @@
+/// A variant that prints its cause does not also expose it as `source`, so a printed error chain
+/// shows each cause once.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("the daemon is shutting down")]
@@ -35,11 +37,21 @@ pub enum Error {
     #[error("nunchi daemon is not running at {0} (start it with `nunchi daemon`)")]
     DaemonUnavailable(String),
     #[error("ledger: {0}")]
-    Ledger(#[from] rusqlite::Error),
+    Ledger(rusqlite::Error),
     #[error("io: {0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
+    /// The daemon socket could not be opened, so nothing was sent.
+    #[error("io: {0}")]
+    Connect(std::io::Error),
     #[error("protocol: {0}")]
     Protocol(String),
+    /// Refused by the client before connecting.
+    #[error("protocol: request exceeds {0} bytes")]
+    RequestTooLarge(usize),
+    /// The daemon answered in another version. A daemon refuses a request of a version other
+    /// than its own before running it, and every later version has to keep doing so.
+    #[error("protocol: daemon speaks protocol {daemon}, this client speaks {client}")]
+    VersionMismatch { daemon: u32, client: u32 },
     #[error("{0}")]
     Remote(String),
     #[error("config: {0}")]
@@ -48,9 +60,27 @@ pub enum Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+impl From<rusqlite::Error> for Error {
+    fn from(err: rusqlite::Error) -> Self {
+        Self::Ledger(err)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
 const ROUTE_DISABLED_PREFIX: &str = "route disabled: ";
 
 impl Error {
+    /// Whether a request may have reached the daemon although no complete reply came back, so a
+    /// submitted task has to be looked for before it is sent again.
+    pub fn is_outcome_unknown(&self) -> bool {
+        matches!(self, Self::Io(_) | Self::Protocol(_))
+    }
+
     /// Whether this is a disabled route, also when the daemon relayed it as text: IPC
     /// carries errors as messages, so a client sees [`Error::Remote`].
     pub fn is_route_disabled(&self) -> bool {
@@ -63,6 +93,14 @@ impl Error {
 mod tests {
     use super::*;
     use crate::model::Transport;
+    use crate::provider::ProviderError;
+
+    #[test]
+    fn provider_state_error_shows_its_cause_once() {
+        let err = ProviderError::State(std::io::Error::other("boom").into());
+        assert_eq!(err.to_string().matches("boom").count(), 1);
+        assert!(std::error::Error::source(&err).is_none());
+    }
 
     #[test]
     fn disabled_route_is_recognized_after_relay_as_text() {
