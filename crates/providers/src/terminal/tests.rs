@@ -2,77 +2,56 @@
 //! never because some time went by, so a slow machine cannot fail a correct implementation.
 
 use std::cell::Cell;
-use std::ffi::OsStr;
 use std::fs::File;
 use std::io::PipeReader;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::process::{ioctl_tiocsctty, setsid};
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 
 use super::*;
+
+mod pty;
+
+use pty::{arrived, assert_nothing_leaked, count_output, open_terminal, settings};
 
 /// Only ends a test that hangs.
 const LIMIT: Duration = Duration::from_secs(60);
 
-#[test]
-fn only_one_plain_line_is_read() {
-    // `chain` hands the two parts over in separate reads, as a long paste arrives.
-    let read = |first: &[u8], rest: &[u8]| read_line(&mut first.chain(rest)).ok();
-    let long = [b'x'; 9000];
-    assert_eq!(read(b"ab", b"cd\n").unwrap(), b"abcd");
-    assert_eq!(read(&long, b"\n").unwrap(), long);
-    for (first, rest) in [
-        (&b"a\tb"[..], &b"c\n"[..]),
-        (b"a\nb\n", b""),
-        (b"\x03ab\n", b""),
-        (b"ab", b""),
-        (&[b'x'; 70_000], b"\n"),
-    ] {
-        assert_eq!(read(first, rest), None);
+/// Runs `test` on its own thread, so that it fails when it hangs, whatever it hangs on.
+fn within_limit(test: impl FnOnce() + Send + 'static) {
+    let (running, ended) = channel::<()>();
+    let test = thread::spawn(move || {
+        let _running = running;
+        test();
+    });
+    let end = ended.recv_timeout(LIMIT);
+    assert_eq!(end, Err(RecvTimeoutError::Disconnected), "the test hangs");
+    if let Err(panic) = test.join() {
+        std::panic::resume_unwind(panic);
     }
 }
 
-/// Opens a terminal: the emulator's side and the program's side.
-fn open_terminal() -> (File, File) {
-    let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY;
-    let master = openpt(flags).unwrap();
-    fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
-    grantpt(&master).unwrap();
-    unlockpt(&master).unwrap();
-    let name = ptsname(&master, Vec::new()).unwrap();
-    let slave = File::options()
-        .read(true)
-        .write(true)
-        .custom_flags(i32::try_from(OpenptFlags::NOCTTY.bits()).unwrap())
-        .open(OsStr::from_bytes(name.as_bytes()))
-        .unwrap();
-    (master.into(), slave)
-}
-
-/// The terminal settings, without the bit macOS sets for a moment on return to canonical mode.
-fn settings(terminal: &File) -> String {
-    let mut mode = tcgetattr(terminal).unwrap();
-    mode.local_modes.remove(LocalModes::PENDIN);
-    format!("{mode:?}")
-}
-
-/// Waits until the terminal holds input or the paste is over; tells whether it holds input.
-fn arrived(slave: &File, over: &PipeReader) -> bool {
-    let limit = Timespec::try_from(LIMIT).unwrap();
-    let mut fds = [
-        PollFd::new(slave, PollFlags::IN),
-        PollFd::new(over, PollFlags::IN),
-    ];
-    let ready = retry_on_intr(|| poll(&mut fds, Some(&limit))).unwrap();
-    assert!(ready > 0, "the paste neither went on nor ended");
-    ioctl_fionread(slave).unwrap() > 0
+#[test]
+fn only_one_plain_line_is_read() {
+    within_limit(|| {
+        // `chain` hands the two parts over in separate reads, as a long paste arrives.
+        let read = |first: &[u8], rest: &[u8]| read_line(&mut first.chain(rest)).ok();
+        let long = [b'x'; 9000];
+        assert_eq!(read(b"ab", b"cd\n").unwrap(), b"abcd");
+        assert_eq!(read(&long, b"\n").unwrap(), long);
+        for (first, rest) in [
+            (&b"a\tb"[..], &b"c\n"[..]),
+            (b"a\nb\n", b""),
+            (b"\x03ab\n", b""),
+            (b"ab", b""),
+            (&[b'x'; 70_000], b"\n"),
+        ] {
+            assert_eq!(read(first, rest), None);
+        }
+    });
 }
 
 /// Reads the terminal while a thread pastes into it from the first read on, when echo is off.
@@ -109,10 +88,11 @@ impl Read for Paste<'_> {
 /// Pastes `text` at the prompt and returns the line read. Whatever the outcome, nothing may be
 /// left unread or echoed, and the terminal must be back in its old mode.
 fn paste(text: &[u8], drain_fails: bool) -> Option<String> {
-    let (master, mut slave) = open_terminal();
+    let (master, slave) = open_terminal();
+    let shown = count_output(&master);
     let before = settings(&slave);
     let (over, unfinished) = io::pipe().unwrap();
-    let (mut keyboard, typed) = (master.try_clone().unwrap(), text.to_vec());
+    let (mut keyboard, typed) = (master, text.to_vec());
     let mut input = Paste {
         slave: &slave,
         over: &over,
@@ -130,37 +110,8 @@ fn paste(text: &[u8], drain_fails: bool) -> Option<String> {
     let line = terminal.read_hidden(&mut input, "").ok();
 
     assert_eq!(settings(&slave), before);
-    let unread = unread(&mut slave, &over);
-    assert_eq!((unread, echoed(&master)), (0, 0), "(unread, echoed)");
+    assert_nothing_leaked(slave, &over, shown);
     line
-}
-
-/// Counts what a shell would read next, up to the end of the paste.
-fn unread(slave: &mut File, over: &PipeReader) -> usize {
-    let mut mode = tcgetattr(&*slave).unwrap();
-    mode.local_modes
-        .remove(LocalModes::ECHO | LocalModes::ICANON);
-    tcsetattr(&*slave, OptionalActions::Now, &mode).unwrap();
-    let mut count = 0;
-    while arrived(slave, over) {
-        count += slave.read(&mut [0; 4096]).unwrap();
-    }
-    count
-}
-
-/// Counts what the terminal showed.
-fn echoed(mut master: &File) -> usize {
-    let mut count = 0;
-    while poll(
-        &mut [PollFd::new(master, PollFlags::IN)],
-        Some(&Timespec::default()),
-    )
-    .unwrap()
-        > 0
-    {
-        count += master.read(&mut [0; 4096]).unwrap();
-    }
-    count
 }
 
 /// Pastes that must be refused, each longer than a terminal's input queue.
@@ -175,39 +126,76 @@ fn refused() -> [Vec<u8>; 3] {
 
 #[test]
 fn a_refused_paste_is_neither_echoed_nor_left_for_the_shell() {
-    for text in refused() {
-        assert_eq!(paste(&text, false), None);
-    }
+    within_limit(|| {
+        for text in refused() {
+            assert_eq!(paste(&text, false), None);
+        }
+    });
 }
 
 #[test]
 fn a_paste_stays_hidden_when_draining_it_fails() {
-    for text in refused() {
-        assert_eq!(paste(&text, true), None);
-    }
+    within_limit(|| {
+        for text in refused() {
+            assert_eq!(paste(&text, true), None);
+        }
+    });
 }
 
 #[test]
 fn a_single_line_comes_back_unchanged() {
-    for len in [1, 57, 60_000] {
-        let line: String = ('a'..='z').cycle().take(len).collect();
-        assert_eq!(paste(format!("{line}\n").as_bytes(), false), Some(line));
-    }
+    within_limit(|| {
+        for len in [1, 57, 60_000] {
+            let line: String = ('a'..='z').cycle().take(len).collect();
+            assert_eq!(paste(format!("{line}\n").as_bytes(), false), Some(line));
+        }
+    });
 }
 
 #[test]
 fn input_arriving_just_before_echo_returns_is_discarded() {
-    let (master, mut slave) = open_terminal();
-    let terminal = Terminal {
-        fd: slave.as_fd(),
-        more: &|| {
-            (&master).write_all(b"late\n").unwrap();
-            false
-        },
-    };
-    assert!(terminal.read_hidden(&mut &b"\t"[..], "").is_err());
-    let (over, _) = io::pipe().unwrap();
-    assert_eq!((unread(&mut slave, &over), echoed(&master)), (0, 0));
+    within_limit(|| {
+        let (master, slave) = open_terminal();
+        let shown = count_output(&master);
+        let terminal = Terminal {
+            fd: slave.as_fd(),
+            more: &|| {
+                (&master).write_all(b"late\n").unwrap();
+                false
+            },
+        };
+        assert!(terminal.read_hidden(&mut &b"\t"[..], "").is_err());
+        let (over, _) = io::pipe().unwrap();
+        assert_nothing_leaked(slave, &over, shown);
+    });
+}
+
+/// The kernel holds back a paste while the queue is full, so its next bytes follow a flush at once.
+/// Queueing them here, without a thread that could fall behind, allows the real quiet period.
+#[test]
+fn a_long_paste_is_discarded_with_the_real_quiet_period_when_draining_it_fails() {
+    within_limit(|| {
+        let (master, slave) = open_terminal();
+        let shown = count_output(&master);
+        let left = Cell::new(4_u8);
+        let terminal = Terminal {
+            fd: slave.as_fd(),
+            more: &|| {
+                if let Some(rest) = left.get().checked_sub(1) {
+                    left.set(rest);
+                    (&master).write_all(&[b'x'; 512]).unwrap();
+                }
+                more_arrives(slave.as_fd())
+            },
+        };
+        // Reading a file that is open only for writing fails.
+        let broken = File::options().write(true).open("/dev/null").unwrap();
+        let line = terminal.read_hidden(&mut b"\t".chain(broken), "");
+        assert!(line.is_err());
+        assert_eq!(left.get(), 0, "the discard ended before the paste did");
+        let (over, _) = io::pipe().unwrap();
+        assert_nothing_leaked(slave, &over, shown);
+    });
 }
 
 /// Closes the terminal once part of a line was read.
@@ -225,9 +213,8 @@ impl Read for HangUp<'_> {
 
 #[test]
 fn closing_the_terminal_during_a_paste_ends_the_call() {
-    for while_discarding in [false, true] {
-        let (done, ended) = mpsc::channel();
-        thread::spawn(move || {
+    within_limit(|| {
+        for while_discarding in [false, true] {
             let (master, slave) = open_terminal();
             let master = Cell::new(Some(master));
             let terminal = Terminal {
@@ -242,39 +229,47 @@ fn closing_the_terminal_during_a_paste_ends_the_call() {
             } else {
                 terminal.read_hidden(&mut HangUp(&slave, &master), "")
             };
-            done.send(line.is_err()).unwrap();
-        });
-        assert_eq!(ended.recv_timeout(LIMIT), Ok(true), "{while_discarding}");
-    }
+            assert!(line.is_err(), "{while_discarding}");
+        }
+    });
 }
 
 /// `/dev/tty` needs a controlling terminal, which only a process of its own can take safely.
 #[test]
 fn input_waiting_on_dev_tty_is_noticed() {
-    let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "terminal::tests::dev_tty_child", "--ignored"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    let output = String::from_utf8_lossy(&child.stdout);
-    assert!(
-        child.status.success() && output.contains("1 passed"),
-        "{output}"
-    );
+    within_limit(|| {
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "terminal::tests::dev_tty_child", "--ignored"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && output.contains("1 passed"),
+            "{output}"
+        );
+    });
 }
 
 #[tokio::test]
-#[ignore = "re-executed by the parent as a process with its own terminal"]
+#[ignore = "re-executed by input_waiting_on_dev_tty_is_noticed with its own terminal"]
 async fn dev_tty_child() {
     // Closing the terminal below would otherwise kill this process.
     let _hang_up = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).unwrap();
-    let (mut master, slave) = open_terminal();
-    setsid().unwrap();
-    ioctl_tiocsctty(&slave).unwrap();
-    let tty = File::open("/dev/tty").unwrap();
-    assert!(!more_arrives(tty.as_fd()));
-    master.write_all(b"rest of a paste\n").unwrap();
-    assert!(more_arrives(tty.as_fd()));
-    drop(master);
-    assert!(!more_arrives(tty.as_fd()));
+    within_limit(|| {
+        let (mut master, slave) = open_terminal();
+        setsid().expect(
+            "a process group leader cannot take a terminal; \
+             run input_waiting_on_dev_tty_is_noticed, which starts this test",
+        );
+        ioctl_tiocsctty(&slave).unwrap();
+        let tty = File::open("/dev/tty").unwrap();
+        let asked = Instant::now();
+        assert!(!more_arrives(tty.as_fd()));
+        assert!(asked.elapsed() >= Duration::from_millis(100));
+        master.write_all(b"rest of a paste\n").unwrap();
+        assert!(more_arrives(tty.as_fd()));
+        drop(master);
+        assert!(!more_arrives(tty.as_fd()));
+    });
 }
