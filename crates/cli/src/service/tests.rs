@@ -218,8 +218,19 @@ fn locked_home_refuses_install_and_uninstall() {
     assert!(rig.service().uninstall().is_err());
     assert_eq!(rig.fake.take_calls(), [""; 0]);
     assert!(rig.snapshot() == before);
-    drop(lock);
+    lock.unlock().unwrap();
     rig.service().uninstall().unwrap();
+}
+
+#[test]
+fn released_home_lock_is_free_even_while_a_copied_descriptor_is_open() {
+    let rig = Rig::new();
+    let guard = rig.service().exclusive().unwrap();
+    // A child spawned meanwhile holds a copy of the descriptor; it must not keep the lock.
+    let copy = guard.0.try_clone().unwrap();
+    drop(guard);
+    rig.service().exclusive().unwrap();
+    drop(copy);
 }
 
 #[test]
