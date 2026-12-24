@@ -233,3 +233,26 @@ fn pinned_bridge_refuses_a_socket_that_is_not_listening_on_its_port() {
         assert!(!home.path().join("dots/bridge.sock").exists());
     }
 }
+
+#[test]
+fn pinned_bridge_that_cannot_start_logs_where_but_not_the_library_text() {
+    let Some(python) = std::env::var_os(PYTHON) else {
+        eprintln!("skipped: set {PYTHON} to the python of a dots-bridge@46010a7 venv");
+        return;
+    };
+    if let Some((home, _)) = chosen() {
+        let (socket, port) = loopback();
+        return become_bridge(&home, python.into(), socket, port);
+    }
+    let home = tempfile::tempdir().unwrap();
+    let data = home.path().join("dots/data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("bridge.sqlite3"), "not a database. ".repeat(256)).unwrap();
+    let mut child = child(home.path(), "");
+    std::io::copy(&mut child.stdout.take().unwrap(), &mut std::io::sink()).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    let log = log(home.path());
+    assert!(log.contains("ERROR nunchi: "), "{log}");
+    assert!(log.contains("DatabaseError < "), "{log}");
+    assert!(!log.contains("file is not a database"), "{log}");
+}

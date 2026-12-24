@@ -65,10 +65,10 @@ def adopt(fd: int, port: int) -> socket.socket:
     if (tcp.family, tcp.type) != (socket.AF_INET, socket.SOCK_STREAM) or (
         tcp.getsockname() != ("127.0.0.1", port)
     ):
-        raise OSError(f"launchd's socket is not TCP on 127.0.0.1:{port}")
+        raise SystemExit(f"launchd's socket is not TCP on 127.0.0.1:{port}")
     # macOS has no SO_ACCEPTCONN; tcpi_state is the first byte of tcp_connection_info.
     if tcp.getsockopt(socket.IPPROTO_TCP, socket.TCP_CONNECTION_INFO, 1)[0] != TCPS_LISTEN:
-        raise OSError("launchd's socket is not listening")
+        raise SystemExit("launchd's socket is not listening")
     return tcp
 
 
@@ -84,13 +84,13 @@ def clear_stale(path: Path) -> None:
     """Never replace a live endpoint, a symlink, or another user's socket."""
     parent = path.parent.stat()
     if parent.st_uid != os.getuid() or stat.S_IMODE(parent.st_mode) != 0o700:
-        raise PermissionError("bridge socket requires a private 0700 directory")
+        raise SystemExit("bridge socket requires a private 0700 directory")
     try:
         previous = path.lstat()
     except FileNotFoundError:
         return
     if not stat.S_ISSOCK(previous.st_mode) or previous.st_uid != os.getuid():
-        raise FileExistsError("refusing to replace an untrusted bridge socket path")
+        raise SystemExit("refusing to replace an untrusted bridge socket path")
     with socket.socket(socket.AF_UNIX) as probe:
         probe.settimeout(1)
         try:
@@ -99,7 +99,7 @@ def clear_stale(path: Path) -> None:
             if os.path.samestat(previous, path.lstat()):
                 path.unlink()
                 return
-    raise FileExistsError("bridge socket is already in use")
+    raise SystemExit("bridge socket is already in use")
 
 
 def terminate(signum: int, _frame: FrameType | None) -> None:
@@ -121,13 +121,12 @@ def main() -> None:
     try:
         serve(args.config, args.socket, int(fd))
     except SystemExit as stop:
-        # Numbers are signals, and failures uvicorn has logged.
+        # Text is this script's own; numbers are signals, and failures uvicorn has logged.
         if isinstance(stop.code, str):
             logger.error(stop.code)
         raise
-    except BaseException as error:  # noqa: BROAD_EXCEPT_OK
-        # Requests are handled inside uvicorn; what gets here is about starting or stopping.
-        logger.error("%s", error, exc_info=True)
+    except BaseException:  # noqa: BROAD_EXCEPT_OK
+        logger.error("the bridge could not start or stop", exc_info=True)
         raise
 
 

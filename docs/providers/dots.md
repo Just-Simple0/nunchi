@@ -109,6 +109,7 @@ nunchi service status                # 브리지는 인증 없이 열려 있는 
   열린 MCP 연결은 최대 30초 기다렸다가 끊어. 그사이 포트는 launchd가 쥐고 있어서 Funnel은 열어 둬도 돼. `bridge_port`를 바꿀 때만 Funnel을 닫고 `uninstall`한 뒤 다시 설치해.
 - 로그는 `$NUNCHI_HOME/logs/bridge-dots.log`야(소유자만 읽기, 5 MiB 파일 최대 두 개). 요청 URL은 남기지 않고,
   브리지가 쓰는 라이브러리의 경고·오류와 예외는 내용 없이 종류와 코드 위치만 남겨. 내용에 콜백 주소나 토큰이 섞일 수 있어서야.
+  예외 두 가지: 앱을 시작하거나 끝내다 실패하면 uvicorn이 예외 문구까지 남기고, Python이 `serve.py`를 실행하기 전에 죽으면 로그가 남지 않아.
 - nunchi는 Funnel을 직접 열거나 닫지 않아. 아래처럼 사람이 해.
 
 1. Funnel(사람이 직접): 스파이크 때 만든 루트 `/` 같은 예전 규칙이 있으면 먼저 `tailscale funnel reset`을 실행해.
