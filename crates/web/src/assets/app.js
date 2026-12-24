@@ -83,6 +83,9 @@ document.addEventListener("htmx:beforeSwap", ({ detail }) => {
 document.addEventListener("htmx:afterSwap", ({ detail }) => {
   const target = detail.target;
   writeTimes(document);
+  if (target.id === "send-result" && target.querySelector("[data-question]")) {
+    askedAt = document.hidden ? Infinity : performance.now();
+  }
   if (target.tagName === "SELECT" && keep?.value) {
     if ([...target.options].some((option) => option.value === keep.value)) {
       target.value = keep.value;
@@ -158,12 +161,22 @@ function heard(xhr, outcome) {
 }
 
 let sentText = null;
+// When the question beside the button came into view; Infinity while nobody can see it.
+let askedAt = -Infinity;
 
 document.addEventListener("htmx:beforeRequest", (event) => {
   const { elt: element, xhr } = event.detail;
   xhr.sent = ++requests;
-  if (element.hasAttribute("data-poll") && document.hidden) event.preventDefault();
+  // Neither a poll nor an acknowledgement goes out while nobody is looking.
+  if (element.matches("[data-poll], [data-ack]") && document.hidden) event.preventDefault();
   if (element.id === "composer") {
+    // The server holds this rule too; a question that arrived unseen only the page knows of.
+    // Clicking on starts the second over.
+    if (performance.now() - askedAt < 1000) {
+      askedAt = performance.now();
+      event.preventDefault();
+      return;
+    }
     sentText = element.elements.prompt.value;
     document.getElementById("send-result").textContent = "보내는 중…";
     // Not `disabled`: that would drop the focus. htmx drops a second submit by itself.
@@ -251,7 +264,8 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
-  for (const element of document.querySelectorAll("[data-poll]")) {
+  if (askedAt === Infinity) askedAt = performance.now();
+  for (const element of document.querySelectorAll("[data-poll], [data-ack]")) {
     htmx.trigger(element, "refresh");
   }
 });

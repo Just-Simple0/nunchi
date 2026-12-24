@@ -116,7 +116,7 @@ pub(crate) fn seen(secrets: &Secrets, form: &str) -> Html {
     // Both values are hex.
     let values = format!(r#"{{"csrf":"{}","form":"{form}"}}"#, secrets.csrf);
     html! {
-        span data-ack=(form) hx-post={ (secrets.base) "/ack" } hx-trigger="load" hx-swap="none"
+        span data-ack=(form) hx-post={ (secrets.base) "/ack" } hx-trigger="load, refresh" hx-swap="none"
             hx-params="csrf,form" hx-vals=(values) {}
     }
 }

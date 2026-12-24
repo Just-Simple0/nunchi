@@ -48,7 +48,8 @@ impl Answer {
 }
 
 fn issue(web: &Web) -> String {
-    web.app.forms.lock().unwrap().issue().unwrap()
+    let mut forms = web.app.forms.lock().unwrap_or_else(|err| err.into_inner());
+    forms.issue().unwrap()
 }
 
 async fn press(web: &Web, form: &str, agent: &str, prompt: &str) -> Answer {
@@ -72,6 +73,13 @@ async fn acknowledge(web: &Web, form: &str) -> u16 {
         .unwrap()
         .status()
         .as_u16()
+}
+
+/// Lets the question be on screen long enough to be answered.
+async fn read_the_question() {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
 }
 
 async fn start() -> (Daemon, Web) {
@@ -108,6 +116,7 @@ async fn the_same_text_from_another_form_is_asked_about_first() {
     assert!(question.asks() && !question.sent);
     assert!(question.body.contains("/tasks"), "{}", question.body);
     assert_eq!(daemon.tasks().await.len(), 1);
+    read_the_question().await;
     let confirmed = press(&web, &question.next(), "helper", "once").await;
     assert!(confirmed.sent && !confirmed.asks());
     assert_eq!(daemon.tasks().await.len(), 2);
@@ -130,6 +139,7 @@ async fn acknowledging_the_confirmed_send_also_settles_what_it_asked_about() {
     let (daemon, web) = start().await;
     elsewhere(&web, "helper", "once").await;
     let question = elsewhere(&web, "helper", "once").await;
+    read_the_question().await;
     let confirmed = press(&web, &question.next(), "helper", "once").await;
     acknowledge(&web, &confirmed.acknowledges().unwrap()).await;
     assert!(elsewhere(&web, "helper", "once").await.sent);
@@ -187,6 +197,7 @@ async fn an_unknown_outcome_is_asked_about_and_can_be_confirmed() {
     let question = elsewhere(&web, "helper", "once").await;
     assert!(question.asks());
     assert_eq!(count(&mut asked), 1);
+    read_the_question().await;
     assert!(!press(&web, &question.next(), "helper", "once").await.asks());
     assert_eq!(count(&mut asked), 1);
 }
@@ -239,6 +250,7 @@ async fn a_confirmation_makes_one_task_and_the_same_form_repeats_it() {
     let (daemon, web) = start().await;
     elsewhere(&web, "helper", "once").await;
     let question = elsewhere(&web, "helper", "once").await.next();
+    read_the_question().await;
     let (one, two) = tokio::join!(
         press(&web, &question, "helper", "once"),
         press(&web, &question, "helper", "once")
@@ -259,6 +271,7 @@ async fn two_tabs_confirming_make_at_most_one_task_each() {
     elsewhere(&web, "helper", "once").await;
     let first = elsewhere(&web, "helper", "once").await.next();
     let second = elsewhere(&web, "helper", "once").await.next();
+    read_the_question().await;
     tokio::join!(
         press(&web, &first, "helper", "once"),
         press(&web, &second, "helper", "once")
@@ -283,6 +296,7 @@ async fn a_confirmation_covers_only_the_text_and_agent_it_was_asked_about() {
     elsewhere(&web, "helper", "one").await;
     elsewhere(&web, "helper", "two").await;
     let question = elsewhere(&web, "helper", "one").await.next();
+    read_the_question().await;
     // Edited to another remembered text: asked about that one instead.
     let other = press(&web, &question, "helper", "two").await;
     assert!(other.asks());
@@ -316,4 +330,63 @@ fn the_page_script_keeps_nothing_in_browser_storage() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/assets/app.js");
     let script = std::fs::read_to_string(script).unwrap();
     assert!(!script.contains("localStorage") && !script.contains("sessionStorage"));
+}
+
+#[tokio::test]
+async fn a_double_click_on_the_question_is_asked_again() {
+    let (daemon, web) = start().await;
+    elsewhere(&web, "helper", "once").await;
+    let question = elsewhere(&web, "helper", "once").await;
+    // The second click lands at once on the id that came with the question.
+    let second = press(&web, &question.next(), "helper", "once").await;
+    assert!(second.asks() && !second.sent && second.next() != question.next());
+    assert_eq!(daemon.tasks().await.len(), 1);
+    read_the_question().await;
+    assert!(press(&web, &second.next(), "helper", "once").await.sent);
+    assert_eq!(daemon.tasks().await.len(), 2);
+}
+
+#[tokio::test]
+async fn an_edited_press_on_a_form_that_was_sent_acknowledges_the_first_text() {
+    let (daemon, web) = start().await;
+    let form = issue(&web);
+    press(&web, &form, "helper", "once").await;
+    let edited = press(&web, &form, "helper", "edited").await;
+    assert_eq!(edited.acknowledges().as_deref(), Some(form.as_str()));
+    assert_eq!(daemon.tasks().await.len(), 1);
+}
+
+#[tokio::test]
+async fn other_text_after_an_unanswered_send_is_reported_as_not_sent() {
+    let daemon = Daemon::start().await;
+    let reply = nunchi_core::ipc::Reply::Task(daemon.ask("helper", "a task to answer with").await);
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("slow.sock");
+    let (mut asked, release) = fake_daemon(&socket, Some(serde_json::to_string(&reply).unwrap()));
+    let web = Web::start_within(socket, Duration::from_millis(200)).await;
+    web.log_in().await;
+    let form = issue(&web);
+    assert_eq!(press(&web, &form, "helper", "once").await.status, 504);
+    let other = press(&web, &form, "helper", "other").await;
+    assert!(other.body.contains("안\u{a0}보냈어"), "{}", other.body);
+    assert!(!other.sent && other.next() != form);
+    assert_eq!(count(&mut asked), 1);
+    release.send(true).unwrap();
+}
+
+#[tokio::test]
+async fn a_send_that_fails_inside_the_server_is_reported_as_unconfirmed() {
+    let (_daemon, web) = start().await;
+    web.app.forms.lock().unwrap().panics = true;
+    let form = issue(&web);
+    let failed = press(&web, &form, "helper", "once").await;
+    assert_eq!(failed.status, 200);
+    assert!(!failed.sent && failed.acknowledges().is_none());
+    assert!(failed.body.contains("확인하지"), "{}", failed.body);
+    web.app
+        .forms
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .panics = false;
+    assert!(press(&web, &failed.next(), "helper", "once").await.asks());
 }
