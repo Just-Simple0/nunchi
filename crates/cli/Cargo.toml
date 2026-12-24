@@ -17,6 +17,8 @@ axum = { workspace = true, features = ["matched-path"] }
 base64.workspace = true
 clap.workspace = true
 getrandom.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 nunchi-core.workspace = true
 nunchi-mcp.workspace = true
 nunchi-providers.workspace = true

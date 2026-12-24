@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod mcp;
+mod serve;
 mod token;
 
 #[cfg(test)]
@@ -84,9 +85,7 @@ pub(super) async fn run(command: Command, client: Client) -> anyhow::Result<()> 
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
             let shutdown = super::shutdown_signal()?;
             tracing::info!(addr = %listener.local_addr()?, "nunchi inbox listening");
-            axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown)
-                .await?;
+            serve::serve(listener, app, shutdown).await;
         }
     }
     Ok(())
