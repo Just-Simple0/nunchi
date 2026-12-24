@@ -9,11 +9,23 @@ use super::text::unescape;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Block {
-    RichText { elements: Vec<Container> },
-    Markdown { text: String },
-    Header { text: TextObject },
-    Section { text: TextObject },
-    Context { elements: Vec<TextObject> },
+    RichText {
+        elements: Vec<Container>,
+    },
+    Markdown {
+        text: String,
+    },
+    Header {
+        text: TextObject,
+    },
+    Section {
+        text: Option<TextObject>,
+        #[serde(default)]
+        fields: Vec<TextObject>,
+    },
+    Context {
+        elements: Vec<TextObject>,
+    },
     Divider,
 }
 
@@ -99,7 +111,10 @@ pub(super) fn plain(text: &str, blocks: Value) -> String {
             match block {
                 Block::RichText { elements } => lines(elements.into_iter().map(container)),
                 Block::Markdown { text } => text,
-                Block::Header { text } | Block::Section { text } => object(text),
+                Block::Header { text } => object(text),
+                Block::Section { text, fields } => {
+                    lines(text.into_iter().chain(fields).map(object))
+                }
                 Block::Context { elements } => elements
                     .into_iter()
                     .map(object)

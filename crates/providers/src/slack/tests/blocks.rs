@@ -29,12 +29,15 @@ fn blocks_keep_the_structure_that_text_flattens() {
             {"type": "rich_text_preformatted", "elements": [text("let a = 1;\nlet b = 2;")]},
         ]},
         {"type": "divider"},
-        {"type": "section", "text": {"type": "mrkdwn", "text": "1 &lt; 2 &amp;gt;"}},
+        {"type": "section", "text": {"type": "mrkdwn", "text": "1 &lt; 2 &amp;gt;"}, "fields": [
+            {"type": "mrkdwn", "text": "*Price*"}, {"type": "plain_text", "text": "42"}
+        ]},
+        {"type": "section", "fields": [{"type": "plain_text", "text": "only fields"}]},
     ]);
     assert_eq!(
         plain("flattened", blocks),
         "Title\nbold a < b &amp;\n\nsecond `code` site (https://x.example) https://y.example\u{1f389}:custom:<@U1>\n\
-         3. three\n  - one\n  - two\n> q1\n> q2\n```\nlet a = 1;\nlet b = 2;\n```\n---\n1 < 2 &gt;"
+         3. three\n  - one\n  - two\n> q1\n> q2\n```\nlet a = 1;\nlet b = 2;\n```\n---\n1 < 2 &gt;\n*Price*\n42\nonly fields"
     );
 }
 

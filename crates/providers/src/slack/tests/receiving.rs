@@ -158,4 +158,5 @@ async fn text_read_before_a_failure_is_kept() {
     let (task, hub) = Fake::new().await.run(router, "go").await;
     assert_eq!(task.state, TaskState::Failed);
     assert_eq!(events(&hub).await[2], (EventKind::Progress, "par".into()));
+    assert!(task.error.unwrap().contains("already in Slack"));
 }

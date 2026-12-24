@@ -100,6 +100,10 @@ where
                     sink.emit(ProviderEvent::Progress(text))?;
                 }
                 return Err(match stopped {
+                    Ok(Err(ProviderError::Failed(why))) => ProviderError::Failed(format!(
+                        "{why}; the task is already in Slack, so check its thread before sending \
+                         it again"
+                    )),
                     Ok(Err(error)) => error,
                     _ => expired(settings, answered),
                 });

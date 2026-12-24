@@ -133,9 +133,11 @@ async fn token_errors_point_to_the_login_command() {
         "/api/conversations.replies",
         get(async move || refused("token_revoked")),
     );
-    for router in [on_post, on_read] {
+    for (router, delivered) in [(on_post, false), (on_read, true)] {
         let (task, _) = Fake::new().await.run(router, "go").await;
-        assert!(task.error.unwrap().contains("`nunchi login slack`"));
+        let error = task.error.unwrap();
+        assert!(error.contains("`nunchi login slack`"));
+        assert_eq!(error.contains("already in Slack"), delivered, "{error}");
     }
     assert_eq!(posts.lock().unwrap().len(), 2);
 
