@@ -9,7 +9,7 @@ use maud::{DOCTYPE, Html, html};
 use nunchi_core::model::{AgentInfo, Route};
 use serde::Deserialize;
 
-use super::{query_value, unavailable};
+use super::{bind, command, query_value};
 use crate::App;
 use crate::auth::Refused;
 use crate::data::Unavailable;
@@ -120,8 +120,8 @@ async fn nav(app: &App, section: Section<'_>) -> Html {
                     } }
                 }
             },
-            Err(Unavailable::NotRunning) => p class="notice error" { "데몬이 꺼져 있어" },
-            Err(why) => (unavailable(why)),
+            // The page body says why and what to do.
+            Err(_) => p class="nav-note" { (bind("비서 목록을 못 읽었어")) },
         }
     }
 }
@@ -150,8 +150,19 @@ pub(crate) async fn login_page() -> Html {
             (head("로그인"))
             body class="login" {
                 main {
-                    h1 { "nunchi" }
-                    p id="login-status" role="status" { "터미널에서 " code { "nunchi web" } "이 알려 준 주소를 열어." }
+                    h1 { "로그인" }
+                    // The script shows the one that applies.
+                    div role="status" {
+                        p data-login="start" { "터미널에서 " (command("nunchi web")) "이 알려 준 주소를 열어." }
+                        p data-login="spent" hidden {
+                            (bind("이 주소는 이미 썼거나 만료됐어. ")) (command("nunchi web"))
+                            (bind("을 다시 켜면 새 주소가 나와."))
+                        }
+                        p data-login="limited" hidden {
+                            "틀린 시도가 너무 많았어. " (command("nunchi web")) "을 껐다가 다시\u{a0}켜."
+                        }
+                        p data-login="unreachable" hidden { (bind("대시보드 서버에 연결할 수 없어.")) }
+                    }
                     script src="/login.js" defer {}
                 }
             }

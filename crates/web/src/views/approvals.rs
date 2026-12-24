@@ -3,14 +3,13 @@
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use maud::{Html, html};
 use nunchi_core::model::{Approval, ApprovalState};
 use serde::Deserialize;
 
 use super::layout::{Section, shell};
-use super::{empty, kind_label, query_value, time, unavailable};
+use super::{bind, empty, fragment, kind_label, query_value, time, unavailable};
 use crate::App;
 use crate::data::Unavailable;
 
@@ -20,9 +19,10 @@ pub(crate) struct ApprovalsQuery {
     all: bool,
 }
 
-pub(super) fn card(base: &str, approval: &Approval) -> Html {
+/// One request. `base` links it to its task; the task's own page passes none.
+pub(super) fn card(base: Option<&str>, approval: &Approval) -> Html {
     let state = match approval.state {
-        ApprovalState::Pending => "대기",
+        ApprovalState::Pending => "답 필요",
         ApprovalState::Answered => "답함",
         ApprovalState::Expired => "만료",
         ApprovalState::Superseded => "새 요청으로 바뀜",
@@ -34,8 +34,10 @@ pub(super) fn card(base: &str, approval: &Approval) -> Html {
                 span class={ "badge " (approval.state.as_str()) } { (state) }
                 span class="who" { (approval.agent) " · " (kind_label(approval.kind)) }
                 (time(approval.created_ms))
-                a id={ "approval-task-" (approval.id) } href={ (base) "/task?id=" (query_value(&approval.task_id)) } {
-                    "작업 보기"
+                @if let Some(base) = base {
+                    a id={ "approval-task-" (approval.id) } href={ (base) "/task?id=" (query_value(&approval.task_id)) } {
+                        "작업 보기"
+                    }
                 }
             }
             div class="text" { (approval.question) }
@@ -45,7 +47,9 @@ pub(super) fn card(base: &str, approval: &Approval) -> Html {
                 }
             }
             @if approval.state == ApprovalState::Pending {
-                p class="hint" { "답은 " (approval.agent) " 앱에서 직접 해. 여기서는 답할 수 없어." }
+                p class="hint" {
+                    "답은 " (approval.agent) (bind(" 앱에서 직접 해. 여기서는 답할 수 없어."))
+                }
             }
         }
     }
@@ -55,23 +59,34 @@ async fn list(app: &App, all: bool) -> Result<Html, Unavailable> {
     let approvals = app.client.approvals(all).await?;
     Ok(html! {
         @if approvals.is_empty() {
-            (empty(if all { "승인 요청이 없었어." } else { "기다리는 승인 요청이 없어." }))
+            @if all {
+                (empty(
+                    "아직 승인 요청이 없었어. 비서가 확인을 요청하면 여기에 보여.",
+                    Some((format!("{}/chat", app.secrets.base), "채팅에서 일 맡기기")),
+                ))
+            } @else {
+                (empty(
+                    "기다리는 승인 요청이 없어.",
+                    Some((format!("{}/approvals?all=true", app.secrets.base), "지난 승인 요청 보기")),
+                ))
+            }
         }
-        @for approval in approvals.iter().rev() { (card(&app.secrets.base, approval)) }
+        @for approval in approvals.iter().rev() { (card(Some(&app.secrets.base), approval)) }
     })
 }
 
 pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<ApprovalsQuery>) -> Html {
     let base = &app.secrets.base;
     let current = |here: bool| here.then_some("page");
+    let list = list(&app, query.all).await;
     let body = html! {
         ul class="filters" aria-label="범위" {
             li { a href={ (base) "/approvals" } aria-current=[current(!query.all)] { "대기" } }
             li { a href={ (base) "/approvals?all=true" } aria-current=[current(query.all)] { "지난 것까지" } }
         }
-        div id="live" data-poll hx-get={ (base) "/part/approvals?all=" (query.all) }
+        div id="live" data-poll data-read[list.is_ok()] hx-get={ (base) "/part/approvals?all=" (query.all) }
             hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
-            (list(&app, query.all).await.unwrap_or_else(|why| unavailable(&why)))
+            (list.unwrap_or_else(|why| unavailable(&why)))
         }
     };
     shell(&app, Section::Approvals, "승인함", body).await
@@ -81,9 +96,5 @@ pub(crate) async fn part(
     State(app): State<Arc<App>>,
     Query(query): Query<ApprovalsQuery>,
 ) -> Response {
-    match list(&app, query.all).await {
-        Ok(markup) => markup.into_response(),
-        Err(Unavailable::NotRunning) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        Err(why) => unavailable(&why).into_response(),
-    }
+    fragment(list(&app, query.all).await)
 }

@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
+use axum::response::Response;
 use maud::{Html, html};
 use nunchi_core::model::{EventKind, HistoryQuery};
 use serde::Deserialize;
 
 use super::layout::{Section, shell};
-use super::{empty, query_value, time, unavailable};
+use super::{empty, failure, fragment, query_value, time, unavailable};
 use crate::App;
 use crate::data::{self, Unavailable};
 
@@ -36,15 +37,23 @@ async fn results(app: &App, search: &str) -> Result<Html, Unavailable> {
     let base = &app.secrets.base;
     Ok(html! {
         p class="hint" role="status" { "결과 " (events.len()) "개" @if events.len() == 100 { " (최근 것만)" } }
+        @if events.is_empty() {
+            (empty("찾은 대화가 없어. 다른 말로 찾아 봐.", None))
+        }
         ol class="timeline" {
             @for event in events.iter().rev() {
                 li {
                     div class="meta" {
                         span class="who" { (event.agent) }
                         (time(event.ts_ms))
-                        a href={ (base) "/task?id=" (query_value(&event.task_id)) } { "작업 보기" }
+                        a id={ "result-task-" (event.seq) } href={ (base) "/task?id=" (query_value(&event.task_id)) } { "작업 보기" }
                     }
-                    div class="text" { (excerpt(&event.text, search)) }
+                    @match event.kind {
+                        EventKind::Failed => (failure(&excerpt(&event.text, search))),
+                        // The recorded text of a lost lease is the hub's own note.
+                        EventKind::LeaseExpired => div class="text" { "답이 없어서 다시 대기했어." },
+                        _ => div class="text" { (excerpt(&event.text, search)) },
+                    }
                 }
             }
         }
@@ -74,22 +83,39 @@ fn excerpt(text: &str, search: &str) -> String {
 pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<SearchQuery>) -> Html {
     let base = &app.secrets.base;
     let search = query.q.trim();
+    // Polled like the other pages, so a failed search recovers by itself.
     let found = if search.is_empty() {
-        empty("지난 대화에서 찾을 말을 적어.")
+        empty("지난 대화에서 찾을 말을 적어.", None)
     } else {
-        results(&app, search)
-            .await
-            .unwrap_or_else(|why| unavailable(&why))
+        let results = results(&app, search).await;
+        html! {
+            div id="live" data-poll data-read[results.is_ok()]
+                hx-get={ (base) "/part/search?q=" (query_value(search)) }
+                hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
+                (results.unwrap_or_else(|why| unavailable(&why)))
+            }
+        }
     };
     let body = html! {
         form class="search" role="search" method="get" action={ (base) "/search" } {
-            label class="sr" for="q" { "검색어" }
-            input type="search" id="q" name="q" value=(query.q) placeholder="검색어";
+            label for="q" { "검색어" }
+            input type="search" id="q" name="q" value=(query.q) placeholder="지난 대화에서 찾기";
             button type="submit" { "검색" }
         }
         (found)
     };
     shell(&app, Section::Search, "검색", body).await
+}
+
+pub(crate) async fn part(
+    State(app): State<Arc<App>>,
+    Query(query): Query<SearchQuery>,
+) -> Response {
+    let search = query.q.trim();
+    if search.is_empty() {
+        return fragment(Ok(empty("지난 대화에서 찾을 말을 적어.", None)));
+    }
+    fragment(results(&app, search).await)
 }
 
 #[cfg(test)]

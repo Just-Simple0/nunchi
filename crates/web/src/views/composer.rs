@@ -12,30 +12,46 @@ use crate::App;
 use crate::auth::Secrets;
 use crate::send::Sent;
 
+use super::{bind, recorded};
+
 /// The composer under a chat. It sits outside the polled log, so typing is never disturbed.
-pub(super) fn form(secrets: &Secrets, agent: Option<&str>, id: &str, agents: &[AgentInfo]) -> Html {
+/// Without `agents` they could not be read: then nothing can be sent until the page script
+/// sees the daemon answer again. Why is said by the notice above.
+pub(super) fn form(
+    secrets: &Secrets,
+    agent: Option<&str>,
+    id: &str,
+    agents: Option<&[AgentInfo]>,
+) -> Html {
     let base = &secrets.base;
     html! {
         form id="composer" method="post" action={ (base) "/send" }
             hx-post={ (base) "/send" } hx-target="#send-result" hx-swap="innerHTML"
-            hx-sync="this:drop" hx-disabled-elt="find button" hx-disinherit="*" {
+            hx-sync="this:drop" hx-disinherit="*" {
             input type="hidden" name="csrf" value=(secrets.csrf);
             input type="hidden" name="form" id="form-id" value=(id);
             @if let Some(id) = agent {
                 input type="hidden" name="agent" value=(id);
             } @else {
-                label class="picker" for="agent" { "받을 비서" }
+                label for="agent" { "받을 비서" }
                 select id="agent" name="agent" required data-poll hx-get={ (base) "/part/agents" }
                     hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
-                    (options(agents))
+                    @match agents {
+                        Some(agents) => (options(agents)),
+                        None => option value="" disabled selected { "비서 목록 없음" },
+                    }
                 }
             }
-            label class="sr" for="prompt" { "맡길 일" }
-            textarea id="prompt" name="prompt" rows="2" required placeholder="맡길 일을 적어" {}
+            label for="prompt" { "맡길 일" }
+            textarea id="prompt" name="prompt" rows="2" required placeholder="예: 내일 일정을 알려 줘" {}
             div class="composer-foot" {
-                div id="send-result" role="status" {}
+                div id="send-result" role="status" {
+                    @if agents.is_none() {
+                        span class="error-text" { (bind("지금은 못 보내.")) }
+                    }
+                }
                 span class="shortcut" { "⌘/Ctrl + Enter" }
-                button type="submit" { "맡기기" }
+                button type="submit" disabled[agents.is_none()] data-offline[agents.is_none()] { "맡기기" }
             }
         }
     }
@@ -66,16 +82,24 @@ pub(crate) fn sent(outcome: Sent, fresh: &str) -> Response {
         )
             .into_response(),
         Sent::Unknown => html! {
-            span class="error-text" { "보냈는지 확인하지 못했어. 작업 목록을 먼저 확인해." }
+            span class="error-text" { (bind("보냈는지 확인하지 못했어. 작업 목록을 먼저 확인해.")) }
             (next_form(fresh))
         }
         .into_response(),
     }
 }
 
+/// The daemon answered and did not take the task.
+pub(crate) fn send_refused(reason: &str) -> Html {
+    html! {
+        span class="error-text" { (bind("데몬이 받지 않아서 못 보냈어.")) }
+        (recorded("오류 내용 (원문)", reason))
+    }
+}
+
 pub(crate) fn send_failed(why: &str, fresh: Option<&str>) -> Html {
     html! {
-        span class="error-text" { (why) }
+        span class="error-text" { (bind(why)) }
         @if let Some(fresh) = fresh { (next_form(fresh)) }
     }
 }

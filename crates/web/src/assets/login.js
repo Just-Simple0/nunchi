@@ -1,16 +1,18 @@
 "use strict";
 
-const status = document.getElementById("login-status");
+// Shows the one of the page's messages that applies.
+function say(which) {
+  for (const message of document.querySelectorAll("[data-login]")) {
+    message.hidden = message.dataset.login !== which;
+  }
+}
 // Only this origin, port included, can read it back.
 const STORED = "nunchi-base";
 
 async function logIn(code) {
   const response = await fetch("/login", { method: "POST", body: code });
   if (!response.ok) {
-    status.textContent =
-      response.status === 429
-        ? "틀린 시도가 너무 많았어. nunchi web을 껐다가 다시 켜."
-        : "이 주소는 이미 썼거나 만료됐어. nunchi web을 다시 켜면 새 주소가 나와.";
+    say(response.status === 429 ? "limited" : "spent");
     return;
   }
   const base = await response.text();
@@ -30,9 +32,7 @@ function start() {
   history.replaceState(null, "", location.pathname);
   const base = localStorage.getItem(STORED);
   const task = code ? logIn(code) : base ? resume(base) : null;
-  task?.catch(() => {
-    status.textContent = "대시보드 서버에 연결할 수 없어.";
-  });
+  task?.catch(() => say("unreachable"));
 }
 
 addEventListener("hashchange", start);

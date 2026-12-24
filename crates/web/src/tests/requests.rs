@@ -1,10 +1,16 @@
 //! What a logged-in browser's requests may do, and what the server leaves behind.
 
 use std::io::Write;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use nunchi_core::ipc::Reply;
 use nunchi_core::provider::ProviderEvent;
 use reqwest::header;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpStream, UnixListener};
+use tokio::sync::{mpsc, watch};
 
 use super::harness::{Daemon, Web};
 
@@ -44,6 +50,126 @@ async fn one_form_makes_one_task() {
     let stale = web.send(&"f".repeat(64), "helper", "once").await;
     assert!(!stale.headers().contains_key("hx-trigger"));
     assert_eq!(daemon.tasks().await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_edited_form_is_not_reported_as_sent() {
+    let daemon = Daemon::start().await;
+    let web = Web::start(daemon.socket()).await;
+    web.log_in().await;
+    let form = web.form().await;
+    // The browser never got this answer, so it posts the same form id again.
+    web.send(&form, "helper", "first").await;
+    let mut fresh = String::new();
+    for (agent, prompt) in [("helper", "edited"), ("mailbox", "first")] {
+        let response = web.send(&form, agent, prompt).await;
+        assert!(!response.headers().contains_key("hx-trigger"));
+        let body = response.text().await.unwrap();
+        assert!(body.contains("지금 글은 안\u{a0}보냈어"), "{body}");
+        let start = body.find(r#"id="form-id" value=""#).unwrap() + 20;
+        fresh = body[start..start + 64].to_owned();
+    }
+    assert_eq!(daemon.tasks().await.len(), 1);
+    assert_eq!(
+        web.send(&fresh, "helper", "edited").await.headers()["hx-trigger"],
+        "sent"
+    );
+    assert_eq!(daemon.tasks().await.len(), 2);
+}
+
+/// A daemon that reports each task it is handed and, once released, answers with `reply`,
+/// or hangs up without a word when there is none.
+fn fake_daemon(
+    socket: &Path,
+    reply: Option<String>,
+) -> (mpsc::UnboundedReceiver<()>, watch::Sender<bool>) {
+    let listener = UnixListener::bind(socket).unwrap();
+    let (asks, asked) = mpsc::unbounded_channel();
+    let (release, released) = watch::channel(false);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (asks, mut released, reply) = (asks.clone(), released.clone(), reply.clone());
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut line = String::new();
+                BufReader::new(read).read_line(&mut line).await.unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                let op = request["body"]["op"].as_str().unwrap();
+                let body = if op == "ask" {
+                    asks.send(()).unwrap();
+                    released.wait_for(|open| *open).await.unwrap();
+                    reply
+                } else {
+                    Some(serde_json::json!({"type": op, "data": []}).to_string())
+                };
+                if let Some(body) = body {
+                    let answer = format!("{{\"v\":{},\"body\":{body}}}\n", request["v"]);
+                    // Whoever asked may have stopped listening.
+                    let _ = write.write_all(answer.as_bytes()).await;
+                }
+            });
+        }
+    });
+    (asked, release)
+}
+
+#[tokio::test]
+async fn a_browser_that_leaves_mid_send_does_not_send_twice() {
+    let daemon = Daemon::start().await;
+    let reply = Reply::Task(daemon.ask("helper", "a real task to answer with").await);
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("slow.sock");
+    let (mut asked, release) = fake_daemon(&socket, Some(serde_json::to_string(&reply).unwrap()));
+    let web = Web::start(socket).await;
+    web.log_in().await;
+    let form = web.form().await;
+
+    let secrets = &web.app.secrets;
+    let fields = format!("csrf={}&form={form}&agent=helper&prompt=once", secrets.csrf);
+    let request = format!(
+        "POST {}/send HTTP/1.1\r\nHost: {}\r\nOrigin: {}\r\nCookie: {}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{fields}",
+        secrets.base,
+        secrets.authority,
+        secrets.origin,
+        web.cookie(),
+        fields.len()
+    );
+    let mut browser = TcpStream::connect(&secrets.authority).await.unwrap();
+    browser.write_all(request.as_bytes()).await.unwrap();
+    asked.recv().await.unwrap();
+    browser.shutdown().await.unwrap();
+    // The server closing its side is the sign that it has given up on the request.
+    let mut answered = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), browser.read_to_end(&mut answered))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(answered.is_empty());
+
+    release.send(true).unwrap();
+    let again = web.send(&form, "helper", "once").await;
+    assert_eq!(again.headers()["hx-trigger"], "sent");
+    assert!(asked.try_recv().is_err(), "the task was sent a second time");
+}
+
+#[tokio::test]
+async fn an_unclear_outcome_is_reported_and_not_repeated() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("mute.sock");
+    let (mut asked, release) = fake_daemon(&socket, None);
+    release.send(true).unwrap();
+    let web = Web::start(socket).await;
+    web.log_in().await;
+    let form = web.form().await;
+    for _ in 0..2 {
+        let response = web.send(&form, "helper", "once").await;
+        assert!(!response.headers().contains_key("hx-trigger"));
+        let body = response.text().await.unwrap();
+        assert!(body.contains("보냈는지 확인하지 못했어"), "{body}");
+    }
+    asked.recv().await.unwrap();
+    assert!(asked.try_recv().is_err(), "the task was sent a second time");
 }
 
 #[tokio::test]

@@ -43,3 +43,22 @@ pub(crate) async fn history(
 pub(crate) async fn tasks(client: &Client, query: TaskQuery) -> Result<TaskPage, Unavailable> {
     Ok(client.tasks(query).await?)
 }
+
+/// Whether the ledger has this task. The daemon reports errors as text only, so a missing
+/// task is told apart from a failed read by looking through the task list.
+pub(crate) async fn task_listed(client: &Client, id: &str) -> Result<bool, Unavailable> {
+    let mut query = TaskQuery {
+        limit: 200,
+        ..Default::default()
+    };
+    loop {
+        let page = tasks(client, query.clone()).await?;
+        if page.tasks.iter().any(|task| task.id == id) {
+            return Ok(true);
+        }
+        match page.next {
+            Some(next) => query.before = Some(next),
+            None => return Ok(false),
+        }
+    }
+}

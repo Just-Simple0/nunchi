@@ -22,7 +22,11 @@ async fn agent_and_user_text_is_only_ever_text() {
     daemon.record(&answered.id, ProviderEvent::Progress(HOSTILE.into()));
     daemon.record(&answered.id, ProviderEvent::Reply(HOSTILE.into()));
     let failed = daemon.ask(HOSTILE, HOSTILE).await;
-    daemon.record(&failed.id, ProviderEvent::Failed(HOSTILE.into()));
+    // Marked, so the recorded reason is told apart from the same text in the prompt.
+    daemon.record(
+        &failed.id,
+        ProviderEvent::Failed(format!("reason {HOSTILE}")),
+    );
     let waiting = daemon.ask(HOSTILE, HOSTILE).await;
     daemon.approval(&waiting, HOSTILE, HOSTILE, HOSTILE);
     // The daemon refuses a hostile id here, but keeps any reason text.
@@ -48,6 +52,7 @@ async fn agent_and_user_text_is_only_ever_text() {
         format!("/search?q={hostile}"),
         format!("/task?id={hostile}"),
     ];
+    let failed_detail = format!("/part/task?id={}", failed.id);
     for task in [&answered, &failed, &waiting] {
         paths.push(format!("/task?id={}", task.id));
         paths.push(format!("/part/task?id={}", task.id));
@@ -79,6 +84,8 @@ async fn agent_and_user_text_is_only_ever_text() {
         let body = &bodies.iter().find(|(p, _)| p == path).unwrap().1;
         assert!(body.contains("&lt;script&gt;alert(1)"), "{path}");
     }
+    let body = &bodies.iter().find(|(p, _)| *p == failed_detail).unwrap().1;
+    assert!(body.contains("reason &lt;script&gt;alert(1)"), "{body}");
 }
 
 #[tokio::test]
@@ -92,6 +99,11 @@ async fn approval_content_stays_on_the_approvals_page_and_its_task() {
             body.contains("482913") && body.contains("option-771"),
             "{path}"
         );
+        // A task's own page does not link to itself from its request.
+        let approvals = web.page("/approvals").await;
+        assert!(approvals.contains("id=\"approval-task-"));
+        let detail = web.page(&format!("/task?id={}", task.id)).await;
+        assert!(!detail.contains("approval-task-"));
         // Nothing on the page answers.
         assert!(
             !body.contains("<form") && !body.contains("<button"),
@@ -124,7 +136,7 @@ async fn shows_route_blocks_slow_agents_and_possibly_handled_failures() {
         .await
         .unwrap();
     let mailbox = web.page("/chat?agent=mailbox").await;
-    assert!(mailbox.contains("답이 늦을 수 있어"));
+    assert!(mailbox.contains("답이 늦을\u{a0}수\u{a0}있어"));
     for path in [
         "/part/chat".to_owned(),
         "/part/tasks".to_owned(),
@@ -132,12 +144,15 @@ async fn shows_route_blocks_slow_agents_and_possibly_handled_failures() {
     ] {
         let body = web.page(&path).await;
         assert!(
-            body.contains("했을 수 있어") || body.contains("처리 여부 확인"),
+            body.contains("했을\u{a0}수\u{a0}있어") || body.contains("처리 여부 확인"),
             "{path}"
         );
     }
     let helper = web.page("/chat?agent=helper").await;
     assert!(helper.contains("account warning") && helper.contains("경로가 꺼졌어"));
+    assert!(helper.contains("nunchi route enable helper"));
+    // The transport is named for people, not by its setting value.
+    assert!(helper.contains("비공개 경로") && !helper.contains("(private"));
 }
 
 #[tokio::test]
@@ -166,15 +181,72 @@ async fn a_reply_over_the_ipc_limit_shows_fewer_messages() {
 }
 
 #[tokio::test]
+async fn a_search_that_failed_recovers_by_itself() {
+    let (mut daemon, web) = logged_in().await;
+    daemon.ask("helper", "find-me").await;
+    daemon.stop().await;
+    let page = web.page("/search?q=find-me").await;
+    // The results region itself is polled; the navigation is polled anyway.
+    assert!(page.contains(r#"<div id="live" data-poll"#));
+    assert!(page.contains("/part/search?q=find-me"));
+    assert!(!page.contains("data-read"));
+    assert_eq!(
+        web.get("/part/search?q=find-me")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        503
+    );
+    daemon.restart().await;
+    let found = web.page("/part/search?q=find-me").await;
+    assert!(found.contains("result-task-"));
+}
+
+#[tokio::test]
+async fn an_unknown_task_is_not_found_rather_than_unreadable() {
+    let (daemon, web) = logged_in().await;
+    daemon.ask("helper", "one").await;
+    let page = web.page("/task?id=no-such-task").await;
+    assert!(page.contains(r#"id="empty-next""#) && page.contains("/tasks"));
+    assert!(!page.contains("/part/task?id="), "nothing to poll for");
+    assert!(!page.contains("class=\"recorded\""), "not a read error");
+}
+
+#[tokio::test]
+async fn a_task_too_old_for_the_history_says_so() {
+    let (daemon, web) = logged_in().await;
+    let old = daemon.ask("helper", "old").await;
+    let path = format!("/part/task?id={}", old.id);
+    assert!(!web.page(&path).await.contains(r#"<p class="hint">"#));
+    let newer = daemon.ask("helper", "newer").await;
+    // More events of this agent than the history page reads.
+    for n in 0..500 {
+        daemon.record(&newer.id, ProviderEvent::Progress(n.to_string()));
+    }
+    let body = web.page(&path).await;
+    assert!(body.contains(r#"<p class="hint">"#));
+    assert!(body.contains(r#"<ol class="timeline"></ol>"#));
+}
+
+#[tokio::test]
 async fn says_when_the_daemon_is_gone_and_recovers() {
     let (mut daemon, web) = logged_in().await;
     daemon.stop().await;
-    assert!(web.page("/chat").await.contains("데몬이 꺼져 있어"));
+    // Nothing can be picked or sent while there is nobody to send it to.
+    for path in ["/chat", "/chat?agent=helper"] {
+        let body = web.page(path).await;
+        assert!(body.contains(r#"<button type="submit" disabled"#), "{path}");
+    }
     assert!(
-        web.page("/part/nav?at=chat")
+        web.page("/chat")
             .await
-            .contains("데몬이 꺼져 있어")
+            .contains(r#"<option value="" disabled selected>"#)
     );
+    assert!(web.page("/chat").await.contains("데몬이 꺼져 있어"));
+    // The navigation only notes that the list is missing; the body explains.
+    let nav = web.page("/part/nav?at=chat").await;
+    assert!(nav.contains(r#"class="nav-note""#) && !nav.contains("notice"));
     for path in [
         "/part/chat",
         "/part/tasks",
@@ -186,6 +258,8 @@ async fn says_when_the_daemon_is_gone_and_recovers() {
     }
     daemon.restart().await;
     assert_eq!(web.get("/part/chat").send().await.unwrap().status(), 200);
+    let body = web.page("/chat").await;
+    assert!(body.contains(r#"<button type="submit">"#));
 }
 
 /// A daemon from before the task list: it answers what it knows and refuses the rest the

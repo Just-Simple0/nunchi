@@ -1,6 +1,7 @@
 //! Handing a task to an agent from the chat form, exactly once per form.
 
 use std::collections::VecDeque;
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use axum::extract::{Form, State};
@@ -28,23 +29,30 @@ pub(crate) enum Sent {
     Unknown,
 }
 
-/// The one-time ids of the forms this server handed out. A cell is filled once its task was
-/// sent, so a second post of the same form repeats the answer instead of the task.
+/// Filled once a task was sent: a fingerprint of the agent and text it was sent with, and
+/// how that went. The text itself is not kept.
+type Cell = Arc<OnceCell<(u64, Sent)>>;
+
+/// The one-time ids of the forms this server handed out. A second post of the same form
+/// repeats the answer instead of the task.
 #[derive(Default)]
-pub(crate) struct Forms(VecDeque<(String, Arc<OnceCell<Sent>>)>);
+pub(crate) struct Forms {
+    cells: VecDeque<(String, Cell)>,
+    fingerprints: RandomState,
+}
 
 impl Forms {
     pub fn issue(&mut self) -> std::io::Result<String> {
         let id = random()?;
-        if self.0.len() == MAX_FORMS {
-            self.0.pop_front();
+        if self.cells.len() == MAX_FORMS {
+            self.cells.pop_front();
         }
-        self.0.push_back((id.clone(), Arc::default()));
+        self.cells.push_back((id.clone(), Cell::default()));
         Ok(id)
     }
 
-    fn find(&self, id: &str) -> Option<Arc<OnceCell<Sent>>> {
-        self.0
+    fn find(&self, id: &str) -> Option<Cell> {
+        self.cells
             .iter()
             .find(|(known, _)| known == id)
             .map(|(_, cell)| cell.clone())
@@ -71,7 +79,12 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
         return views::send_failed("내용이 너무 길어. 10만 자 아래로 줄여 줘.", None)
             .into_response();
     }
-    let Some(cell) = lock(&app).find(&input.form) else {
+    let (cell, fingerprint) = {
+        let forms = lock(&app);
+        let fingerprint = forms.fingerprints.hash_one((&input.agent, &prompt));
+        (forms.find(&input.form), fingerprint)
+    };
+    let Some(cell) = cell else {
         return match lock(&app).issue() {
             Ok(fresh) => views::send_failed(
                 "이 화면은 오래됐어. 작업 목록에 없는지 확인하고 다시 눌러 줘.",
@@ -87,10 +100,10 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
     let outcome = tokio::spawn(async move {
         cell.get_or_try_init(|| async {
             match client.ask(&agent, &prompt).await {
-                Ok(_) => Ok(Sent::Yes),
+                Ok(_) => Ok((fingerprint, Sent::Yes)),
                 // Refused before a task was recorded: the same form may be sent again.
                 Err(err @ (Error::DaemonUnavailable(_) | Error::Remote(_))) => Err(err),
-                Err(_) => Ok(Sent::Unknown),
+                Err(_) => Ok((fingerprint, Sent::Unknown)),
             }
         })
         .await
@@ -98,18 +111,29 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
     })
     .await;
     match outcome {
-        Ok(Ok(sent)) => {
+        Ok(Ok((first, sent))) => {
             let fresh = lock(&app).issue();
             match fresh {
-                Ok(fresh) => views::sent(sent, &fresh).into_response(),
+                Ok(fresh) if first == fingerprint => views::sent(sent, &fresh).into_response(),
+                // Edited after a lost answer: the box keeps the text that was not sent.
+                Ok(fresh) => views::send_failed(not_sent(sent), Some(&fresh)).into_response(),
                 Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
             }
         }
         Ok(Err(Error::DaemonUnavailable(_))) => {
             views::send_failed("데몬이 꺼져 있어서 못 보냈어.", None).into_response()
         }
-        Ok(Err(err)) => views::send_failed(&format!("못 보냈어: {err}"), None).into_response(),
+        Ok(Err(err)) => views::send_refused(&err.to_string()).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+fn not_sent(first: Sent) -> &'static str {
+    match first {
+        Sent::Yes => "앞의 글은 이미 보냈어. 지금 글은 안 보냈어. 확인하고 다시 눌러 줘.",
+        Sent::Unknown => {
+            "앞의 글은 보냈는지 확인하지 못했고, 지금 글은 안 보냈어. 작업 목록을 먼저 확인해."
+        }
     }
 }
 

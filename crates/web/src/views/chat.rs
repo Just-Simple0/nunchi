@@ -15,7 +15,10 @@ use serde::Deserialize;
 
 use super::composer;
 use super::layout::{Agents, Section, shell};
-use super::{empty, maybe_handled_warning, query_value, state_badge, time, unavailable};
+use super::{
+    bind, empty, failure, fragment, maybe_handled_warning, query_value, recorded, state_badge,
+    time, transport_label, unavailable,
+};
 use crate::App;
 use crate::data::{self, Unavailable};
 
@@ -74,13 +77,14 @@ pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<ChatQu
     };
     let base = &app.secrets.base;
     let filter = agent.map_or_else(String::new, |id| format!("?agent={}", query_value(id)));
-    let agents = app.client.agents().await.unwrap_or_default();
+    let agents = app.client.agents().await.ok();
+    let log = log(&app, agent).await;
     let body = html! {
-        div id="live" class="log" data-poll data-stick hx-get={ (base) "/part/chat" (filter) }
-            hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
-            (log(&app, agent).await.unwrap_or_else(|why| unavailable(&why)))
+        div id="live" class="log" data-poll data-stick data-read[log.is_ok()]
+            hx-get={ (base) "/part/chat" (filter) } hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
+            (log.unwrap_or_else(|why| unavailable(&why)))
         }
-        (composer::form(&app.secrets, agent, &form, &agents))
+        (composer::form(&app.secrets, agent, &form, agents.as_deref()))
     };
     let section = agent.map_or(Section::Chat, Section::Agent);
     let title = agent.unwrap_or("전체 채팅");
@@ -88,11 +92,7 @@ pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<ChatQu
 }
 
 pub(crate) async fn part(State(app): State<Arc<App>>, Query(query): Query<ChatQuery>) -> Response {
-    match log(&app, query.agent.as_deref()).await {
-        Ok(markup) => markup.into_response(),
-        Err(Unavailable::NotRunning) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        Err(why) => unavailable(&why).into_response(),
-    }
+    fragment(log(&app, query.agent.as_deref()).await)
 }
 
 async fn log(app: &App, agent: Option<&str>) -> Result<Html, Unavailable> {
@@ -118,7 +118,11 @@ async fn log(app: &App, agent: Option<&str>) -> Result<Html, Unavailable> {
             },
         }
         @if chat.events.is_empty() {
-            (empty("아직 대화가 없어. 아래에 맡길 일을 적어 봐."))
+            @if chat.agents.routes.iter().any(|r| Some(r.agent.as_str()) == agent && r.disabled.is_some()) {
+                (empty("아직 대화가 없어.", None))
+            } @else {
+                (empty("아직 대화가 없어. 아래에 맡길 일을 적어 봐.", None))
+            }
         }
         ol class="messages" {
             @for event in &chat.events {
@@ -136,7 +140,7 @@ async fn log(app: &App, agent: Option<&str>) -> Result<Html, Unavailable> {
                                 (task.agent) ": " (task.preview)
                             }
                             @if chat.agents.list.iter().any(|a| a.id == task.agent && slow(a)) {
-                                span class="hint" { "답이 늦을 수 있어" }
+                                span class="hint" { (bind("답이 늦을 수 있어")) }
                             }
                         }
                     }
@@ -171,20 +175,33 @@ fn message(base: &str, event: &Event, task: Option<&TaskSummary>) -> Html {
     };
     html! {
         li id={ "event-" (event.seq) } class=(class) {
-            div class="meta" {
-                span class="who" { (who) }
-                (time(event.ts_ms))
-                @if text.is_some() {
-                    a id={ "event-task-" (event.seq) } href={ (base) "/task?id=" (query_value(&event.task_id)) } {
-                        "작업 보기"
-                    }
+            @if event.kind == EventKind::Failed {
+                div class="card" {
+                    (meta(base, event, &who, true))
+                    (failure(&event.text))
+                }
+                @if task.is_some_and(|task| task.maybe_handled) {
+                    (maybe_handled_warning())
+                }
+            } @else {
+                (meta(base, event, &who, text.is_some()))
+                @if let Some(text) = text {
+                    div class="text" { (text) }
                 }
             }
-            @if let Some(text) = text {
-                div class="text" { (text) }
-            }
-            @if event.kind == EventKind::Failed && task.is_some_and(|task| task.maybe_handled) {
-                (maybe_handled_warning())
+        }
+    }
+}
+
+fn meta(base: &str, event: &Event, who: &str, link: bool) -> Html {
+    html! {
+        div class="meta" {
+            span class="who" { (who) }
+            (time(event.ts_ms))
+            @if link {
+                a id={ "event-task-" (event.seq) } href={ (base) "/task?id=" (query_value(&event.task_id)) } {
+                    "작업 보기"
+                }
             }
         }
     }
@@ -199,9 +216,11 @@ fn disabled(route: &Route) -> Html {
         @if let Some(block) = &route.disabled {
             div class="notice error" {
                 strong { (route.agent) " 경로가 꺼졌어" }
-                " (" (route.transport.as_str()) ", " (time(block.changed_ms)) ")"
-                p class="text" { (block.reason) }
-                p { "여기서는 다시 켤 수 없어. 확인한 뒤 터미널에서 " code { "nunchi route enable" } "을 실행해." }
+                " (" (transport_label(route.transport)) " 경로, " (time(block.changed_ms)) ")"
+                p { (bind("이 경로로는 새 일을 보내지 않아.")) }
+                (recorded("기록된 사유 (원문)", &block.reason))
+                p { (bind("여기서는 다시 켤 수 없어. 확인한 뒤 터미널에서 아래 명령을 실행해.")) }
+                p { code { "nunchi route enable " (route.agent) } }
             }
         }
     }
@@ -219,16 +238,16 @@ fn status(agents: &Agents, id: &str) -> Html {
             } @else {
                 p class="route" {
                     span class="badge completed" { "켜짐" }
-                    "연결 경로 " (route.transport.as_str())
+                    "연결 경로: " (transport_label(route.transport))
                 }
             }
         }
         @if slow(agent) {
             p class="notice" {
-                "이 비서는 자기 일정에 맞춰 확인해서 답이 늦을 수 있어."
+                (bind("이 비서는 자기 일정에 맞춰 확인해서 답이 늦을 수 있어."))
                 @if let Some(check_in) = agent.check_in {
                     " 확인 간격은 최소 " (check_in.minimum_minutes) "분이야. 하루 한도를 다 쓰면 "
-                    (check_in.quota_reset_hour) "시 이후에 다시 확인해."
+                    (check_in.quota_reset_hour) (bind("시 이후에 다시 확인해."))
                 }
             }
         }

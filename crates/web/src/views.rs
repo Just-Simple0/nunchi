@@ -15,16 +15,18 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::http::StatusCode;
 use axum::middleware;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use maud::{Html, html};
-use nunchi_core::model::{ApprovalKind, TaskState};
+use nunchi_core::model::{ApprovalKind, TaskState, Transport};
 
 use crate::data::Unavailable;
 use crate::send::{MAX_FORM_BYTES, send};
 use crate::{App, guard};
 
-pub(crate) use composer::{send_failed, sent};
+pub(crate) use composer::{send_failed, send_refused, sent};
 
 pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
     let private = Router::new()
@@ -39,6 +41,7 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route("/part/tasks", get(tasks::part))
         .route("/part/task", get(tasks::detail_part))
         .route("/part/approvals", get(approvals::part))
+        .route("/part/search", get(search::part))
         .route("/app.js", get(layout::app_js))
         .route("/htmx.js", get(layout::htmx_js))
         .route(
@@ -56,6 +59,44 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route("/app.css", get(layout::app_css))
         .route("/favicon.svg", get(layout::favicon))
         .nest(&app.secrets.base, private)
+}
+
+/// Set on a fragment that says why it could not be read, so the page script does not take
+/// it for a successful read.
+const UNREAD: &str = "nunchi-unread";
+
+/// A polled fragment. While the daemon is off the page keeps what it already shows.
+fn fragment(result: Result<Html, Unavailable>) -> Response {
+    match result {
+        Ok(markup) => markup.into_response(),
+        Err(Unavailable::NotRunning) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(why) => ([(UNREAD, "true")], unavailable(&why)).into_response(),
+    }
+}
+
+/// Keeps the words of a short Korean phrase on one line, so a line never ends on a half
+/// that reads as its opposite ("안" without its verb). For the dashboard's own sentences
+/// only; agent text is never touched.
+fn bind(sentence: &str) -> String {
+    [
+        (" 수 ", "\u{a0}수\u{a0}"),
+        ("안 ", "안\u{a0}"),
+        ("못 ", "못\u{a0}"),
+        ("두 번 ", "두\u{a0}번\u{a0}"),
+        ("다시 ", "다시\u{a0}"),
+        (" 거야", "\u{a0}거야"),
+        (" 않아", "\u{a0}않아"),
+        (" 확인해", "\u{a0}확인해"),
+    ]
+    .iter()
+    .fold(sentence.to_owned(), |text, (from, to)| {
+        text.replace(from, to)
+    })
+}
+
+/// A command to type in a terminal. It never breaks across lines.
+fn command(line: &str) -> Html {
+    html! { code class="cmd" { (line) } }
 }
 
 /// Encodes one query value.
@@ -86,6 +127,35 @@ fn state_badge(state: TaskState) -> Html {
     html! { span class={ "badge " (state.as_str()) } { (state_label(state)) } }
 }
 
+fn transport_label(transport: Transport) -> &'static str {
+    match transport {
+        Transport::Local => "로컬",
+        Transport::Private => "비공개",
+        Transport::Slack => "Slack",
+        Transport::Official => "공식",
+    }
+}
+
+/// Text the daemon or an agent wrote, under a label that says so. It is shown as it is:
+/// an agent can write it, so nothing is read from it or translated.
+fn recorded(label: &str, text: &str) -> Html {
+    html! {
+        div class="recorded" {
+            span class="label" { (label) }
+            div class="text" { (text) }
+        }
+    }
+}
+
+/// Why a task failed: what the dashboard knows, then what was recorded.
+/// A warning about it goes after this, not inside it.
+fn failure(reason: &str) -> Html {
+    html! {
+        p { (bind("이 일은 끝내지 못했어.")) }
+        (recorded("기록된 사유 (원문)", reason))
+    }
+}
+
 fn kind_label(kind: ApprovalKind) -> &'static str {
     match kind {
         ApprovalKind::Choice => "선택",
@@ -102,26 +172,36 @@ fn time(ms: i64) -> Html {
 fn maybe_handled_warning() -> Html {
     html! {
         p class="notice warn" {
-            "비서가 가져간 뒤에 실패해서 일부는 이미 했을 수 있어. 다시 맡기기 전에 전화·메시지·예약·결제를 확인해."
+            (bind("비서가 가져간 뒤에 실패해서 일부는 이미 했을 수 있어. 다시 맡기기 전에 전화, 메시지, 예약, 결제부터 확인해."))
         }
     }
 }
 
-fn empty(text: &str) -> Html {
-    html! { p class="empty" { (text) } }
+/// What an empty list says, with a link to the next step where the page has no other.
+fn empty(text: &str, next: Option<(String, &str)>) -> Html {
+    html! {
+        div class="empty" {
+            p { (bind(text)) }
+            @if let Some((href, label)) = next {
+                a id="empty-next" href=(href) { (label) }
+            }
+        }
+    }
 }
 
 fn unavailable(why: &Unavailable) -> Html {
     html! {
         @match why {
-            Unavailable::NotRunning => p class="notice error" role="alert" {
-                "데몬이 꺼져 있어. 터미널에서 " code { "nunchi daemon" } "을 켜면 이어서 보여 줄게."
+            Unavailable::NotRunning => p class="notice error" role="alert" data-daemon-off {
+                "데몬이 꺼져 있어. 터미널에서 " (command("nunchi daemon")) "을 켜면 이어서 보여 줄게."
             },
             Unavailable::Outdated => p class="notice error" role="alert" {
-                "데몬이 이전 버전이라 이 화면을 못 보여 줘. 새로 빌드한 " code { "nunchi daemon" } "으로 다시 켜."
+                (bind("데몬이 이전 버전이라 이 화면을 못 보여 줘. 새로 빌드한 "))
+                (command("nunchi daemon")) "으로 다시\u{a0}켜."
             },
-            Unavailable::Other(message) => p class="notice error" role="alert" {
-                "데몬에서 읽지 못했어: " (message)
+            Unavailable::Other(message) => div class="notice error" role="alert" {
+                p { "데몬에서 읽지 못했어." }
+                (recorded("오류 내용 (원문)", message))
             },
         }
     }

@@ -3,15 +3,18 @@
 use std::sync::Arc;
 
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use maud::{Html, html};
+use nunchi_core::Error;
 use nunchi_core::model::{EventKind, HistoryQuery, Task, TaskQuery, TaskState};
 use serde::Deserialize;
 
 use super::approvals::card;
 use super::layout::{Section, shell};
-use super::{empty, maybe_handled_warning, query_value, state_badge, time, unavailable};
+use super::{
+    bind, empty, failure, fragment, maybe_handled_warning, query_value, state_badge, time,
+    unavailable,
+};
 use crate::App;
 use crate::data::{self, Unavailable};
 
@@ -71,7 +74,11 @@ async fn list(app: &App, query: &ListQuery) -> Result<Html, Unavailable> {
     let base = &app.secrets.base;
     Ok(html! {
         @if page.tasks.is_empty() {
-            (empty("여기에 해당하는 작업이 없어."))
+            @if filter == "all" {
+                (empty("아직 맡긴 작업이 없어.", Some((format!("{base}/chat"), "채팅에서 일 맡기기"))))
+            } @else {
+                (empty("여기에 해당하는 작업이 없어.", Some((format!("{base}/tasks"), "전체 작업 보기"))))
+            }
         }
         ul class="rows" {
             @for task in &page.tasks {
@@ -97,6 +104,7 @@ async fn list(app: &App, query: &ListQuery) -> Result<Html, Unavailable> {
 pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<ListQuery>) -> Html {
     let base = &app.secrets.base;
     let selected = query.filter().0;
+    let list = list(&app, &query).await;
     let body = html! {
         ul class="filters" aria-label="상태" {
             @for (key, label, _) in FILTERS {
@@ -107,20 +115,12 @@ pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<ListQu
                 }
             }
         }
-        div id="live" data-poll hx-get={ (base) "/part/tasks" (query.url_query()) }
+        div id="live" data-poll data-read[list.is_ok()] hx-get={ (base) "/part/tasks" (query.url_query()) }
             hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
-            (list(&app, &query).await.unwrap_or_else(|why| unavailable(&why)))
+            (list.unwrap_or_else(|why| unavailable(&why)))
         }
     };
     shell(&app, Section::Tasks, "작업", body).await
-}
-
-fn fragment(result: Result<Html, Unavailable>) -> Response {
-    match result {
-        Ok(markup) => markup.into_response(),
-        Err(Unavailable::NotRunning) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        Err(why) => unavailable(&why).into_response(),
-    }
 }
 
 pub(crate) async fn part(State(app): State<Arc<App>>, Query(query): Query<ListQuery>) -> Response {
@@ -132,8 +132,16 @@ pub(crate) struct DetailQuery {
     id: String,
 }
 
-async fn detail(app: &App, id: &str) -> Result<Html, Unavailable> {
-    let task: Task = app.client.status(id).await?;
+/// One task, or `None` when there is no task with this id.
+async fn detail(app: &App, id: &str) -> Result<Option<Html>, Unavailable> {
+    let task: Task = match app.client.status(id).await {
+        Ok(task) => task,
+        Err(err @ Error::Remote(_)) if data::task_listed(&app.client, id).await? => {
+            return Err(err.into());
+        }
+        Err(Error::Remote(_)) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
     let approvals: Vec<_> = app
         .client
         .approvals(true)
@@ -151,7 +159,11 @@ async fn detail(app: &App, id: &str) -> Result<Html, Unavailable> {
         },
     )
     .await?;
-    Ok(html! {
+    let events: Vec<_> = events
+        .into_iter()
+        .filter(|event| event.task_id == task.id)
+        .collect();
+    Ok(Some(html! {
         dl class="facts" {
             dt { "상태" } dd { (state_badge(task.state)) }
             dt { "비서" } dd { (task.agent) }
@@ -167,27 +179,37 @@ async fn detail(app: &App, id: &str) -> Result<Html, Unavailable> {
         }
         @if let Some(error) = &task.error {
             h2 { "실패 이유" }
-            div class="text block failure" { (error) }
+            div class="block failure" { (failure(error)) }
         }
         @if !approvals.is_empty() {
             h2 { "승인 요청" }
-            @for approval in &approvals { (card(&app.secrets.base, approval)) }
+            @for approval in &approvals { (card(None, approval)) }
         }
         h2 { "기록" }
+        @if events.is_empty() {
+            p class="hint" { (bind("이 오래된 작업의 기록은 여기서 보여 줄 수 없어.")) }
+        }
         ol class="timeline" {
-            @for event in events.iter().filter(|event| event.task_id == task.id) {
+            @for event in &events {
                 li {
                     div class="meta" {
                         span class="who" { (event_label(event.kind)) }
                         (time(event.ts_ms))
                     }
-                    @if matches!(event.kind, EventKind::Progress | EventKind::Approval | EventKind::ApprovalResolved) {
+                    @if matches!(event.kind, EventKind::Progress | EventKind::Approval) {
                         div class="text" { (event.text) }
                     }
                 }
             }
         }
-    })
+    }))
+}
+
+fn missing(base: &str) -> Html {
+    empty(
+        "그런 작업이 없어.",
+        Some((format!("{base}/tasks"), "작업 목록 보기")),
+    )
 }
 
 fn event_label(kind: EventKind) -> &'static str {
@@ -208,11 +230,20 @@ pub(crate) async fn detail_page(
     Query(query): Query<DetailQuery>,
 ) -> Html {
     let base = &app.secrets.base;
-    let body = html! {
-        div id="live" data-poll hx-get={ (base) "/part/task?id=" (query_value(&query.id)) }
-            hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
-            (detail(&app, &query.id).await.unwrap_or_else(|why| unavailable(&why)))
-        }
+    let body = match detail(&app, &query.id).await {
+        // Nothing will ever appear here, so nothing is polled.
+        Ok(None) => missing(base),
+        found => html! {
+            div id="live" data-poll data-read[found.is_ok()]
+                hx-get={ (base) "/part/task?id=" (query_value(&query.id)) }
+                hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
+                @match found {
+                    Ok(Some(markup)) => (markup),
+                    Ok(None) => (missing(base)),
+                    Err(why) => (unavailable(&why)),
+                }
+            }
+        },
     };
     shell(&app, Section::Tasks, "작업 상세", body).await
 }
@@ -221,5 +252,6 @@ pub(crate) async fn detail_part(
     State(app): State<Arc<App>>,
     Query(query): Query<DetailQuery>,
 ) -> Response {
-    fragment(detail(&app, &query.id).await)
+    let found = detail(&app, &query.id).await;
+    fragment(found.map(|markup| markup.unwrap_or_else(|| missing(&app.secrets.base))))
 }
