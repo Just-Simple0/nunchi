@@ -42,5 +42,10 @@ fn tighten(path: &Path) -> Result<()> {
             format!("ledger file {} is not a regular file", path.display()),
         ));
     }
-    std::fs::set_permissions(path, Permissions::from_mode(PRIVATE))
+    std::fs::set_permissions(path, Permissions::from_mode(PRIVATE)).map_err(|err| {
+        Error::new(
+            err.kind(),
+            format!("cannot make ledger file {} private: {err}", path.display()),
+        )
+    })
 }

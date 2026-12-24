@@ -11,7 +11,8 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 #[tokio::test]
 #[ignore = "re-executed by the parent, which kills it"]
 async fn serve_child() {
-    let home = PathBuf::from(std::env::var_os("NUNCHI_SERVE_HOME").unwrap());
+    let home = std::env::var_os("NUNCHI_SERVE_HOME").expect("only the parent test runs this");
+    let home = PathBuf::from(home);
     let client = Client::new(nunchi_core::socket_path(&home));
     let (app, _, token) = test_router(client, rest(POLICY)).await;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
