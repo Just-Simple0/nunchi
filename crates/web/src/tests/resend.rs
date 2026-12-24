@@ -246,6 +246,61 @@ async fn a_refused_send_is_not_remembered() {
 }
 
 #[tokio::test]
+async fn a_send_that_could_not_be_handed_over_is_not_remembered() {
+    let (mut daemon, web) = start().await;
+    daemon.stop().await;
+    let socket = daemon.socket();
+    for (prompt, other_version) in [("older daemon", true), ("no connection", false)] {
+        if other_version {
+            let reply = "{\"v\":2,\"body\":{\"type\":\"error\",\"data\":\"x\"}}\n";
+            answering(&socket, Some(reply));
+        } else {
+            // A plain file where the socket should be cannot be connected to.
+            std::fs::write(&socket, "").unwrap();
+        }
+        for _ in 0..2 {
+            let refused = elsewhere(&web, "helper", prompt).await;
+            assert!(!refused.sent && !refused.asks(), "{}", refused.body);
+            assert!(refused.body.contains("못\u{a0}보냈어"), "{}", refused.body);
+        }
+        std::fs::remove_file(&socket).unwrap();
+        daemon.restart().await;
+        assert!(elsewhere(&web, "helper", prompt).await.sent);
+        daemon.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_request_too_large_for_the_daemon_is_reported_as_too_long() {
+    let (daemon, web) = start().await;
+    // Fits the form, but each control character takes six bytes on the way to the daemon.
+    let agent = "\u{1}".repeat(200_000);
+    for _ in 0..2 {
+        let refused = elsewhere(&web, &agent, "once").await;
+        assert!(!refused.sent && !refused.asks(), "{}", refused.body);
+        let body = refused.body.replace('\u{a0}', " ");
+        assert!(
+            body.contains("너무 길어서 못 보냈어") && !body.contains("데몬"),
+            "{body}"
+        );
+    }
+    assert!(daemon.tasks().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_cut_answer_is_asked_about() {
+    for reply in ["", "{\"v\":3,\"body\":{\"ty"] {
+        let home = tempfile::tempdir().unwrap();
+        let socket = home.path().join("cut.sock");
+        answering(&socket, Some(reply));
+        let web = Web::start(socket).await;
+        web.log_in().await;
+        assert!(!elsewhere(&web, "helper", "once").await.sent);
+        assert!(elsewhere(&web, "helper", "once").await.asks(), "{reply:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_confirmation_makes_one_task_and_the_same_form_repeats_it() {
     let (daemon, web) = start().await;
     elsewhere(&web, "helper", "once").await;

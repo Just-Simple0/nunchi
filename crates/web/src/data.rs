@@ -20,7 +20,9 @@ impl From<Error> for Unavailable {
         match err {
             Error::DaemonUnavailable(_) => Self::NotRunning,
             Error::Remote(message) if message.starts_with(UNKNOWN_REQUEST_PREFIX) => Self::Outdated,
-            err @ Error::Protocol(_) => Self::Mismatch(err.to_string()),
+            err @ (Error::Protocol(_) | Error::VersionMismatch { .. }) => {
+                Self::Mismatch(err.to_string())
+            }
             other => Self::Other(other.to_string()),
         }
     }

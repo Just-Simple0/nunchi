@@ -34,7 +34,7 @@ const READ_TIME: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sent {
     Yes,
-    /// The connection broke after the request left, so the task may or may not exist.
+    /// The request left and no readable answer came back, so the task may or may not exist.
     Unknown,
 }
 
@@ -261,8 +261,8 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
                     lock(&sender).begin(&form, fingerprint, answered)?;
                     match sender.client.ask(&agent, &prompt).await {
                         Ok(_) => Ok((fingerprint, Sent::Yes)),
-                        // Refused before a task was recorded: the same form may be sent again.
-                        Err(err @ (Error::DaemonUnavailable(_) | Error::Remote(_))) => {
+                        // Certainly no task was recorded: the same form may be sent again.
+                        Err(err) if !err.is_outcome_unknown() => {
                             lock(&sender).refused(&form);
                             Err(Stop::Daemon(err))
                         }
@@ -300,6 +300,10 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
         Ok(Err(Stop::Full)) => views::full().into_response(),
         Ok(Err(Stop::Daemon(Error::DaemonUnavailable(_)))) => {
             views::send_failed("데몬이 꺼져 있어서 못 보냈어.", None).into_response()
+        }
+        Ok(Err(Stop::Daemon(Error::RequestTooLarge(_)))) => {
+            views::send_failed("내용이 너무 길어서 못 보냈어. 줄여서 다시 눌러 줘.", None)
+                .into_response()
         }
         Ok(Err(Stop::Daemon(err))) => views::send_refused(&err.to_string()).into_response(),
         // The task may have gone before the failure.
