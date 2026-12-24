@@ -263,6 +263,42 @@ pub struct HistoryQuery {
     pub exclude_kinds: Vec<EventKind>,
 }
 
+/// Which tasks to list, newest first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskQuery {
+    pub agent: Option<String>,
+    /// Keep tasks in any of these states; empty keeps every state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<TaskState>,
+    /// Clamped to 1..=200.
+    pub limit: u32,
+    /// The `next` cursor of the previous page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+}
+
+/// A task without its full prompt, result and error, so a page of rows stays small.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSummary {
+    pub id: String,
+    pub agent: String,
+    /// The first characters of the prompt.
+    pub preview: String,
+    pub state: TaskState,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+    /// Same meaning as [`Task::maybe_handled`].
+    pub maybe_handled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPage {
+    pub tasks: Vec<TaskSummary>,
+    /// Pass as `before` to get older tasks; `None` on the last page.
+    pub next: Option<String>,
+}
+
 /// How an agent's replies reach the hub.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

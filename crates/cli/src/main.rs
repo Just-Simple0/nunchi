@@ -43,6 +43,11 @@ enum Command {
     },
     /// Serve the MCP tools over stdio
     Mcp,
+    /// Serve the web dashboard on this computer
+    Web {
+        #[arg(long, default_value_t = nunchi_web::DEFAULT_PORT)]
+        port: u16,
+    },
     /// Keep the daemon and the agents' servers running as macOS LaunchAgents
     #[command(subcommand)]
     Service(service::Command),
@@ -192,6 +197,7 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<()> {
                 .await
                 .map_err(|err| anyhow::anyhow!(err))
         }
+        Command::Web { port } => Ok(nunchi_web::run(client, port).await?),
         Command::Agents => {
             for agent in client.agents().await? {
                 let caps = agent.capabilities;

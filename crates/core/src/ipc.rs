@@ -19,13 +19,16 @@ use tokio::task::JoinSet;
 
 use crate::hub::Hub;
 use crate::inbox::{Action, Outcome};
-use crate::model::{AgentInfo, Approval, Event, HistoryQuery, Route, Task};
+use crate::model::{AgentInfo, Approval, Event, HistoryQuery, Route, Task, TaskPage, TaskQuery};
 use crate::{Error, MAX_REPLY_BYTES, Result};
 
 pub const PROTOCOL_VERSION: u32 = 3;
 /// Longest single `wait`, so a client cannot hold a connection open forever.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
 pub(crate) const MAX_REQUEST_BYTES: usize = 1 << 20;
+/// Start of the error a daemon answers when it does not know the request, as an older
+/// build does for a newer one.
+pub const UNKNOWN_REQUEST_PREFIX: &str = "malformed request: unknown variant";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -43,6 +46,9 @@ pub enum Request {
         timeout_ms: u64,
     },
     History(HistoryQuery),
+    /// Added after protocol 3 shipped: an older daemon answers it with an
+    /// [`UNKNOWN_REQUEST_PREFIX`] error and keeps serving the other requests.
+    Tasks(TaskQuery),
     Inbox {
         agent: String,
         action: Action,
@@ -72,6 +78,7 @@ pub enum Reply {
     Agents(Vec<AgentInfo>),
     Task(Task),
     History(Vec<Event>),
+    Tasks(TaskPage),
     Inbox(Outcome),
     Approvals(Vec<Approval>),
     Routes(Vec<Route>),
@@ -211,6 +218,7 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
         let message = match reply {
             Reply::History(_) => Error::HistoryTooLarge.to_string(),
             Reply::Task(_)
+            | Reply::Tasks(_)
             | Reply::Inbox(_)
             | Reply::Agents(_)
             | Reply::Approvals(_)
@@ -250,6 +258,7 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             hub.wait(&task_id, timeout).await.map(Reply::Task)
         }
         Request::History(query) => hub.history(&query).await.map(Reply::History),
+        Request::Tasks(query) => hub.tasks(query).await.map(Reply::Tasks),
         Request::Inbox { agent, action } => hub.inbox(agent, action).await.map(Reply::Inbox),
         Request::Approvals { all } => hub.approvals(!all).await.map(Reply::Approvals),
         Request::Routes {} => hub.routes().await.map(Reply::Routes),
@@ -328,6 +337,13 @@ impl Client {
     pub async fn history(&self, query: HistoryQuery) -> Result<Vec<Event>> {
         match self.call(&Request::History(query)).await? {
             Reply::History(events) => Ok(events),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn tasks(&self, query: TaskQuery) -> Result<TaskPage> {
+        match self.call(&Request::Tasks(query)).await? {
+            Reply::Tasks(page) => Ok(page),
             other => Err(unexpected(&other)),
         }
     }

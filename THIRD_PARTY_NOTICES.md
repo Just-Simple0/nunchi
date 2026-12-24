@@ -61,6 +61,27 @@ SOFTWARE.
 - 출처: https://github.com/uezo/dots-bridge, 커밋 `46010a7` (MIT)
 - Dots의 실행 의존성이야. 별도 프로세스로 실행하고 코드는 저장소에 옮겨 넣지 않아(벤더링 안 함).
 
+## htmx
+
+- Source: https://github.com/bigskysoftware/htmx, npm `htmx.org` 2.0.11 (0BSD)
+- Vendored unmodified as `crates/web/src/assets/htmx.min.js` (`dist/htmx.min.js`,
+  SHA-256 `d6fdc75f204e6bdefa99b69bf1e6d4ac69b8a364f77929f45c13476b4000f717`).
+
+```
+Zero-Clause BSD
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE
+FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY
+DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
+AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT
+OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+```
+
 ## Not used
 
 - puyokura/pickle-cli is AGPL-licensed. nunchi copies none of its code.

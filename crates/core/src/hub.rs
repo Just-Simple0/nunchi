@@ -11,7 +11,8 @@ use tokio::time::Instant;
 use crate::inbox::{Action, Outcome};
 use crate::ledger::{BlockSignal, Ledger, PendingBlock, now_ms};
 use crate::model::{
-    AgentInfo, Approval, BlockSource, Event, HistoryQuery, Route, RouteBlock, Task, Transport,
+    AgentInfo, Approval, BlockSource, Event, HistoryQuery, Route, RouteBlock, Task, TaskPage,
+    TaskQuery, Transport,
 };
 use crate::provider::{
     EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, StateStore,
@@ -217,6 +218,12 @@ impl Hub {
         let query = query.clone();
         self.ledger
             .blocking(move |ledger| ledger.history(&query))
+            .await
+    }
+
+    pub async fn tasks(&self, query: TaskQuery) -> Result<TaskPage> {
+        self.ledger
+            .blocking(move |ledger| ledger.tasks(&query))
             .await
     }
 

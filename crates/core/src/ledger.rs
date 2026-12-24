@@ -8,6 +8,7 @@ mod migration_tests;
 mod routes;
 pub(crate) use routes::{BlockSignal, PendingBlock, display_text};
 mod state;
+mod tasks;
 
 use std::collections::BTreeMap;
 use std::path::Path;

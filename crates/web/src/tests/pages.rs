@@ -1,0 +1,233 @@
+use std::path::Path;
+
+use nunchi_core::model::TaskState;
+use nunchi_core::provider::ProviderEvent;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+
+use super::harness::{Daemon, HOSTILE, Web};
+use crate::views::query_value;
+
+async fn logged_in() -> (Daemon, Web) {
+    let daemon = Daemon::start().await;
+    let web = Web::start(daemon.socket()).await;
+    web.log_in().await;
+    (daemon, web)
+}
+
+#[tokio::test]
+async fn agent_and_user_text_is_only_ever_text() {
+    let (daemon, web) = logged_in().await;
+    let answered = daemon.ask("helper", HOSTILE).await;
+    daemon.record(&answered.id, ProviderEvent::Progress(HOSTILE.into()));
+    daemon.record(&answered.id, ProviderEvent::Reply(HOSTILE.into()));
+    let failed = daemon.ask(HOSTILE, HOSTILE).await;
+    daemon.record(&failed.id, ProviderEvent::Failed(HOSTILE.into()));
+    let waiting = daemon.ask(HOSTILE, HOSTILE).await;
+    daemon.approval(&waiting, HOSTILE, HOSTILE, HOSTILE);
+    // The daemon refuses a hostile id here, but keeps any reason text.
+    daemon
+        .client()
+        .disable_route("helper", r#"<script>alert(1)</script>"'><img src=x>"#)
+        .await
+        .unwrap();
+
+    let hostile = query_value(HOSTILE);
+    let mut paths = vec![
+        "/chat".to_owned(),
+        "/part/chat".to_owned(),
+        format!("/chat?agent={hostile}"),
+        format!("/part/chat?agent={hostile}"),
+        format!("/part/nav?at=agent&agent={hostile}"),
+        "/part/agents".to_owned(),
+        "/tasks".to_owned(),
+        format!("/tasks?filter={hostile}&before={hostile}"),
+        "/part/tasks".to_owned(),
+        "/approvals".to_owned(),
+        "/part/approvals?all=true".to_owned(),
+        format!("/search?q={hostile}"),
+        format!("/task?id={hostile}"),
+    ];
+    for task in [&answered, &failed, &waiting] {
+        paths.push(format!("/task?id={}", task.id));
+        paths.push(format!("/part/task?id={}", task.id));
+    }
+    let mut bodies = Vec::new();
+    for path in &paths {
+        bodies.push((path.clone(), web.page(path).await));
+    }
+    let form = web.form().await;
+    let refused = web.send(&form, &format!("no {HOSTILE}"), "x").await;
+    bodies.push(("send".into(), refused.text().await.unwrap()));
+    for (path, body) in &bodies {
+        for raw in [
+            "<script>alert",
+            "<img src=x",
+            "<div hx-get=\"/evil",
+            "\"'><",
+        ] {
+            assert!(!body.contains(raw), "{path} has {raw}");
+        }
+    }
+    // The text is there, escaped, so the checks above are not passing on empty pages.
+    for path in [
+        "/part/chat",
+        "/part/tasks",
+        "/part/approvals?all=true",
+        "send",
+    ] {
+        let body = &bodies.iter().find(|(p, _)| p == path).unwrap().1;
+        assert!(body.contains("&lt;script&gt;alert(1)"), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn approval_content_stays_on_the_approvals_page_and_its_task() {
+    let (daemon, web) = logged_in().await;
+    let task = daemon.ask("helper", "buy it").await;
+    daemon.approval(&task, "key-1", "code 482913 please", "option-771");
+    for path in ["/approvals".to_owned(), format!("/task?id={}", task.id)] {
+        let body = web.page(&path).await;
+        assert!(
+            body.contains("482913") && body.contains("option-771"),
+            "{path}"
+        );
+        // Nothing on the page answers.
+        assert!(
+            !body.contains("<form") && !body.contains("<button"),
+            "{path}"
+        );
+    }
+    for path in [
+        "/chat",
+        "/chat?agent=helper",
+        "/tasks",
+        "/search?q=482913",
+        "/search?q=key-1",
+    ] {
+        let body = web.page(path).await;
+        assert!(!body.contains("code 482913 please"), "{path}");
+        assert!(!body.contains("option-771"), "{path}");
+    }
+    assert!(web.page("/search?q=482913").await.contains("결과 0개"));
+}
+
+#[tokio::test]
+async fn shows_route_blocks_slow_agents_and_possibly_handled_failures() {
+    let (daemon, web) = logged_in().await;
+    let lost = daemon.lost_task("call the shop").await;
+    assert_eq!(lost.state, TaskState::Failed);
+    assert!(lost.maybe_handled);
+    daemon
+        .client()
+        .disable_route("helper", "account warning")
+        .await
+        .unwrap();
+    let mailbox = web.page("/chat?agent=mailbox").await;
+    assert!(mailbox.contains("답이 늦을 수 있어"));
+    for path in [
+        "/part/chat".to_owned(),
+        "/part/tasks".to_owned(),
+        format!("/part/task?id={}", lost.id),
+    ] {
+        let body = web.page(&path).await;
+        assert!(
+            body.contains("했을 수 있어") || body.contains("처리 여부 확인"),
+            "{path}"
+        );
+    }
+    let helper = web.page("/chat?agent=helper").await;
+    assert!(helper.contains("account warning") && helper.contains("경로가 꺼졌어"));
+}
+
+#[tokio::test]
+async fn filters_tasks_by_state() {
+    let (daemon, web) = logged_in().await;
+    daemon.ask("helper", "still-open").await;
+    let done = daemon.ask("helper", "all-done").await;
+    daemon.record(&done.id, ProviderEvent::Reply("ok".into()));
+    let completed = web.page("/part/tasks?filter=completed").await;
+    assert!(completed.contains("all-done") && !completed.contains("still-open"));
+}
+
+#[tokio::test]
+async fn a_reply_over_the_ipc_limit_shows_fewer_messages() {
+    let (daemon, web) = logged_in().await;
+    let task = daemon.ask("helper", "big").await;
+    // Each byte becomes six in the reply, so three of these cannot travel together.
+    for n in 0..3 {
+        daemon.record(
+            &task.id,
+            ProviderEvent::Progress(format!("part-{n}{}", "\u{1}".repeat(1 << 20))),
+        );
+    }
+    let chat = web.page("/part/chat").await;
+    assert!(chat.contains("part-2") && !chat.contains("part-0"));
+}
+
+#[tokio::test]
+async fn says_when_the_daemon_is_gone_and_recovers() {
+    let (mut daemon, web) = logged_in().await;
+    daemon.stop().await;
+    assert!(web.page("/chat").await.contains("데몬이 꺼져 있어"));
+    assert!(
+        web.page("/part/nav?at=chat")
+            .await
+            .contains("데몬이 꺼져 있어")
+    );
+    for path in [
+        "/part/chat",
+        "/part/tasks",
+        "/part/approvals",
+        "/part/agents",
+    ] {
+        // 503 makes the page keep what it already shows.
+        assert_eq!(web.get(path).send().await.unwrap().status(), 503, "{path}");
+    }
+    daemon.restart().await;
+    assert_eq!(web.get("/part/chat").send().await.unwrap().status(), 200);
+}
+
+/// A daemon from before the task list: it answers what it knows and refuses the rest the
+/// way the real one does.
+async fn old_daemon(socket: &Path, refusal: String) {
+    let listener = UnixListener::bind(socket).unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read, mut write) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(read).read_line(&mut line).await.unwrap();
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let body = match request["body"]["op"].as_str().unwrap() {
+                "tasks" => refusal.clone(),
+                op => serde_json::json!({"type": op, "data": []}).to_string(),
+            };
+            let reply = format!("{{\"v\":{},\"body\":{body}}}\n", request["v"]);
+            write.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+}
+
+#[tokio::test]
+async fn an_older_daemon_is_reported_not_crashed_on() {
+    let daemon = Daemon::start().await;
+    // What a daemon answers to a request it does not know, taken from the real one.
+    let mut stream = UnixStream::connect(daemon.socket()).await.unwrap();
+    let request = format!(
+        "{{\"v\":{},\"body\":{{\"op\":\"from_the_future\"}}}}\n",
+        nunchi_core::ipc::PROTOCOL_VERSION
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).await.unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("old.sock");
+    old_daemon(&socket, reply["body"].to_string()).await;
+    let web = Web::start(socket).await;
+    web.log_in().await;
+    for path in ["/tasks", "/chat"] {
+        assert!(web.page(path).await.contains("데몬이 이전 버전"), "{path}");
+    }
+}
