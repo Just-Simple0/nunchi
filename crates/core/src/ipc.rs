@@ -422,6 +422,15 @@ impl Client {
         BufReader::new(read.take(const { MAX_REPLY_BYTES as u64 }))
             .read_line(&mut line)
             .await?;
+        // Every reply ends its line; without that the connection closed early, which says
+        // nothing about the protocol the daemon speaks.
+        if !line.ends_with('\n') {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the daemon closed the connection before a complete reply",
+            )
+            .into());
+        }
         let envelope: Envelope<&RawValue> = serde_json::from_str(&line).map_err(protocol_error)?;
         if envelope.v != PROTOCOL_VERSION {
             return Err(Error::Protocol(format!(

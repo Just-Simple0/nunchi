@@ -258,3 +258,28 @@ async fn stale_socket_is_reclaimed_but_shutdown_preserves_a_replacement() {
     assert!(socket.try_exists().unwrap());
     drop(replacement);
 }
+
+#[tokio::test]
+async fn a_reply_cut_short_is_a_lost_connection_not_another_protocol() {
+    for reply in ["", "{\"v\":"] {
+        let home = tempfile::tempdir().unwrap();
+        let socket = home.path().join("cut.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let daemon = async {
+            let (read, mut write) = listener.accept().await.unwrap().0.into_split();
+            let mut request = String::new();
+            BufReader::new(read).read_line(&mut request).await.unwrap();
+            write.write_all(reply.as_bytes()).await.unwrap();
+        };
+        let client = Client::new(socket.clone());
+        let (answer, ()) = timeout(Duration::from_secs(10), async {
+            tokio::join!(client.ask("pickle", "once"), daemon)
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(&answer, Err(Error::Io(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof),
+            "{answer:?}"
+        );
+    }
+}

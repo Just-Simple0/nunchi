@@ -157,10 +157,12 @@ function heard(xhr, outcome) {
   showBanner();
 }
 
-// The id of a form whose send has no answer yet, with a digest of what it sent. It is kept
-// for this tab so that a browser that brings that text back after leaving cannot hand the
-// task over a second time. Other text is a draft that was never sent.
+// Sends without a confirmed answer: the form id each went out under, with a digest of its
+// text. Every tab of this dashboard shares them and they outlive a tab, so that neither
+// coming back, reloading nor typing the text again hands the task over twice unnoticed.
 const UNANSWERED = "nunchi-unanswered";
+// As many forms as the server remembers. It warns about an older one by itself.
+const KEPT = 256;
 
 function digest(text) {
   let hash = 0;
@@ -168,13 +170,34 @@ function digest(text) {
   return hash;
 }
 
-addEventListener("pageshow", () => {
+const unanswered = () => JSON.parse(localStorage.getItem(UNANSWERED) ?? "{}");
+const remember = (entries) =>
+  localStorage.setItem(UNANSWERED, JSON.stringify(Object.fromEntries(entries.slice(-KEPT))));
+
+/** Gives a box holding unanswered text the id it was sent with, so that pressing again
+ * repeats that send instead of making a second task. Other text gets its own id back. */
+function adopt() {
   const form = document.getElementById("composer");
-  const [id, sent] = JSON.parse(sessionStorage.getItem(UNANSWERED) ?? "[]");
-  if (!form || !id || form.elements.form.value === id) return;
-  if (digest(form.elements.prompt.value) !== sent) return;
-  form.elements.form.value = id;
-  complain("이 글은 이미 보냈을_수_있어. 다시_눌러도 두_번_보내지_않아.");
+  if (!form) return;
+  const field = form.elements.form;
+  const sent = digest(form.elements.prompt.value);
+  const all = unanswered();
+  if (all[field.value] === sent) return;
+  const id = Object.keys(all).find((id) => all[id] === sent);
+  if (id) {
+    field.dataset.own ??= field.value;
+    field.value = id;
+    complain("이 글은 이미 보냈을_수_있어. 다시_눌러도 두_번_보내지_않아.");
+  } else if (field.dataset.own) {
+    field.value = field.dataset.own;
+    delete field.dataset.own;
+    document.getElementById("send-result").textContent = "";
+  }
+}
+
+addEventListener("pageshow", adopt);
+document.addEventListener("input", (event) => {
+  if (event.target.id === "prompt") adopt();
 });
 
 let sentText = null;
@@ -185,9 +208,8 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   if (element.hasAttribute("data-poll") && document.hidden) event.preventDefault();
   if (element.id === "composer") {
     sentText = element.elements.prompt.value;
-    sessionStorage.setItem(
-      UNANSWERED,
-      JSON.stringify([element.elements.form.value, digest(sentText)]),
+    remember(
+      Object.entries({ ...unanswered(), [element.elements.form.value]: digest(sentText) }),
     );
     document.getElementById("send-result").textContent = "보내는 중…";
     // Not `disabled`: that would drop the focus. htmx drops a second submit by itself.
@@ -234,8 +256,10 @@ document.addEventListener("htmx:afterRequest", ({ detail }) => {
   const status = xhr.status;
   if (element.id === "composer") {
     element.querySelector("button").removeAttribute("aria-disabled");
-    if (status === 200) sessionStorage.removeItem(UNANSWERED);
-    else if (status) {
+    if (status === 200 && !xhr.getResponseHeader("nunchi-unconfirmed")) {
+      const sent = detail.requestConfig.parameters.form;
+      remember(Object.entries(unanswered()).filter(([id]) => id !== sent));
+    } else if (status && status !== 200) {
       // Unanswered is not refused: the daemon may still take the task.
       complain(status === 504 ? "보냈는지 확인하지 못했어. 작업_목록을 먼저 확인해." : "못_보냈어.");
     }

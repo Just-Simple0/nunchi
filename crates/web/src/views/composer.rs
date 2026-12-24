@@ -91,12 +91,17 @@ pub(crate) fn sent(outcome: Sent, fresh: Option<&str>) -> Response {
             },
         )
             .into_response(),
-        Sent::Unknown => html! {
+        Sent::Unknown => unconfirmed(html! {
             span class="error-text" { (bind("보냈는지 확인하지 못했어. 작업 목록을 먼저 확인해.")) }
             @if let Some(fresh) = fresh { (next_form(fresh)) }
-        }
-        .into_response(),
+        }),
     }
+}
+
+/// Marks an answer about a send whose outcome is not known, so that the page goes on
+/// remembering what was sent.
+pub(crate) fn unconfirmed(markup: Html) -> Response {
+    ([("nunchi-unconfirmed", "true")], markup).into_response()
 }
 
 /// The daemon answered and did not take the task.

@@ -58,6 +58,11 @@ impl Forms {
         Ok(id)
     }
 
+    #[cfg(test)]
+    pub(crate) fn issued(&self) -> usize {
+        self.cells.len()
+    }
+
     fn find(&self, id: &str) -> Option<Cell> {
         self.cells
             .iter()
@@ -125,7 +130,11 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
                 views::sent(sent, fresh.as_deref()).into_response()
             } else {
                 // Edited after a lost answer: the box keeps the text that was not sent.
-                views::send_failed(not_sent(sent), fresh.as_deref()).into_response()
+                let answer = views::send_failed(not_sent(sent), fresh.as_deref());
+                match sent {
+                    Sent::Yes => answer.into_response(),
+                    Sent::Unknown => views::unconfirmed(answer),
+                }
             }
         }
         Ok(Err(Error::DaemonUnavailable(_))) => {

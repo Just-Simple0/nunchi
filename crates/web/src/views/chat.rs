@@ -67,6 +67,12 @@ async fn read(app: &App, agent: Option<&str>) -> Result<Chat, Unavailable> {
 
 pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<ChatQuery>) -> Response {
     let agent = query.agent.as_deref();
+    let base = &app.secrets.base;
+    let filter = agent.map_or_else(String::new, |id| format!("?agent={}", query_value(id)));
+    let agents = app.client.agents().await.ok();
+    let log = log(&app, agent).await;
+    // Only now that the daemon has answered: a page that keeps asking a silent daemon must
+    // not push out the ids of forms whose sends are still unanswered.
     let form = app
         .forms
         .lock()
@@ -75,10 +81,6 @@ pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<ChatQu
     let Ok(form) = form else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let base = &app.secrets.base;
-    let filter = agent.map_or_else(String::new, |id| format!("?agent={}", query_value(id)));
-    let agents = app.client.agents().await.ok();
-    let log = log(&app, agent).await;
     let body = html! {
         div id="live" class="log" data-poll data-stick data-read[log.is_ok()]
             hx-get={ (base) "/part/chat" (filter) } hx-trigger="every 3s, refresh" hx-swap="innerHTML" {

@@ -249,6 +249,13 @@ async fn only_a_daemon_that_is_off_is_called_off() {
     assert_eq!(chat.headers()["nunchi-unread"], "true");
     let nav = web.get("/part/nav?at=chat").send().await.unwrap();
     assert_eq!(nav.headers()["nunchi-unread"], "true");
+    // An error the daemon reports, or a connection it drops, is not another build of it.
+    assert!(!web.page("/part/chat").await.contains("nunchi web"));
+    let dropped = home.path().join("dropped.sock");
+    answering(&dropped, Some(""));
+    let cut = Web::start(dropped).await;
+    cut.log_in().await;
+    assert!(!cut.page("/part/chat").await.contains("nunchi web"));
     // Nothing on a page drawn from a failed read counts as read.
     for path in [
         "/chat",
@@ -304,6 +311,8 @@ async fn a_daemon_that_never_answers_is_reported_as_such() {
         assert_eq!(response.status(), 504, "{path}");
     }
     let page = web.get("/chat").send().await.unwrap().text().await.unwrap();
+    // No form id is spent on a page that was never shown.
+    assert_eq!(web.app.forms.lock().unwrap().issued(), 0);
     // A page that could not be drawn asks again by itself; a region gets only a notice.
     assert!(page.contains("<main>") && page.contains(r#"http-equiv="refresh""#));
     let part = web
@@ -329,6 +338,15 @@ async fn another_build_of_the_daemon_is_named_with_what_to_do() {
     web.log_in().await;
     let body = web.page("/part/chat").await;
     assert!(body.contains("nunchi web") && body.contains("nunchi daemon"));
+    assert_warns_of_a_restart(&body);
+}
+
+fn assert_warns_of_a_restart(body: &str) {
+    let risk = body.split_once(r#"<p class="restart-risk">"#);
+    assert!(
+        risk.is_some_and(|(_, rest)| rest.contains("끊길")),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -414,6 +432,8 @@ async fn an_older_daemon_is_reported_not_crashed_on() {
     let web = Web::start(socket).await;
     web.log_in().await;
     for path in ["/tasks", "/chat"] {
-        assert!(web.page(path).await.contains("데몬이 이전 버전"), "{path}");
+        let page = web.page(path).await;
+        assert!(page.contains("데몬이 이전 버전"), "{path}");
+        assert_warns_of_a_restart(&page);
     }
 }

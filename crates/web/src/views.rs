@@ -26,7 +26,7 @@ use crate::data::Unavailable;
 use crate::send::{MAX_FORM_BYTES, send};
 use crate::{App, guard};
 
-pub(crate) use composer::{send_failed, send_refused, sent};
+pub(crate) use composer::{send_failed, send_refused, sent, unconfirmed};
 
 pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
     let private = Router::new()
@@ -118,12 +118,17 @@ fn command(line: &str) -> Html {
 /// Restarting is not safe advice by itself: a daemon that is only slow may be doing work.
 const RESTART_CUTS_WORK: &str = "다시 켜면 진행 중인 일이 끊길 수 있어.";
 
+/// Belongs under every notice that advises restarting the daemon.
+fn restart_risk() -> Html {
+    html! { p class="restart-risk" { (bind(RESTART_CUTS_WORK)) } }
+}
+
 /// What a polled region shows when the daemon takes its request and never answers.
 pub(crate) fn silent_notice() -> Html {
     html! {
         div class="notice error" role="alert" {
             p { (bind("데몬이 답하지 않아. 답하면 이어서 보여 줄게.")) }
-            p { (bind(RESTART_CUTS_WORK)) }
+            (restart_risk())
         }
     }
 }
@@ -139,7 +144,7 @@ pub(crate) fn silent_page() -> Html {
                 main {
                     h1 { "답이 없어" }
                     p { (bind("데몬이 답하지 않아. 몇 초마다 다시 시도해.")) }
-                    p { (bind(RESTART_CUTS_WORK)) }
+                    (restart_risk())
                 }
             }
         }
@@ -242,13 +247,17 @@ fn unavailable(why: &Unavailable) -> Html {
             Unavailable::NotRunning => p class="notice error" role="alert" data-daemon-off {
                 "데몬이 꺼져 있어. 터미널에서 " (command("nunchi daemon")) (bind("을 켜면 이어서 보여 줄게."))
             },
-            Unavailable::Outdated => p class="notice error" role="alert" {
-                (bind("데몬이 이전 버전이라 이 화면을 못 보여 줘. 새로 빌드한 "))
-                (command("nunchi daemon")) "으로 다시\u{a0}켜."
+            Unavailable::Outdated => div class="notice error" role="alert" {
+                p {
+                    (bind("데몬이 이전 버전이라 이 화면을 못 보여 줘. 새로 빌드한 "))
+                    (command("nunchi daemon")) "으로 다시\u{a0}켜."
+                }
+                (restart_risk())
             },
             Unavailable::Mismatch(message) => div class="notice error" role="alert" {
                 p { (bind("데몬에서 읽지 못했어.")) }
                 p { (command("nunchi web")) "과 " (command("nunchi daemon")) (bind("을 같은 빌드로 맞춰 줘.")) }
+                (restart_risk())
                 (recorded("오류 내용 (원문)", message))
             },
             Unavailable::Other(message) => div class="notice error" role="alert" {
