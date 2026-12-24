@@ -2,8 +2,11 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::{Errno, retry_on_intr};
 use rustix::termios::{
-    LocalModes, OptionalActions, SpecialCodeIndex, Termios, tcgetattr, tcsetattr,
+    LocalModes, OptionalActions, QueueSelector, SpecialCodeIndex, Termios, tcflush, tcgetattr,
+    tcsetattr,
 };
 
 use crate::LoginError;
@@ -19,12 +22,32 @@ fn set_read(mode: &mut Termios, min: u8, time: u8) -> Result<(), LoginError> {
     tcsetattr(io::stdin(), OptionalActions::Now, mode).map_err(|_| terminal_error())
 }
 
+/// Throws input away until none arrives for a tenth of a second. A terminal queues only about a
+/// kilobyte, so the end of a long paste keeps arriving after a single flush.
+fn discard_input() {
+    let stdin = io::stdin();
+    let quiet = Timespec {
+        tv_sec: 0,
+        tv_nsec: 100_000_000,
+    };
+    while retry_on_intr(|| tcflush(&stdin, QueueSelector::IFlush)).is_ok() {
+        let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+        match poll(&mut fds, Some(&quiet)) {
+            // Anything besides `IN` means the terminal is gone.
+            Ok(1..) if fds[0].revents() == PollFlags::IN => {}
+            Err(Errno::INTR) => {}
+            _ => return,
+        }
+    }
+}
+
 struct Restore(Termios);
 
 impl Drop for Restore {
     fn drop(&mut self) {
-        // `Flush` discards unread input in the same step that turns echo back on.
-        if tcsetattr(io::stdin(), OptionalActions::Flush, &self.0).is_err() {
+        // Whatever failed, echo comes back only once the paste has stopped arriving.
+        discard_input();
+        if retry_on_intr(|| tcsetattr(io::stdin(), OptionalActions::Flush, &self.0)).is_err() {
             eprintln!("terminal restore failed; run `stty sane`");
         }
         eprintln!();
