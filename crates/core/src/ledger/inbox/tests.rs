@@ -4,6 +4,7 @@ use crate::inbox::Answer;
 use crate::ledger::{SCHEMA_V1, SCHEMA_V2, insert_task};
 use crate::model::{EventKind, HistoryQuery, Transport};
 
+mod receipts;
 mod redelivery;
 
 #[test]
@@ -36,12 +37,16 @@ const POLICY: Policy = Policy {
 };
 
 fn reply(id: &str, lease: Option<&str>, key: &str) -> Action {
+    reply_with(id, lease, key, key != "progress", "답변")
+}
+
+fn reply_with(id: &str, lease: Option<&str>, key: &str, is_final: bool, text: &str) -> Action {
     Action::Reply {
         id: id.into(),
         lease: lease.map(str::to_owned),
         answer: Answer {
-            text: "답변".into(),
-            is_final: key != "progress",
+            text: text.into(),
+            is_final,
             idempotency_key: key.into(),
         },
     }
@@ -60,7 +65,13 @@ fn replay_keeps_original_state_after_reply_limit_shrinks() {
     let progress = reply(&id, None, "progress");
     assert!(matches!(
         ledger.inbox("a", POLICY, progress.clone()).unwrap(),
-        (Outcome::Replied(TaskState::Working), true)
+        (
+            Outcome::Replied {
+                state: TaskState::Working,
+                replayed: false
+            },
+            true
+        )
     ));
     let smaller = Policy {
         max_reply_bytes: 5,
@@ -73,7 +84,13 @@ fn replay_keeps_original_state_after_reply_limit_shrinks() {
     let before = ledger.history(&query).unwrap();
     assert!(matches!(
         ledger.inbox("a", smaller, progress).unwrap(),
-        (Outcome::Replied(TaskState::Working), false)
+        (
+            Outcome::Replied {
+                state: TaskState::Working,
+                replayed: true
+            },
+            false
+        )
     ));
     assert!(matches!(
         ledger.inbox("a", smaller, reply(&id, None, "new")).unwrap(),
@@ -132,7 +149,10 @@ fn progress_renews_lease_and_old_holder_cannot_answer_after_reclaim() {
     };
     assert!(matches!(
         at(1000, reply(id, None, "progress")),
-        Outcome::Replied(TaskState::Working)
+        Outcome::Replied {
+            state: TaskState::Working,
+            replayed: false
+        }
     ));
     assert!(matches!(at(600_000, Action::Count), Outcome::Count(0)));
     assert!(matches!(at(601_000, Action::Count), Outcome::Count(1)));
@@ -151,7 +171,10 @@ fn progress_renews_lease_and_old_holder_cannot_answer_after_reclaim() {
     }
     assert!(matches!(
         at(601_003, reply(id, Some(&new), "done")),
-        Outcome::Replied(TaskState::Completed)
+        Outcome::Replied {
+            state: TaskState::Completed,
+            replayed: false
+        }
     ));
     let events = ledger
         .history(&HistoryQuery {
@@ -214,17 +237,35 @@ async fn restart_preserves_live_claim_and_original_receipts() {
     ));
     assert!(matches!(
         ledger.inbox("a", POLICY, done.clone()).unwrap(),
-        (Outcome::Replied(TaskState::Completed), true)
+        (
+            Outcome::Replied {
+                state: TaskState::Completed,
+                replayed: false
+            },
+            true
+        )
     ));
     drop(ledger);
     let ledger = Ledger::open(&path).unwrap();
     assert!(matches!(
         ledger.inbox("a", POLICY, progress).unwrap(),
-        (Outcome::Replied(TaskState::Working), false)
+        (
+            Outcome::Replied {
+                state: TaskState::Working,
+                replayed: true
+            },
+            false
+        )
     ));
     assert!(matches!(
         ledger.inbox("a", POLICY, done).unwrap(),
-        (Outcome::Replied(TaskState::Completed), false)
+        (
+            Outcome::Replied {
+                state: TaskState::Completed,
+                replayed: true
+            },
+            false
+        )
     ));
     assert!(matches!(
         ledger.inbox("a", POLICY, Action::Claim(id)).unwrap().0,

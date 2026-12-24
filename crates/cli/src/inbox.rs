@@ -25,6 +25,7 @@ use axum::{
 use nunchi_core::config::Config;
 use nunchi_core::inbox::{Action, Outcome};
 use nunchi_core::ipc::Client;
+use nunchi_core::model::TaskState;
 use nunchi_providers::inbox::{FrontEnd, Settings};
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -41,6 +42,7 @@ const MAX_IN_FLIGHT: usize = 8;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const DAEMON_TIMEOUT: Duration = Duration::from_secs(5);
 const CLAIM_BODY_LIMIT: usize = 1024;
+const KEY_REUSED: &str = "the reply was not recorded: this idempotency_key was already used for the other kind of reply (progress or final); send it again with a new idempotency_key and the same lease. If the lease is refused as not current, claim the task again and send the answer you already have without repeating the work; stop if the claim is refused too";
 
 #[derive(clap::Subcommand)]
 pub(super) enum Command {
@@ -108,8 +110,9 @@ impl Inbox {
 }
 
 /// The task text as the agent sees it, headed by where it came from and what needs approval.
-fn delegated(approval: &str, claims: u32, text: &str) -> String {
-    let warning = if claims >= 2 {
+fn delegated(approval: &str, state: TaskState, claims: u32, text: &str) -> String {
+    // While a task waits in the queue, every claim it has is an earlier delivery.
+    let warning = if claims >= 2 || (claims == 1 && state == TaskState::Submitted) {
         "\n이전에 수령한 작업입니다. 통화·메시지 발송·예약·결제 내역을 먼저 확인하고 이미 처리한 일은 반복하지 마세요."
     } else {
         ""

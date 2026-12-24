@@ -23,7 +23,7 @@
    잠든 동안 수령하지 못하는 게 큰 불편이 되면 그때 Worker를 다시 검토해.
 2. **인증: OAuth 대신 고정 Bearer 토큰.** 커스텀 커넥터는 요청 헤더에 고정 자격 증명을 넣을 수 있고 Free~Enterprise 모든 플랜에서 돼.
    duet-bridge는 OAuth 서버를 직접 돌리지만, 사용자가 한 명인 nunchi에는 필요 없어. 기존 inbox 토큰·Keychain·속도 제한을 그대로 써.
-3. **구현: P2b inbox를 재사용하고 MCP 입구만 더해.** 원장, 리스, 멱등 키, 만료 규칙은 바꾸지 않아.
+3. **구현: P2b inbox를 재사용하고 MCP 입구만 더해.** 원장, 리스, 멱등 키, 만료 규칙은 REST와 같이 써.
 4. **순서: 스파이크를 먼저 해.** Duet의 배경 확인이 커스텀 커넥터를 쓰는지는 duet-bridge README도 "may or may not"이라고 적었어. 7절 1단계에서 확인해.
 
 ## 1. 구조
@@ -62,7 +62,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
 |---|---|---|---|
 | `list_tasks` | 없음 | 대기 작업 최대 31개(ID, 시각, 64자 미리보기) | 변화 없음 |
 | `claim_task` | `task_id` | 본문 전체, `lease`, 만료 시각, 수령 횟수 | `delivered`, `working` |
-| `reply_task` | `task_id`, `lease`, `text`, `final`, `idempotency_key` | 새 상태 | `final=false`는 `progress`, `true`는 `reply`와 `completed` |
+| `reply_task` | `task_id`, `lease`, `text`, `final`, `idempotency_key` | `state`와 `replayed`(`true`면 이미 기록된 키라 새로 기록하지 않았고 리스도 그대로야) | `final=false`는 `progress`, `true`는 `reply`와 `completed` |
 
 - REST는 claim과 본문 조회가 따로지만 여기서는 `claim_task` 하나가 둘 다 해. 호출이 적을수록 Duet이 중간에 멈출 일이 줄어.
 - `lease`는 항상 필수야. REST처럼 첫 수령 때 생략할 수 없어.
@@ -94,7 +94,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
 
 ## 5. 연결 절차 (사람이 1회)
 1. `nunchi inbox token duet | pbcopy`로 토큰을 만들어 클립보드에 넣어. Keychain service `nunchi`, account `inbox-duet`에 저장돼.
-2. `nunchi inbox serve duet`을 띄우고 Funnel에 경로를 추가해.
+2. `nunchi inbox serve duet`을 띄우고 Funnel에 경로를 추가해. nunchi를 새로 빌드하면 데몬과 `serve`를 같은 빌드로 함께 다시 시작해.
    ```sh
    tailscale funnel --bg --set-path=/duet http://127.0.0.1:8788/duet
    tailscale funnel status
@@ -118,7 +118,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
   남은 위험: 이 제한은 nunchi 프로세스만 지켜. 인터넷에서 헤더를 천천히 보내는 연결은 tailscaled에 쌓여.
   tailscale 1.106.7 소스(`ipn/ipnlocal/serve.go`)의 해당 `http.Server`에는 헤더 타임아웃이 없고, Tailscale의 Funnel 중계 서버가 막아 주는지는 확인하지 못했어.
   serve 로그에 401·429가 갑자기 늘거나 응답이 느려지면 공격을 의심하고 Funnel 경로를 닫아. 연결 제한에 걸려 끊긴 연결은 로그에 남지 않아.
-  이 제한을 넣은 뒤 Funnel을 거친 왕복은 아직 확인하지 않았어. 상시로 열기 전에 Duet에게 작업 목록을 한 번 확인하게 해 봐.
+  2026-12-24에 이 제한을 병합한 뒤(`986cac2`) 운영 홈에서 Duet이 Funnel을 거쳐 작업 목록을 조회했고, 요청 3건 모두 인증을 통과해 200이었어. 수령과 답변은 그때 다시 해 보지 않았어.
   아래 포트 선점과 재부팅 주의는 그대로 지켜.
 - **프롬프트 주입, 양방향:**
   - Duet은 메일과 웹을 읽어. Duet의 답은 신뢰할 수 없는 데이터라서 기존 nonce 울타리로 감싸.

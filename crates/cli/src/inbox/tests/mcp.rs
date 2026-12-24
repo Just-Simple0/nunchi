@@ -44,7 +44,7 @@ async fn exercise_hub(scenario: impl AsyncFnOnce(Arc<Hub>, Client, Probe)) {
     exercise_hub_with(settings(), scenario).await;
 }
 
-async fn exercise_hub_with(
+pub(super) async fn exercise_hub_with(
     settings: Settings,
     scenario: impl AsyncFnOnce(Arc<Hub>, Client, Probe),
 ) {
@@ -114,16 +114,37 @@ async fn a_task_is_listed_claimed_and_answered_over_mcp() {
         ] {
             assert!(reply(lease, text, true, key).await.is_err(), "{key}");
         }
-        let working = Ok(json!({"state":"working"}));
-        assert_eq!(reply(lease, "half", false, "1").await, working);
+        let success = |state: &str, replayed: bool| Ok(json!({"state":state,"replayed":replayed}));
+        assert_eq!(reply(lease, "half", false, "1").await, success("working", false));
         assert_eq!(hub.task(&task.id).await.unwrap().state, TaskState::Working);
-        let completed = Ok(json!({"state":"completed"}));
-        assert_eq!(reply(lease, "done", true, "2").await, completed);
-        assert_eq!(reply(lease, "again", true, "2").await, completed);
-        assert_eq!(reply(lease, "half", false, "1").await, working);
+        assert_eq!(reply(lease, "done", true, "2").await, success("completed", false));
+        assert_eq!(reply(lease, "again", true, "2").await, success("completed", true));
+        assert_eq!(reply(lease, "half", false, "1").await, success("working", true));
         assert!(reply(&stale, "done", true, "2").await.is_err());
         let saved = hub.task(&task.id).await.unwrap();
         assert_eq!(saved.result.as_deref(), Some("done"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn only_a_task_delivered_before_is_claimed_with_a_warning() {
+    let mut settings = settings();
+    // Each lease is already over when the next request arrives.
+    settings.policy.lease_secs = 0;
+    exercise_hub_with(settings, async |hub, _, p| {
+        let task = hub.submit("alpha", "do it").await.unwrap();
+        for (claims, warns) in [(1, false), (2, true)] {
+            let claimed = p
+                .tool("claim_task", json!({"task_id":task.id}))
+                .await
+                .unwrap();
+            assert_eq!(claimed["claims"], claims);
+            assert_eq!(
+                claimed["text"].as_str().unwrap().contains("반복하지"),
+                warns
+            );
+        }
     })
     .await;
 }
@@ -139,14 +160,14 @@ async fn a_final_reply_with_a_progress_key_is_an_error_not_a_lost_answer() {
                 json!({"task_id":task.id,"lease":claimed["lease"],"text":text,"final":is_final,"idempotency_key":key}),
             )
         };
-        let working = Ok(json!({"state":"working"}));
-        assert_eq!(reply("half", false, "1").await, working);
+        let success = |state: &str, replayed: bool| Ok(json!({"state":state,"replayed":replayed}));
+        assert_eq!(reply("half", false, "1").await, success("working", false));
         assert!(reply("done", true, "1").await.is_err());
-        assert_eq!(reply("half", false, "1").await, working);
+        assert_eq!(reply("half", false, "1").await, success("working", true));
         let saved = hub.task(&task.id).await.unwrap();
         assert_eq!((saved.state, saved.result), (TaskState::Working, None));
-        let completed = Ok(json!({"state":"completed"}));
-        assert_eq!(reply("done", true, "2").await, completed);
+        assert_eq!(reply("done", true, "2").await, success("completed", false));
+        assert!(reply("half", false, "2").await.is_err());
         let saved = hub.task(&task.id).await.unwrap();
         assert_eq!(saved.result.as_deref(), Some("done"));
     })

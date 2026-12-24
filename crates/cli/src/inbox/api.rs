@@ -77,7 +77,7 @@ fn response(outcome: Outcome, approval: &str) -> Response {
             state,
             claims,
         } => {
-            let text = delegated(approval, claims, &text);
+            let text = delegated(approval, state, claims, &text);
             Json(json!({"id":id,"text":text,"state":state,"claims":claims})).into_response()
         }
         Outcome::Claimed {
@@ -89,7 +89,12 @@ fn response(outcome: Outcome, approval: &str) -> Response {
             Json(json!({"lease_expires_at":lease_expires_at,"claims":claims})),
         )
             .into_response(),
-        Outcome::Replied(state) => Json(json!({"state":state})).into_response(),
+        Outcome::Replied { state, replayed } => {
+            Json(json!({"state":state,"replayed":replayed})).into_response()
+        }
+        Outcome::KeyReused => {
+            (StatusCode::CONFLICT, Json(json!({"error":KEY_REUSED}))).into_response()
+        }
         Outcome::Missing => StatusCode::NOT_FOUND.into_response(),
         Outcome::Conflict => StatusCode::CONFLICT.into_response(),
         Outcome::TooLarge => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
@@ -98,17 +103,20 @@ fn response(outcome: Outcome, approval: &str) -> Response {
 }
 
 #[tokio::test]
-async fn task_response_warns_only_from_second_claim() {
-    use nunchi_core::model::TaskState;
-    for claims in 0..=3 {
+async fn task_response_warns_when_the_task_was_delivered_before() {
+    for (state, claims, warns) in [
+        (TaskState::Submitted, 0, false),
+        (TaskState::Working, 1, false),
+        (TaskState::Completed, 1, false),
+        (TaskState::Submitted, 1, true),
+        (TaskState::Submitted, 2, true),
+        (TaskState::Working, 2, true),
+        (TaskState::Working, 3, true),
+    ] {
         let task = Outcome::Task {
             id: "task".into(),
             text: "원문".into(),
-            state: if claims == 0 {
-                TaskState::Submitted
-            } else {
-                TaskState::Working
-            },
+            state,
             claims,
         };
         let body = response(task, "승인 카드").into_body();
@@ -118,6 +126,6 @@ async fn task_response_warns_only_from_second_claim() {
         let (header, prompt) = task["text"].as_str().unwrap().split_once("\n\n").unwrap();
         assert_eq!(prompt, "원문");
         assert!(header.contains("승인 카드"));
-        assert_eq!(header.contains("반복하지"), claims >= 2);
+        assert_eq!(header.contains("반복하지"), warns, "{state:?} {claims}");
     }
 }

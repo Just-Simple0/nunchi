@@ -103,7 +103,13 @@ pub enum Outcome {
         lease: String,
         claims: u32,
     },
-    Replied(TaskState),
+    Replied {
+        state: TaskState,
+        /// True when an earlier reply with this key was found and nothing new was recorded.
+        replayed: bool,
+    },
+    /// Not recorded: the key already belongs to a reply of the other kind (progress or final).
+    KeyReused,
     Missing,
     Conflict,
     TooLarge,

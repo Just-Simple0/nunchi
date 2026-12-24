@@ -124,10 +124,12 @@ struct Queue<'a> {
     policy: Policy,
 }
 
-fn same_holder(header: Option<&str>, lease: &str, generation: u32) -> bool {
+/// Without a lease the holder is only known while the task has been claimed once,
+/// which also means every receipt it has is from that first claim.
+fn same_holder(header: Option<&str>, lease: &str, claims: u32) -> bool {
     match header {
         Some(id) => id == lease,
-        None => generation == 1,
+        None => claims == 1,
     }
 }
 
@@ -207,18 +209,23 @@ impl Queue<'_> {
             }
             Action::Reply { id, lease, answer } => {
                 let key = answer.idempotency_key;
-                if let Some((state, generation, saved_lease)) = conn
+                if let Some((state, saved_lease)) = conn
                     .query_row(
-                        "SELECT state,generation,lease FROM inbox_receipts WHERE task_id=?1 AND key=?2",
+                        "SELECT state,lease FROM inbox_receipts WHERE task_id=?1 AND key=?2",
                         params![id, key],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?)),
+                        |r| Ok((r.get::<_, TaskState>(0)?, r.get::<_, String>(1)?)),
                     )
                     .optional()?
                 {
-                    return Ok(if same_holder(lease.as_deref(), &saved_lease, generation) {
-                        Outcome::Replied(state)
-                    } else {
+                    return Ok(if !same_holder(lease.as_deref(), &saved_lease, claims) {
                         Outcome::Conflict
+                    } else if answer.is_final != (state == TaskState::Completed) {
+                        Outcome::KeyReused
+                    } else {
+                        Outcome::Replied {
+                            state,
+                            replayed: true,
+                        }
                     });
                 }
                 if answer.text.len() > self.policy.max_reply_bytes {
@@ -253,7 +260,10 @@ impl Queue<'_> {
                     "INSERT INTO inbox_receipts(task_id,key,state,generation,lease) VALUES(?1,?2,?3,?4,?5)",
                     params![id, key, next.state, claims, current],
                 )?;
-                Ok(Outcome::Replied(next.state))
+                Ok(Outcome::Replied {
+                    state: next.state,
+                    replayed: false,
+                })
             }
             Action::List | Action::Count => unreachable!("queue-wide operations returned above"),
         }
