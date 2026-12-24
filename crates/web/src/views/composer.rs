@@ -6,13 +6,14 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
+use nunchi_core::Error;
 use nunchi_core::model::AgentInfo;
 
 use crate::App;
 use crate::auth::Secrets;
 use crate::send::Sent;
 
-use super::{bind, recorded};
+use super::{UNREAD, bind, recorded};
 
 /// The composer under a chat. It sits outside the polled log, so typing is never disturbed.
 /// Without `agents` they could not be read: then nothing can be sent until the page script
@@ -68,22 +69,31 @@ fn options(agents: &[AgentInfo]) -> Html {
 pub(crate) async fn agents_part(State(app): State<Arc<App>>) -> Response {
     match app.client.agents().await {
         Ok(agents) => options(&agents).into_response(),
-        // Keep the options already on screen; the navigation says what is wrong.
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        // 503 tells the page script that the daemon is off, so nothing else may answer it.
+        // Either way the options on screen stay; the navigation says what is wrong.
+        Err(Error::DaemonUnavailable(_)) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(_) => (StatusCode::NO_CONTENT, [(UNREAD, "true")]).into_response(),
     }
 }
 
-/// The answer to a form that was sent, with the id for the next one.
-pub(crate) fn sent(outcome: Sent, fresh: &str) -> Response {
+/// The answer to a form that was sent, with the id for the next one. Without one the form
+/// keeps its id, which repeats this answer instead of sending again.
+pub(crate) fn sent(outcome: Sent, fresh: Option<&str>) -> Response {
     match outcome {
         Sent::Yes => (
             [("hx-trigger", "sent")],
-            html! { "맡겼어." (next_form(fresh)) },
+            html! {
+                "맡겼어."
+                @match fresh {
+                    Some(fresh) => (next_form(fresh)),
+                    None => (bind(" 다음 일은 새로 고친 뒤에 맡겨.")),
+                }
+            },
         )
             .into_response(),
         Sent::Unknown => html! {
             span class="error-text" { (bind("보냈는지 확인하지 못했어. 작업 목록을 먼저 확인해.")) }
-            (next_form(fresh))
+            @if let Some(fresh) = fresh { (next_form(fresh)) }
         }
         .into_response(),
     }

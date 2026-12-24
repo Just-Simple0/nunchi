@@ -134,12 +134,11 @@ pub(crate) struct DetailQuery {
 
 /// One task, or `None` when there is no task with this id.
 async fn detail(app: &App, id: &str) -> Result<Option<Html>, Unavailable> {
+    // The daemon reports errors as text, so its own wording of this one is compared whole.
+    let not_found = Error::TaskNotFound(id.to_owned()).to_string();
     let task: Task = match app.client.status(id).await {
         Ok(task) => task,
-        Err(err @ Error::Remote(_)) if data::task_listed(&app.client, id).await? => {
-            return Err(err.into());
-        }
-        Err(Error::Remote(_)) => return Ok(None),
+        Err(Error::Remote(message)) if message == not_found => return Ok(None),
         Err(err) => return Err(err.into()),
     };
     let approvals: Vec<_> = app

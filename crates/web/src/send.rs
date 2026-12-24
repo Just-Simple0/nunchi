@@ -112,12 +112,13 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
     .await;
     match outcome {
         Ok(Ok((first, sent))) => {
-            let fresh = lock(&app).issue();
-            match fresh {
-                Ok(fresh) if first == fingerprint => views::sent(sent, &fresh).into_response(),
+            // The task is sent: failing to issue the next id must not read as "not sent".
+            let fresh = lock(&app).issue().ok();
+            if first == fingerprint {
+                views::sent(sent, fresh.as_deref()).into_response()
+            } else {
                 // Edited after a lost answer: the box keeps the text that was not sent.
-                Ok(fresh) => views::send_failed(not_sent(sent), Some(&fresh)).into_response(),
-                Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                views::send_failed(not_sent(sent), fresh.as_deref()).into_response()
             }
         }
         Ok(Err(Error::DaemonUnavailable(_))) => {

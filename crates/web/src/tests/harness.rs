@@ -1,5 +1,6 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use nunchi_core::hub::Hub;
@@ -13,7 +14,8 @@ use nunchi_core::provider::{
     ApprovalRequest, EventSink, OutboundTask, Provider, ProviderError, ProviderEvent,
 };
 use reqwest::{RequestBuilder, Response, header};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -168,6 +170,24 @@ impl Daemon {
     }
 }
 
+/// A daemon that answers every request with `reply` (a whole line), or never answers when
+/// there is none.
+pub fn answering(socket: &Path, reply: Option<&'static str>) {
+    let listener = UnixListener::bind(socket).unwrap();
+    tokio::spawn(async move {
+        let mut unanswered = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            let (read, mut write) = stream.into_split();
+            let mut line = String::new();
+            BufReader::new(read).read_line(&mut line).await.unwrap();
+            match reply {
+                Some(reply) => write.write_all(reply.as_bytes()).await.unwrap(),
+                None => unanswered.push(write),
+            }
+        }
+    });
+}
+
 /// The dashboard on a free loopback port, and a browser that has not logged in.
 pub struct Web {
     pub app: Arc<App>,
@@ -185,9 +205,14 @@ impl Drop for Web {
 
 impl Web {
     pub async fn start(socket: PathBuf) -> Self {
+        Self::start_within(socket, Duration::from_secs(60)).await
+    }
+
+    /// With a daemon that has `answer_within` to answer.
+    pub async fn start_within(socket: PathBuf, answer_within: Duration) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (app, code) = App::new(Client::new(socket), port).unwrap();
+        let (app, code) = App::new(Client::new(socket), port, answer_within).unwrap();
         let service = router(app.clone());
         let server = tokio::spawn(serve::serve(listener, service, std::future::pending()));
         Self {

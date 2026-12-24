@@ -246,7 +246,7 @@ fn status(agents: &Agents, id: &str) -> Html {
             p class="notice" {
                 (bind("이 비서는 자기 일정에 맞춰 확인해서 답이 늦을 수 있어."))
                 @if let Some(check_in) = agent.check_in {
-                    " 확인 간격은 최소 " (check_in.minimum_minutes) "분이야. 하루 한도를 다 쓰면 "
+                    " 확인 간격은 최소 " (check_in.minimum_minutes) (bind("분이야. 하루 한도를 다 쓰면 "))
                     (check_in.quota_reset_hour) (bind("시 이후에 다시 확인해."))
                 }
             }

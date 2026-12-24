@@ -27,6 +27,19 @@ const toBottom = () => scrollTo(0, document.documentElement.scrollHeight);
 const shown = new WeakMap();
 let keep = null;
 
+// A response and what the page drew from the same markup, written the same way.
+function normal(markup) {
+  const template = document.createElement("template");
+  template.innerHTML = markup;
+  return template.innerHTML;
+}
+
+// What the page arrived with counts as swapped, so an unchanged first answer keeps the
+// reader's selection. Read before the script writes anything into the regions.
+for (const region of document.querySelectorAll("[data-poll]")) {
+  shown.set(region, normal(region.innerHTML));
+}
+
 /** What the reader is looking at, so the next swap can put it back. */
 function reading(region) {
   if (atBottom()) return { bottom: true };
@@ -50,11 +63,12 @@ document.addEventListener("htmx:beforeSwap", ({ detail }) => {
   if (!detail.requestConfig.elt.hasAttribute("data-poll") || !detail.shouldSwap) return;
   // An open select must not be rebuilt under the pointer.
   const busy = target.tagName === "SELECT" && target.value && document.activeElement === target;
-  if (busy || shown.get(target) === detail.serverResponse) {
+  const next = normal(detail.serverResponse);
+  if (busy || shown.get(target) === next) {
     detail.shouldSwap = false;
     return;
   }
-  shown.set(target, detail.serverResponse);
+  shown.set(target, next);
   if (target.tagName === "SELECT") keep = { value: target.value };
   else if (target.hasAttribute("data-stick")) keep = reading(target);
 });
@@ -84,12 +98,12 @@ const problems = new Map();
 const bound = (text) => text.replaceAll("_", "\u00a0");
 const UNREACHABLE = "대시보드 서버에 연결할 수 없어. `nunchi web`이 켜져_있는지 확인해.";
 
-// Whether the page has shown anything the daemon actually sent.
+// Whether the log on screen is something the daemon actually sent.
 let haveRead = Boolean(document.querySelector("#live[data-read]"));
 
 function daemonOff() {
   if (haveRead) {
-    return "데몬이 꺼져 있어. 보이는 내용은 마지막으로 받은_거야. `nunchi daemon`을 켜면 이어서 보여 줄게.";
+    return "데몬이 꺼져 있어. 보이는 내용은 마지막으로 받은_거야. `nunchi daemon`을 켜면 이어서 보여_줄게.";
   }
   // A page drawn without the daemon already says so.
   return document.querySelector("[data-daemon-off]")
@@ -133,11 +147,24 @@ document.addEventListener("htmx:beforeRequest", (event) => {
 document.addEventListener("htmx:sendError", ({ detail }) => {
   report(detail.elt, UNREACHABLE);
   if (detail.elt.id === "composer") {
-    document.getElementById("send-result").textContent = bound(
-      "연결이 끊겼어. 다시_눌러도 두_번_보내지_않아.",
-    );
+    complain("연결이 끊겼어. 다시_눌러도 두_번_보내지_않아.");
   }
 });
+
+/** Says beside the button that something went wrong, as the server's own answers do. */
+function complain(message) {
+  const text = Object.assign(document.createElement("span"), {
+    className: "error-text",
+    textContent: bound(message),
+  });
+  document.getElementById("send-result").replaceChildren(text);
+}
+
+/** Points from a closed composer to the notice that says why it stays closed. */
+function explain() {
+  if (!document.querySelector("#composer button[data-offline]")) return;
+  complain("지금은 못_보내. 위_안내를_확인해.");
+}
 
 /** Opens a composer that was drawn while the daemon could not be read. */
 function reopen() {
@@ -160,21 +187,26 @@ document.addEventListener("htmx:afterRequest", ({ detail }) => {
   for (const [element, text] of problems) {
     if (text === UNREACHABLE) problems.delete(element);
   }
-  const read =
-    detail.elt.id === "live" && status === 200 && !detail.xhr.getResponseHeader("nunchi-unread");
-  if (read) haveRead = true;
+  // The latest answer for the log decides: what was read, or a notice saying it was not.
+  const answered = detail.elt.id === "live" && status === 200;
+  const read = answered && !detail.xhr.getResponseHeader("nunchi-unread");
+  if (answered) haveRead = read;
   let problem = "";
   if (status === 401 || status === 403 || status === 404) {
     problem = "다시_로그인해야 해. `nunchi web`이 알려_준 새 주소를 열어.";
   } else if (status === 503) {
     problem = daemonOff();
+  } else if (status === 504) {
+    problem = "데몬이 답하지 않아. `nunchi daemon`을 다시_켜.";
   } else if (status >= 400) {
     problem = "요청을 처리하지 못했어 (" + status + ").";
   }
   report(detail.elt, problem);
   if (read) reopen();
+  else if (answered) explain();
   if (problem && detail.elt.id === "composer") {
-    document.getElementById("send-result").textContent = bound("못_보냈어.");
+    // Unanswered is not refused: the daemon may still take the task.
+    complain(status === 504 ? "보냈는지 확인하지 못했어. 작업 목록을 먼저 확인해." : "못_보냈어.");
   }
 });
 

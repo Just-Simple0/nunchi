@@ -8,8 +8,8 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header}
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 
-use crate::App;
 use crate::auth::same;
+use crate::{App, views};
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
      connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -66,6 +66,19 @@ async fn same_origin(State(app): State<Arc<App>>, request: Request, next: Next) 
         return StatusCode::FORBIDDEN.into_response();
     }
     next.run(request).await
+}
+
+/// Answers in the daemon's place when it does not. A send keeps running in its own task, so
+/// the page reports it as unconfirmed rather than failed.
+pub(crate) async fn deadline(
+    State(app): State<Arc<App>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match tokio::time::timeout(app.answer_within, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => (StatusCode::GATEWAY_TIMEOUT, views::silent()).into_response(),
+    }
 }
 
 /// Lets only the logged-in browser through, before any body is read or the daemon asked.

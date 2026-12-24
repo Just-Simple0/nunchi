@@ -99,7 +99,7 @@ pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<Search
     let body = html! {
         form class="search" role="search" method="get" action={ (base) "/search" } {
             label for="q" { "검색어" }
-            input type="search" id="q" name="q" value=(query.q) placeholder="지난 대화에서 찾기";
+            input type="search" id="q" name="q" value=(query.q) placeholder="예: 회의록";
             button type="submit" { "검색" }
         }
         (found)

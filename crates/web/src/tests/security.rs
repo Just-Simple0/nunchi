@@ -5,12 +5,13 @@ use reqwest::header;
 use super::harness::{Daemon, Web};
 use crate::{bind, login_url};
 
-const PRIVATE: [&str; 13] = [
+const PRIVATE: [&str; 14] = [
     "/chat",
     "/tasks",
     "/task?id=x",
     "/approvals",
     "/search?q=x",
+    "/part/search?q=x",
     "/part/nav?at=chat",
     "/part/agents",
     "/part/chat",
@@ -32,7 +33,7 @@ async fn listens_on_loopback_only_and_names_a_busy_port() {
 
 #[test]
 fn login_code_travels_in_the_fragment() {
-    assert_eq!(login_url(8791, "abc"), "http://127.0.0.1:8791/#abc");
+    assert_eq!(login_url(4321, "abc"), "http://127.0.0.1:4321/#abc");
 }
 
 #[tokio::test]
@@ -126,19 +127,16 @@ async fn code_buys_one_strict_http_only_cookie_once() {
 }
 
 #[tokio::test]
-async fn wrong_codes_are_limited() {
+async fn wrong_codes_do_not_lock_the_owner_out() {
     let daemon = Daemon::start().await;
     let web = Web::start(daemon.socket()).await;
-    for _ in 0..10 {
+    for _ in 0..50 {
         assert_eq!(
             web.login_request("guess").send().await.unwrap().status(),
             401
         );
     }
-    assert_eq!(
-        web.login_request(&web.code).send().await.unwrap().status(),
-        429
-    );
+    web.log_in().await;
 }
 
 #[tokio::test]
@@ -167,6 +165,19 @@ async fn nothing_behind_the_login_answers_without_the_session() {
             with_daemon.push(answer);
         }
     }
+    // Nor does anything get sent without it.
+    let send = web
+        .http
+        .post(format!("{}{}/send", web.url, web.app.secrets.base))
+        .header(header::ORIGIN, &web.url)
+        .form(&[
+            ("csrf", web.app.secrets.csrf.as_str()),
+            ("form", "x"),
+            ("agent", "helper"),
+            ("prompt", "x"),
+        ]);
+    assert_eq!(send.send().await.unwrap().status(), 401);
+    assert!(daemon.tasks().await.is_empty());
     daemon.stop().await;
     let mut without_daemon = Vec::new();
     for path in PRIVATE {

@@ -97,7 +97,8 @@ ul, ol { list-style: none; margin: 0; padding: 0; }
 p { margin: var(--s2) 0; }
 code { font-family: var(--mono); font-size: 0.92em; }
 .cmd { white-space: nowrap; }
-time { font-variant-numeric: tabular-nums; }
+/* A date and its time stay together. */
+time { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .sr, .skip:not(:focus) {
   position: absolute;
@@ -130,9 +131,10 @@ nav a {
   color: var(--ink);
   text-decoration: none;
 }
-nav a:hover { background: var(--surface); }
+/* Not the surface the current page is marked with. */
+nav a:hover { background: var(--line); }
 nav a[aria-current] { background: var(--surface); color: var(--accent); font-weight: 600; }
-nav a:active { background: var(--line); }
+nav a:active { background: var(--line); filter: brightness(0.92); }
 .nav-note { margin: var(--s2) var(--s3) 0; font-size: var(--text-s); color: var(--ink-soft); }
 nav .brand { font-weight: 700; margin-bottom: var(--s2); }
 nav .name { min-width: 0; }
@@ -213,7 +215,9 @@ main a {
 .messages .card + .notice { margin: 0; border-radius: 0 0 var(--radius) var(--radius); }
 .messages .system { align-self: center; max-width: 100%; }
 .messages .system .who { font-weight: 400; color: var(--ink-soft); }
-.open-tasks li { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; align-items: center; column-gap: var(--s2); padding: var(--s1) 0; }
+/* One set of columns for every row, so the links line up whatever the state is called. */
+.open-tasks ul { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content; column-gap: var(--s2); }
+.open-tasks li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: var(--s1) 0; }
 .open-tasks .badge { justify-self: start; }
 .open-tasks a { min-width: 0; min-height: 1.5rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
@@ -272,9 +276,11 @@ button[data-offline] { cursor: not-allowed; }
 }
 #composer label, .search label { font-size: var(--text-s); color: var(--ink-soft); }
 #composer label[for="prompt"] { align-self: start; padding-top: var(--s3); }
-.composer-foot { grid-column: 1 / -1; display: flex; align-items: center; gap: var(--s3); }
+.composer-foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); }
 #send-result { flex: 1; min-width: 0; font-size: var(--text-s); }
-.shortcut { font-size: var(--text-s); color: var(--ink-soft); }
+.shortcut { margin-left: auto; font-size: var(--text-s); color: var(--ink-soft); }
+/* A recorded error is long: it takes its own row above the button. */
+#send-result:has(.recorded) { flex-basis: 100%; }
 .search { display: flex; align-items: center; gap: var(--s2); }
 .search input { flex: 1; }
 .search button { align-self: stretch; }
@@ -324,19 +330,23 @@ body.login { display: flex; flex-direction: column; }
   nav { position: static; align-self: stretch; height: auto; padding: var(--s2); }
   /* Keeps the four destinations on one row at 320px. */
   nav a { padding-inline: var(--s2); }
-  nav ul { display: flex; flex-wrap: wrap; gap: var(--s1); }
+  nav ul { display: flex; flex-wrap: wrap; gap: var(--s2); }
   nav .badge, .count { margin-left: 0; }
   .brand, .nav-label { display: none !important; }
   nav ul + .nav-label + ul { margin-top: var(--s1); padding-top: var(--s1); border-top: 1px solid var(--line); }
   main { flex: 1; padding: var(--s4) var(--s4) 0; min-height: 0; }
   .messages li { max-width: 92%; }
   .meta a { min-height: var(--control); }
-  .open-tasks li { grid-template-columns: max-content minmax(0, 1fr); }
+  .open-tasks ul { grid-template-columns: max-content minmax(0, 1fr); }
   .open-tasks a { min-height: var(--control); align-content: center; }
   .open-tasks .hint { grid-column: 2; }
   .shortcut { display: none; }
   .composer-foot button { margin-left: auto; }
   textarea { max-height: 30dvh; }
+}
+
+/* Beside the navigation the fixed columns leave the preview too little: two rows. */
+@media (max-width: 60rem) {
   .rows a { grid-template-columns: auto minmax(0, 1fr) auto; row-gap: var(--s1); }
   .rows .preview { grid-column: 1 / -1; grid-row: 2; }
   .rows time { grid-column: 3; grid-row: 1; }

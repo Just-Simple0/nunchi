@@ -19,7 +19,7 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use maud::{Html, html};
+use maud::{DOCTYPE, Html, html};
 use nunchi_core::model::{ApprovalKind, TaskState, Transport};
 
 use crate::data::Unavailable;
@@ -48,6 +48,7 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
             "/send",
             post(send).layer(DefaultBodyLimit::max(MAX_FORM_BYTES)),
         )
+        .route_layer(middleware::from_fn_with_state(app.clone(), guard::deadline))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard::session));
     Router::new()
         .route("/", get(layout::login_page))
@@ -80,6 +81,14 @@ fn fragment(result: Result<Html, Unavailable>) -> Response {
 fn bind(sentence: &str) -> String {
     [
         (" 수 ", "\u{a0}수\u{a0}"),
+        ("답이 ", "답이\u{a0}"),
+        ("다 쓰면", "다\u{a0}쓰면"),
+        ("새로 ", "새로\u{a0}"),
+        (" 맡겨.", "\u{a0}맡겨."),
+        (" 줄게", "\u{a0}줄게"),
+        (" 줘", "\u{a0}줘"),
+        (" 준 ", "\u{a0}준 "),
+        (" 봐", "\u{a0}봐"),
         ("안 ", "안\u{a0}"),
         ("못 ", "못\u{a0}"),
         ("두 번 ", "두\u{a0}번\u{a0}"),
@@ -97,6 +106,22 @@ fn bind(sentence: &str) -> String {
 /// A command to type in a terminal. It never breaks across lines.
 fn command(line: &str) -> Html {
     html! { code class="cmd" { (line) } }
+}
+
+/// What a page shows when the daemon takes a request and never answers.
+pub(crate) fn silent() -> Html {
+    html! {
+        (DOCTYPE)
+        html lang="ko" {
+            (layout::head("답 없음"))
+            body class="login" {
+                main {
+                    h1 { "답이 없어" }
+                    p { "데몬이 답하지 않아. " (command("nunchi daemon")) (bind("을 다시 켠 뒤 새로 고쳐.")) }
+                }
+            }
+        }
+    }
 }
 
 /// Encodes one query value.
@@ -193,7 +218,7 @@ fn unavailable(why: &Unavailable) -> Html {
     html! {
         @match why {
             Unavailable::NotRunning => p class="notice error" role="alert" data-daemon-off {
-                "데몬이 꺼져 있어. 터미널에서 " (command("nunchi daemon")) "을 켜면 이어서 보여 줄게."
+                "데몬이 꺼져 있어. 터미널에서 " (command("nunchi daemon")) (bind("을 켜면 이어서 보여 줄게."))
             },
             Unavailable::Outdated => p class="notice error" role="alert" {
                 (bind("데몬이 이전 버전이라 이 화면을 못 보여 줘. 새로 빌드한 "))

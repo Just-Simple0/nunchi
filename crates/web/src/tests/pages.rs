@@ -1,11 +1,12 @@
 use std::path::Path;
+use std::time::Duration;
 
 use nunchi_core::model::TaskState;
 use nunchi_core::provider::ProviderEvent;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
-use super::harness::{Daemon, HOSTILE, Web};
+use super::harness::{Daemon, HOSTILE, Web, answering};
 use crate::views::query_value;
 
 async fn logged_in() -> (Daemon, Web) {
@@ -136,7 +137,7 @@ async fn shows_route_blocks_slow_agents_and_possibly_handled_failures() {
         .await
         .unwrap();
     let mailbox = web.page("/chat?agent=mailbox").await;
-    assert!(mailbox.contains("답이 늦을\u{a0}수\u{a0}있어"));
+    assert!(mailbox.contains("답이\u{a0}늦을\u{a0}수\u{a0}있어"));
     for path in [
         "/part/chat".to_owned(),
         "/part/tasks".to_owned(),
@@ -230,13 +231,80 @@ async fn a_task_too_old_for_the_history_says_so() {
 }
 
 #[tokio::test]
+async fn only_a_daemon_that_is_off_is_called_off() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("sour.sock");
+    answering(
+        &socket,
+        Some("{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"boom\"}}\n"),
+    );
+    let web = Web::start(socket.clone()).await;
+    web.log_in().await;
+    // 503 is what the page script reads as "off".
+    let agents = web.get("/part/agents").send().await.unwrap();
+    assert_eq!(agents.status(), 204);
+    assert_eq!(agents.headers()["nunchi-unread"], "true");
+    let chat = web.get("/part/chat").send().await.unwrap();
+    assert_eq!(chat.status(), 200);
+    assert_eq!(chat.headers()["nunchi-unread"], "true");
+    // A read that failed is not a missing task.
+    let task = web.page("/task?id=some-task").await;
+    assert!(task.contains(r#"class="recorded""#) && !task.contains(r#"id="empty-next""#));
+
+    std::fs::remove_file(&socket).unwrap();
+    assert_eq!(web.get("/part/agents").send().await.unwrap().status(), 503);
+}
+
+#[tokio::test]
+async fn a_read_that_worked_is_not_marked_unread() {
+    let (_daemon, web) = logged_in().await;
+    for path in ["/part/chat", "/part/agents"] {
+        let response = web.get(path).send().await.unwrap();
+        assert!(!response.headers().contains_key("nunchi-unread"), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn recorded_text_is_shown_exactly_as_written() {
+    let (daemon, web) = logged_in().await;
+    // The dashboard joins these words in its own sentences, never in an agent's.
+    let reason = "안 했어, 다시 할 수 있어";
+    let task = daemon.ask("helper", "x").await;
+    daemon.record(&task.id, ProviderEvent::Failed(reason.into()));
+    for path in [
+        "/part/chat".to_owned(),
+        format!("/part/task?id={}", task.id),
+    ] {
+        assert!(web.page(&path).await.contains(reason), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_daemon_that_never_answers_is_reported_as_such() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("silent.sock");
+    answering(&socket, None);
+    let web = Web::start_within(socket, Duration::from_millis(50)).await;
+    web.log_in().await;
+    for path in ["/part/chat", "/part/agents", "/chat"] {
+        let response = web.get(path).send().await.unwrap();
+        assert_eq!(response.status(), 504, "{path}");
+    }
+    let page = web.get("/chat").send().await.unwrap().text().await.unwrap();
+    assert!(page.contains("<main>") && page.contains("nunchi daemon"));
+}
+
+#[tokio::test]
 async fn says_when_the_daemon_is_gone_and_recovers() {
     let (mut daemon, web) = logged_in().await;
     daemon.stop().await;
     // Nothing can be picked or sent while there is nobody to send it to.
     for path in ["/chat", "/chat?agent=helper"] {
         let body = web.page(path).await;
-        assert!(body.contains(r#"<button type="submit" disabled"#), "{path}");
+        assert!(
+            body.contains(r#"<button type="submit" disabled data-offline"#),
+            "{path}"
+        );
     }
     assert!(
         web.page("/chat")

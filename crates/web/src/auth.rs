@@ -8,8 +8,6 @@ use subtle::ConstantTimeEq;
 use tokio::time::Instant;
 
 const CODE_TTL: Duration = Duration::from_secs(600);
-/// Wrong codes accepted before the code is destroyed.
-const MAX_FAILURES: u32 = 10;
 
 /// 256 random bits as hex.
 pub(crate) fn random() -> std::io::Result<String> {
@@ -54,18 +52,11 @@ impl Secrets {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Refused {
-    /// Wrong, already used or expired.
-    Code,
-    /// Too many wrong codes; only a restart issues a new one.
-    TooManyFailures,
-}
-
+/// The code is 256 random bits, so wrong guesses are not counted: a limit would only let
+/// another local program lock the owner out.
 pub(crate) struct Login {
     code: Option<String>,
     expires: Instant,
-    failures: u32,
     opened: bool,
 }
 
@@ -74,31 +65,23 @@ impl Login {
         Self {
             code: Some(code),
             expires: now + CODE_TTL,
-            failures: 0,
             opened: false,
         }
     }
 
-    /// Spends the code. It opens the one session this server run has.
-    pub fn redeem(&mut self, candidate: &str, now: Instant) -> Result<(), Refused> {
-        if self.failures >= MAX_FAILURES {
-            return Err(Refused::TooManyFailures);
-        }
+    /// Spends the code. It opens the one session this server run has. False for a code that
+    /// is wrong, already used or expired.
+    pub fn redeem(&mut self, candidate: &str, now: Instant) -> bool {
         let valid = now < self.expires
             && self
                 .code
                 .as_deref()
                 .is_some_and(|code| same(code, candidate));
-        if !valid {
-            self.failures += 1;
-            if self.failures >= MAX_FAILURES {
-                self.code = None;
-            }
-            return Err(Refused::Code);
+        if valid {
+            self.code = None;
+            self.opened = true;
         }
-        self.code = None;
-        self.opened = true;
-        Ok(())
+        valid
     }
 
     /// Whether the code was redeemed, so a session cookie can be genuine at all.
@@ -116,28 +99,17 @@ mod tests {
         let now = Instant::now();
         let mut login = Login::new("code".into(), now);
         assert!(!login.opened());
-        assert_eq!(login.redeem("code", now), Ok(()));
+        assert!(login.redeem("code", now));
         assert!(login.opened());
-        assert_eq!(login.redeem("code", now), Err(Refused::Code));
+        assert!(!login.redeem("code", now));
     }
 
     #[test]
     fn code_expires_after_ten_minutes() {
         let now = Instant::now();
         let mut login = Login::new("code".into(), now);
-        assert_eq!(login.redeem("code", now + CODE_TTL), Err(Refused::Code));
+        assert!(!login.redeem("code", now + CODE_TTL));
         let just_in_time = now + CODE_TTL - Duration::from_millis(1);
-        assert_eq!(login.redeem("code", just_in_time), Ok(()));
-    }
-
-    #[test]
-    fn repeated_wrong_codes_destroy_the_code() {
-        let now = Instant::now();
-        let mut login = Login::new("code".into(), now);
-        for _ in 0..MAX_FAILURES {
-            assert_eq!(login.redeem("guess", now), Err(Refused::Code));
-        }
-        assert_eq!(login.redeem("code", now), Err(Refused::TooManyFailures));
-        assert!(!login.opened());
+        assert!(login.redeem("code", just_in_time));
     }
 }

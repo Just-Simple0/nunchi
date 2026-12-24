@@ -11,7 +11,6 @@ use serde::Deserialize;
 
 use super::{bind, command, query_value};
 use crate::App;
-use crate::auth::Refused;
 use crate::data::Unavailable;
 
 /// htmx without eval, inline styles, scripts in fragments or a history cache.
@@ -40,7 +39,7 @@ impl Agents {
     }
 }
 
-fn head(title: &str) -> Html {
+pub(super) fn head(title: &str) -> Html {
     html! {
         head {
             meta charset="utf-8";
@@ -158,9 +157,6 @@ pub(crate) async fn login_page() -> Html {
                             (bind("이 주소는 이미 썼거나 만료됐어. ")) (command("nunchi web"))
                             (bind("을 다시 켜면 새 주소가 나와."))
                         }
-                        p data-login="limited" hidden {
-                            "틀린 시도가 너무 많았어. " (command("nunchi web")) "을 껐다가 다시\u{a0}켜."
-                        }
                         p data-login="unreachable" hidden { (bind("대시보드 서버에 연결할 수 없어.")) }
                     }
                     script src="/login.js" defer {}
@@ -178,21 +174,20 @@ pub(crate) async fn login(State(app): State<Arc<App>>, code: String) -> Response
         .unwrap_or_else(|err| err.into_inner())
         .redeem(&code, tokio::time::Instant::now());
     let secrets = &app.secrets;
-    match redeemed {
-        Ok(()) => (
-            [(
-                header::SET_COOKIE,
-                format!(
-                    "{}={}; HttpOnly; SameSite=Strict; Path={}",
-                    secrets.cookie, secrets.session, secrets.base
-                ),
-            )],
-            secrets.base.clone(),
-        )
-            .into_response(),
-        Err(Refused::Code) => StatusCode::UNAUTHORIZED.into_response(),
-        Err(Refused::TooManyFailures) => StatusCode::TOO_MANY_REQUESTS.into_response(),
+    if !redeemed {
+        return StatusCode::UNAUTHORIZED.into_response();
     }
+    (
+        [(
+            header::SET_COOKIE,
+            format!(
+                "{}={}; HttpOnly; SameSite=Strict; Path={}",
+                secrets.cookie, secrets.session, secrets.base
+            ),
+        )],
+        secrets.base.clone(),
+    )
+        .into_response()
 }
 
 fn file(kind: &'static str, body: &'static str) -> impl IntoResponse {

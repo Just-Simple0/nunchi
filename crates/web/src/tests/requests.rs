@@ -173,6 +173,18 @@ async fn an_unclear_outcome_is_reported_and_not_repeated() {
 }
 
 #[tokio::test]
+async fn a_sent_task_without_a_next_form_id_is_still_reported_as_sent() {
+    let response = crate::views::sent(crate::send::Sent::Yes, None);
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["hx-trigger"], "sent");
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let body = std::str::from_utf8(&body).unwrap();
+    assert!(!body.contains("error-text") && !body.contains("form-id"));
+}
+
+#[tokio::test]
 async fn a_refused_send_can_be_pressed_again() {
     let mut daemon = Daemon::start().await;
     let web = Web::start(daemon.socket()).await;
@@ -232,6 +244,9 @@ async fn every_response_forbids_caching_sniffing_framing_and_foreign_content() {
             "script-src 'self';",
             "style-src 'self';",
             "frame-ancestors 'none'",
+            "form-action 'self';",
+            "base-uri 'none';",
+            "connect-src 'self';",
         ] {
             assert!(csp.contains(rule), "{csp}");
         }

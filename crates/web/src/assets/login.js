@@ -12,7 +12,7 @@ const STORED = "nunchi-base";
 async function logIn(code) {
   const response = await fetch("/login", { method: "POST", body: code });
   if (!response.ok) {
-    say(response.status === 429 ? "limited" : "spent");
+    say("spent");
     return;
   }
   const base = await response.text();
