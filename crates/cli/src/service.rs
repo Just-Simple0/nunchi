@@ -311,7 +311,8 @@ struct HomeLock(File);
 impl Drop for HomeLock {
     fn drop(&mut self) {
         if let Err(err) = self.0.unlock() {
-            tracing::warn!(%err, "releasing the service lock failed");
+            // `nunchi service` has no tracing subscriber.
+            eprintln!("nunchi: releasing the service lock failed: {err}");
         }
     }
 }
