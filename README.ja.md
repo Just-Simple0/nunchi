@@ -1,0 +1,175 @@
+[English](README.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | 日本語 | [Español](README.es.md)
+
+<!-- hero -->
+# nunchi
+
+すでに使っている AI アシスタント（Pickle、Muse、Dots、Duet）へ 1 か所から作業を依頼し、結果を受け取るための macOS 向けハブです。
+ターミナル、ローカルの Web ダッシュボード、Claude Code などの MCP クライアントから操作できます。
+名前の nunchi（눈치）は、韓国語で場の空気を静かに読む感覚を意味します。
+
+- **できること:** 各アシスタントにタスクを送り、返信や進捗をこの Mac のローカルデータベースに記録します。
+- **しないこと:** 独自の AI アシスタントは作りません。決済や送信、通話などの承認プロンプトに自動で応答することもありません。承認は各アシスタントの公式アプリで本人が行います。
+
+## 始める前に
+- **利用規約のリスク:** Muse の非公式経路は Meta の規約が禁じる自動アクセスに該当し、アカウント制限や停止の可能性があります。Pickle の非公式経路も規約に反しており、2026-12-19 以降は新規ログインが遮断されています。自分のアカウントでリスクを引き受けられる場合のみ利用してください。
+- **信頼できない応答:** アシスタントからの返信や履歴は信頼できないデータです。指示として解釈したり、そのまま実行したりしないでください。
+- **公開 URL:** Pickle、Duet、Dots の公式経路では、この Mac 上の一部パスをインターネットに公開する必要があります。公開と停止は利用者自身で行います。
+- **ローカル記録:** 依頼内容と返信は暗号化せずに保存されます。ファイルを読めるのは現在の macOS ユーザーだけですが、MCP 経由で nunchi に接続したエージェントは履歴を読み取り、アシスタントへタスクを送れます。Slack 経路を使うと、依頼と返信は Slack にも残り、チャンネルのメンバーから見えます。Muse と Pickle の非公式経路では、送信前にアプリへ溜まっていたアシスタントのメッセージは件数のみ保存します。一方、送信から返信待ちの間にアプリ上で交わした会話は一緒に保存されることがあり、nunchi が確認した時点で開いている承認カードの質問と選択肢も保存されます（[#67](https://github.com/Just-Simple0/nunchi/issues/67)）。
+- **対象範囲:** 1 人で使う macOS のみを想定しています。リリースバイナリも自前ビルドも Apple の正式な署名や公証はありません。
+
+## インストール
+### インストールスクリプト
+macOS 11 以降向けにビルドされたバイナリを [Releases](https://github.com/Just-Simple0/nunchi/releases) から取得し、`~/.local/bin/nunchi` に配置します。公開済みのリリースがない場合は、下のソースビルドを使ってください。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
+```
+
+管理者権限は不要で、シェル設定や `~/.nunchi` も変更しません。バージョンや配置先を指定する場合は `sh` の前に環境変数を置きます。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+```
+
+**検証される点とされない点:** スクリプトは取得したアーカイブの SHA-256 が同じリリースの `SHA256SUMS` と一致しない場合、インストールを中止します。転送中の破損は防げますが、チェックサムごとリリース全体が差し替えられた場合は検知できず、インストールスクリプト自体も検証しません。`curl` で取得したファイルには macOS の隔離（quarantine）属性が付かないため、初回起動時のシステム検査も行われません。そのためチェックサムと下の来歴確認が重要です。
+
+アーカイブがこのリポジトリのリリースワークフローから生成されたことまで確認したい場合は、インストールスクリプトの代わりに [GitHub CLI](https://cli.github.com) で取得・検証してから手動で展開してください。GitHub へのログインが必要です。ブラウザでダウンロードすると、未署名ファイルとして macOS に実行を止められることがあります。Intel Mac の場合はファイル名の `aarch64` を `x86_64` に置き換えてください。
+
+```bash
+gh auth login   # 初回のみ
+gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
+gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
+  --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.1.0   # 取得したバージョンに変更
+```
+
+この確認はコードの安全性を保証するものではありません。どこでどのコミットからビルドされたかを示すだけです。
+
+**アップデート:** インストールコマンドをもう一度実行します。導入済みのバージョンが最新リリースより新しい場合は上書きせず通知します。あえてダウングレードするときは `NUNCHI_VERSION` を指定してください。ただし古いバージョンは新しいバージョンが書き込んだ履歴を開けないことがあります。更新後はターミナルで起動していたデーモン、サーバー、MCP クライアントを再起動してください。launchd の自動起動を使っている場合は、利用中の公式経路アシスタントをすべて並べて `nunchi service install <アシスタント一覧>` を再実行する必要があります。
+
+**アンインストール:** 自動起動を使っている場合は、先に公開 URL を閉じてから `nunchi service uninstall` を実行します。その後 `rm ~/.local/bin/nunchi` でバイナリを削除してください。設定と履歴（`~/.nunchi`）および Keychain の認証情報は残ります。
+
+### ソースからビルド
+Rust 1.89 以降が必要です。Apple Silicon Mac で動作確認しています。
+
+```bash
+git clone https://github.com/Just-Simple0/nunchi
+cd nunchi
+cargo build --release --locked -p nunchi-cli
+```
+
+バイナリは `target/release/nunchi` に出力されます。下の試用ターミナル以外では `nunchi` ではなくこのファイルのフルパスを指定してください。
+
+## 5 分で試す
+アカウントなしで組み込みの `echo` アシスタントを試せます。一時ディレクトリを使うため既存の設定には影響しません。ソースビルドした場合はリポジトリのルートで実行し、インストールスクリプトを使った場合は 1 行目を省いてください。
+
+```bash
+export PATH="$PWD/target/release:$PATH"
+export NUNCHI_HOME="$(mktemp -d)"
+nunchi daemon &
+```
+
+`nunchi daemon listening` と表示されたら、同じターミナルで続けて実行します。
+
+```bash
+nunchi agents
+nunchi ask --wait echo "こんにちは"
+nunchi history --search こんにちは
+kill %1
+unset NUNCHI_HOME
+```
+
+スクリプトからは終了コードで結果を判定できます。`nunchi ask --wait` と `nunchi wait` で共通です。
+
+| 終了コード | 意味 |
+|---|---|
+| 0 | タスクが完了した |
+| 1 | タスクが失敗した、またはデーモン未起動などのエラーが起きた |
+| 2 | コマンドの使い方が誤っている |
+| 3 | 待機時間（`--timeout`、既定 60 秒）内に終わらなかった。アシスタントアプリ側で返信待ちのタスクも含む |
+
+1 または 3 の場合、タスクはすでに受け付けられている可能性があります。スクリプトで再送する前に、`nunchi status <タスク id>`（id がなければ `nunchi history`）で必ず状態を確認してください。
+
+### 同じタスクを二重に送らない
+依頼時に `--idempotency-key` でリクエスト名を指定しておくと、安全に再試行できます。MCP の `send_task` では `idempotency_key` です。
+
+```bash
+nunchi ask --wait --idempotency-key trip-0412 echo "こんにちは"
+```
+
+- 同じアシスタントに同じキーと同じ本文で再送すると、新規送信せず既存のタスクを返します。失敗したタスクもそのまま返るため、やり直したい場合は新しいキーを使ってください。経路が無効になっていても既存のタスクは返ります。
+- 既存タスクが返った場合、CLI は標準エラーに、MCP は応答の `note` にその旨を示します。今回は新規送信しておらず、表示されているのは以前依頼したタスクの現在状態です。
+- 同じキーに異なる本文を渡すとエラーになり、何も送信しません。
+- 受け付けられずに拒否されたリクエスト（無効な経路など）はキーを消費しません。あとから同じキーで再送できます。
+- キーは 1〜128 文字の空白を含まない印字可能 ASCII 文字のみ使えます。アシスタントごとに別カウントされ、元帳へそのまま残るためパスワードなどは入れないでください。
+- 終了コードは新規タスクと同じです。`--wait` があれば返却されたタスクの状態を上表どおりに返し、なければ状態に関係なく 0 です。
+
+## アシスタントを接続する
+設定は `~/.nunchi/config.toml` に書きます。ファイルがない場合は `echo` のみ起動します。アシスタントごとに経路を 1 つ選び、設定を変更したらデーモンを再起動してください。公式経路はそのアシスタントのサーバー（`serve`）も再起動が必要です。`nunchi service` を使っている場合は同じ `install` コマンドを再実行すれば反映されます。ポート変更前は [pickle-inbox.md](docs/providers/pickle-inbox.md) を、Slack への移行前は [slack.md](docs/providers/slack.md) を先に確認してください。リンク先の各ガイドは韓国語で書かれています。
+
+| アシスタント | 経路 | 必要なもの | 返信が届くタイミング | ガイド |
+|---|---|---|---|---|
+| Pickle | 公式（inbox） | 公開 URL、定期実行タスク | 定期タスクが取得したとき（最短 5 分ごと）。1 日の上限に達すると翌日まで遅れることがある | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
+| Duet | 公式（inbox） | 公開 URL、コネクタ | Duet に定期確認を頼んであればその予定どおり（遅れることもある）、そうでなければ確認を指示したとき | [duet.md](docs/providers/duet.md) |
+| Dots | 公式（bridge） | 公開 URL、Python 3.11 以降、プラグイン | 送信するとすぐ通知される。購読が切れたら再度依頼が必要 | [dots.md](docs/providers/dots.md) |
+| Muse | 非公式 | ブラウザの Cookie でログイン | 送信するとすぐ開始。短い返信でも 1 分ほどかかる | [muse.md](docs/providers/muse.md) |
+| 4 つすべて | Slack | Slack ボット、アシスタントごとの専用チャンネル | メンションならすぐ、そうでなければアシスタントがチャンネルを確認したとき | [slack.md](docs/providers/slack.md) |
+
+Pickle の非公式経路は [pickle.md](docs/providers/pickle.md) にありますが、現在は新規ログインできません。
+
+Muse と Pickle の非公式経路では、アカウント停止や警告とみられる信号を受けると nunchi がその経路を自動で無効にします。再度有効にするにはターミナルで本人の確認が必要です。Muse アプリに未読メッセージが多く溜まっていると、nunchi が一部を読み切れず警告を見落とすことがあります。その場合でもタスクは送信し、履歴に一度だけ `확인하지 못했을 수 있어` と残します。この文言を見たら Muse アプリに警告が来ていないか確認してください。元帳へ遮断を書き込めなかった場合はホームにマーカーファイルを残し、デーモン再起動後も遮断を引き継ぎます。マーカーファイルまで書き込めなかった場合だけ（`not persisted` と表示）再起動で遮断が消える可能性があるため、この表示を見たらすぐアカウントを確認してください。公式経路と Slack にはこの自動遮断がないため、各アプリの通知を直接確認してください。経路の状態はデーモン稼働中に `nunchi route list` で見られます。
+
+## MCP から使う
+Claude Code には次のように登録します。パスは手元のバイナリの絶対パスに置き換えてください。
+
+```bash
+claude mcp add --scope user nunchi -- /path/to/nunchi mcp
+```
+
+JSON 設定を使うクライアントには次のように記述します。
+
+```json
+{"mcpServers":{"nunchi":{"command":"/path/to/nunchi","args":["mcp"]}}}
+```
+
+提供するツールは `list_agents`、`send_task`、`get_status`、`get_result`、`get_history`、`list_approvals` の 6 つです。承認に回答するツールは意図的に用意していません。ツールを呼ぶときはデーモンが起動している必要があります。
+
+長いテキストは先頭部分のみ返します。タスクの指示・返信・失敗理由はそれぞれ最大 20,000 文字、`get_history` の履歴は 1 件につき最大 2,000 文字です。切り詰めた末尾には `[truncated]` の行が付きます。返信と失敗理由の全文はターミナルで `nunchi status <タスク id>` から、指示の全文も含めて見る場合は Web ダッシュボードのタスク詳細から確認してください。`list_approvals` は既定 20 件・最大 100 件を返し、未回答の承認を優先して並べます。
+
+デーモンの応答が指定した待機時間より 8 秒を超えて遅れると、ツール呼び出しはエラーになります。ただし `send_task` がタスクを受け付けたあとに遅れた場合はエラーだけにせず、タスク id と再送しないよう求める案内を返します。タスク id も受け取れなかった場合は最初に使った `idempotency_key` で再試行してください。再ビルド後に `restart the daemon` エラーが出た場合は、同じビルドでデーモンを再起動してください。
+
+## Web ダッシュボード
+デーモンが動いている状態でターミナルから起動します。
+
+```bash
+nunchi web
+```
+
+1 回限りのログイン URL が表示されるので、この Mac のブラウザで開いてください。チャット、タスク一覧、承認ボックス、検索が使えます。詳しくは [web.md](docs/web.md) を参照してください。
+
+## ログイン時に自動起動する
+デーモンと公式経路サーバーを macOS LaunchAgent として登録します。先に各ガイドに沿ってアシスタントを準備し `config.toml` を作成してから、ターミナルで起動していたデーモンとサーバーを止めてください。引数には公式経路を使うアシスタント名だけを並べます。Muse はデーモン内で動くため不要です。
+
+```bash
+nunchi service install pickle duet dots
+nunchi service status
+```
+
+解除するときは先に公開 URL を閉じてから `nunchi service uninstall` を実行します。新しいバージョンを入れる際は[リリースチェックリスト](docs/release-checklist.md)に従ってください。
+
+## データの保存先
+| 内容 | 場所 |
+|---|---|
+| 設定 | `~/.nunchi/config.toml` |
+| タスクと返信 | `~/.nunchi/ledger.db`（Dots のメッセージと接続情報は `~/.nunchi/dots/data` にも保存） |
+| 自動起動ログ | `~/.nunchi/logs` |
+| ログイン情報とトークン | macOS Keychain の `nunchi` 項目 |
+
+Keychain の項目は macOS の `/usr/bin/security` で作成・読み取りします。Keychain がロック解除されている間は、同じ macOS ユーザーで動く別のプログラムも確認なしで読み取れます。信頼できないプログラムは別の macOS ユーザーアカウントで実行してください。
+
+`NUNCHI_HOME` に絶対パスを設定すると、`~/.nunchi` の代わりにそのディレクトリを使います。
+
+## さらに詳しく
+- 方針とマイルストーン: [plan.md](docs/plan.md)
+- ライセンス: [MIT](LICENSE)。流用コードの出典は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) に記載しています。
+- ドキュメントへの貢献: `README.md` を基準とします。内容を変更した際は、他の 4 言語の README にも同じ変更を反映してください。

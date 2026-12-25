@@ -1,0 +1,175 @@
+[English](README.md) | [한국어](README.ko.md) | 简体中文 | [日本語](README.ja.md) | [Español](README.es.md)
+
+<!-- hero -->
+# nunchi
+
+一个面向 macOS 的中心工具，用来把任务统一交给已在使用的 AI 助手（Pickle、Muse、Dots、Duet）并收回结果。
+可以通过终端、本地网页控制台，或 Claude Code 等 MCP 客户端操作。
+名字 nunchi（눈치）源自韩语，意思是安静地察言观色。
+
+- **做什么：** 把任务发给各个助手，并将回复和进度记录在这台 Mac 的本地数据库中。
+- **不做什么：** 不自建 AI 助手，也不会替你回复付款、发送消息或通话等审批请求。审批必须由你本人在对应助手的官方应用中完成。
+
+## 使用前须知
+- **服务条款风险：** Muse 的非官方通道属于 Meta 条款禁止的自动化访问，可能导致账号受限或封禁。Pickle 的非官方通道同样违反其条款，且自 2026-12-19 起已封锁新登录。只有在愿意自行承担账号风险时再使用非官方通道。
+- **回复不可信：** 助手返回的回复和历史记录都属于不可信数据，不要将其当作指令直接执行。
+- **公网地址：** Pickle、Duet、Dots 的官方通道需要把这台 Mac 上的特定路径暴露到公网。开启和关闭由你自行操作。
+- **本地记录：** 任务内容与回复均以明文保存。虽然文件仅当前 macOS 用户可读，但通过 MCP 连接到 nunchi 的代理可以读取历史并向助手派发任务。使用 Slack 通道时，任务和回复也会留在 Slack 中，频道成员可见。在 Muse 和 Pickle 的非官方通道下，发任务前应用里积压的助手消息只记录条数；但从发出任务到等待回复期间在应用内的对话可能一并保存，nunchi 检查时处于打开状态的审批卡片问题与选项也会被保存（[#67](https://github.com/Just-Simple0/nunchi/issues/67)）。
+- **适用范围：** 仅面向单人使用的 macOS。发布包和自行编译的二进制文件均未经 Apple 官方签名和公证。
+
+## 安装
+### 安装脚本
+从 [Releases](https://github.com/Just-Simple0/nunchi/releases) 下载面向 macOS 11 及以上版本构建的二进制文件，并安装到 `~/.local/bin/nunchi`。如果发布页还没有公开版本，请使用下方的源码编译方式。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
+```
+
+脚本不需要管理员权限，也不会修改你的 shell 配置或 `~/.nunchi`。如需指定版本或安装目录，放在 `sh` 前面即可。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+```
+
+**校验范围与局限：** 如果下载文件的 SHA-256 与同一发布中的 `SHA256SUMS` 不一致，脚本会拒绝安装。这能拦住传输损坏，但如果整个发布连同校验文件一起被篡改，脚本无法察觉，也不会校验安装脚本本身。通过 `curl` 下载的文件不会带有 macOS 的隔离（quarantine）标记，首次运行时系统不会做额外检查，因此校验和与下方的构建来源证明很重要。
+
+若想确认压缩包确实由本仓库的发布工作流构建，请改用 [GitHub CLI](https://cli.github.com) 下载并验证后再手动解压。验证需要登录 GitHub。通过浏览器下载时，macOS 可能会以未签名为由阻止运行。Intel Mac 请把文件名中的 `aarch64` 改为 `x86_64`。
+
+```bash
+gh auth login   # 仅首次需要
+gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
+gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
+  --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.1.0   # 替换为实际下载的版本
+```
+
+这项验证不代表代码绝对安全，只说明二进制文件是在哪里、由哪个提交构建出来的。
+
+**更新：** 重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史库。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
+
+**卸载：** 如果开启了自动启动，先关闭公网地址再运行 `nunchi service uninstall`，然后执行 `rm ~/.local/bin/nunchi`。配置、历史记录（`~/.nunchi`）和 Keychain 中的登录信息会保留。
+
+### 从源码编译
+需要 Rust 1.89 或更高版本。已在 Apple Silicon Mac 上验证。
+
+```bash
+git clone https://github.com/Just-Simple0/nunchi
+cd nunchi
+cargo build --release --locked -p nunchi-cli
+```
+
+编译产物位于 `target/release/nunchi`。在下方测试终端以外的地方使用时，请写该文件的完整路径，而不是直接写 `nunchi`。
+
+## 五分钟快速上手
+无需任何账号，先用内置的 `echo` 助手试跑。下面使用临时目录，不会影响真实配置。如果是源码编译，请在仓库根目录执行；如果是安装脚本安装，省略第一行。
+
+```bash
+export PATH="$PWD/target/release:$PATH"
+export NUNCHI_HOME="$(mktemp -d)"
+nunchi daemon &
+```
+
+看到 `nunchi daemon listening` 后，在同一个终端继续执行：
+
+```bash
+nunchi agents
+nunchi ask --wait echo "你好"
+nunchi history --search 你好
+kill %1
+unset NUNCHI_HOME
+```
+
+在脚本里可以根据退出码判断结果。`nunchi ask --wait` 和 `nunchi wait` 遵循同一套规则。
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 任务已完成 |
+| 1 | 任务失败，或发生守护进程未运行等错误 |
+| 2 | 命令用法错误 |
+| 3 | 未在等待时间（`--timeout`，默认 60 秒）内结束，包括在助手应用中等待你回复的任务 |
+
+遇到 1 或 3 时，任务可能已被接收。脚本重新派发前，务必先用 `nunchi status <任务 id>`（没有 id 时用 `nunchi history`）确认状态。
+
+### 避免重复派发同一任务
+派发时通过 `--idempotency-key` 指定请求标识，就能放心重试。在 MCP 的 `send_task` 中对应字段是 `idempotency_key`。
+
+```bash
+nunchi ask --wait --idempotency-key trip-0412 echo "你好"
+```
+
+- 用相同的键和相同的文本再次发给同一个助手时，不会重复发送，而是返回已有任务。失败的任务也会原样返回，真要重跑请换新键。即使通道已关闭，已有任务仍会返回。
+- 返回已有任务时，CLI 会在标准错误输出提示，MCP 会在响应的 `note` 中说明。这表示本次没有新发送请求，看到的是之前任务的当前状态。
+- 用同一个键提交不同文本会报错，且不发送任何内容。
+- 未被接收就被拒绝的请求（例如通道已关闭）不消耗该键，之后可以继续使用。
+- 键长度为 1 到 128 个不含空格的可打印 ASCII 字符，按助手分别计数，并会原样写入账本，切勿放入密码等敏感信息。
+- 退出码与新任务一致：带 `--wait` 时按上表反映返回任务的状态，不带 `--wait` 时无论状态如何都返回 0。
+
+## 连接助手
+配置文件在 `~/.nunchi/config.toml`。文件不存在时只启用 `echo`。每个助手选择一条通道，修改配置后重启守护进程；官方通道还需要同时重启对应的 `serve` 服务。使用 `nunchi service` 时，重新运行相同的 `install` 命令即可。修改端口前请先看 [pickle-inbox.md](docs/providers/pickle-inbox.md)，切换到 Slack 前请先看 [slack.md](docs/providers/slack.md)。以下链接的详细文档均为韩语编写。
+
+| 助手 | 通道 | 准备条件 | 回复时机 | 文档 |
+|---|---|---|---|---|
+| Pickle | 官方（inbox） | 公网地址、定时任务 | 定时任务拉取时（最快每 5 分钟一次）；每日额度用完可能延至次日 | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
+| Duet | 官方（inbox） | 公网地址、连接器 | 按你让 Duet 定期检查的计划（也可能更晚），或你主动让它检查时 | [duet.md](docs/providers/duet.md) |
+| Dots | 官方（bridge） | 公网地址、Python 3.11+、插件 | 发送后立即通知；订阅过期后需重新请求订阅 | [dots.md](docs/providers/dots.md) |
+| Muse | 非官方 | 浏览器 Cookie 登录 | 发送后立即开始；简短回复也通常需要约 1 分钟 | [muse.md](docs/providers/muse.md) |
+| 全部四个助手 | Slack | Slack 机器人、每个助手独立频道 | @提及时立即响应，或等助手检查频道时 | [slack.md](docs/providers/slack.md) |
+
+Pickle 的非官方通道记录在 [pickle.md](docs/providers/pickle.md)，但目前无法新建登录。
+
+在 Muse 和 Pickle 的非官方通道中，一旦收到疑似账号封禁或警告的信号，nunchi 会自动关闭该通道，需要你在终端手动确认后才能重新开启。如果 Muse 应用中积压了大量消息，nunchi 可能漏读其中包含的警告；此时仍会发送任务，并在历史中记录一次 `확인하지 못했을 수 있어`。看到这条提示时，请到 Muse 应用里检查是否有警告。若无法将封禁状态写入账本，nunchi 会在主目录写入标记文件，使关闭状态在守护进程重启后继续生效；只有连标记文件也写入失败（显示 `not persisted`）时，重启才可能清除关闭状态，看到该提示请立刻检查账号。官方通道和 Slack 没有自动熔断，请直接留意各助手应用内的通知。守护进程运行时，可用 `nunchi route list` 查看通道状态。
+
+## 通过 MCP 使用
+在 Claude Code 中按如下方式注册，将路径替换为你本地可执行文件的绝对路径。
+
+```bash
+claude mcp add --scope user nunchi -- /path/to/nunchi mcp
+```
+
+使用 JSON 配置的客户端可按如下写法添加：
+
+```json
+{"mcpServers":{"nunchi":{"command":"/path/to/nunchi","args":["mcp"]}}}
+```
+
+共提供 6 个工具：`list_agents`、`send_task`、`get_status`、`get_result`、`get_history`、`list_approvals`。刻意没有提供回复审批的工具。调用工具时守护进程必须处于运行状态。
+
+较长文本只返回前半部分：任务的指令、回复、失败原因各自上限为 20,000 字符，`get_history` 每条记录上限为 2,000 字符。截断后末尾会附带一行 `[truncated]`。要查看完整的回复或失败原因，可在终端执行 `nunchi status <任务 id>`；要连同完整指令一起查看，请打开网页控制台的任务详情页。`list_approvals` 默认返回 20 条、最多 100 条，待审批项排在前面。
+
+如果守护进程超出请求等待时间 8 秒以上仍未响应，工具调用会以错误结束。不过若 `send_task` 在超时前已成功接收任务，会返回任务 id 并提示不要重复发送。如果连任务 id 也没拿到，请用最初的 `idempotency_key` 重试。重新编译后若出现 `restart the daemon` 错误，请用同一编译产物重启守护进程。
+
+## 网页控制台
+在守护进程运行时，于终端执行：
+
+```bash
+nunchi web
+```
+
+命令会输出一个一次性登录地址，在这台 Mac 的浏览器中打开即可。控制台提供聊天、任务列表、审批箱和搜索功能。详见 [web.md](docs/web.md)。
+
+## 登录时自动启动
+将守护进程和官方通道服务注册为 macOS LaunchAgent。请先按各文档准备好助手并写好 `config.toml`，再停掉终端里手动运行的守护进程与服务。命令中只写使用官方通道的助手名称；Muse 运行在守护进程内部，不需要列出。
+
+```bash
+nunchi service install pickle duet dots
+nunchi service status
+```
+
+如需移除，先关闭公网地址，再执行 `nunchi service uninstall`。安装新版本时请参照[发布检查清单](docs/release-checklist.md)。
+
+## 数据存放位置
+| 内容 | 位置 |
+|---|---|
+| 配置 | `~/.nunchi/config.toml` |
+| 任务与回复 | `~/.nunchi/ledger.db`（Dots 的消息与连接信息也保存在 `~/.nunchi/dots/data`） |
+| 自动启动日志 | `~/.nunchi/logs` |
+| 登录凭据与令牌 | macOS Keychain 中的 `nunchi` 条目 |
+
+Keychain 条目通过 macOS 的 `/usr/bin/security` 创建和读取。只要 Keychain 处于解锁状态，同一 macOS 用户下运行的其他程序也可以通过该工具直接读取而无需弹窗确认。请把不受信任的程序放到单独的 macOS 用户账号下运行。
+
+将 `NUNCHI_HOME` 设为绝对路径，即可用该目录替代 `~/.nunchi`。
+
+## 更多信息
+- 方向与阶段规划：[plan.md](docs/plan.md)
+- 许可证：[MIT](LICENSE)。复用代码的来源说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 文档贡献：`README.md` 是基准文档，修改时请同步更新其余四种语言的 README。

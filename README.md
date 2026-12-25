@@ -1,51 +1,56 @@
+English | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Español](README.es.md)
+
+<!-- hero -->
 # nunchi
 
-이미 쓰고 있는 AI 비서(Pickle, Muse, Dots, Duet)에게 한곳에서 일을 맡기고 결과를 받는 macOS용 허브야.
-터미널, 웹 대시보드, 그리고 Claude Code 같은 MCP 클라이언트에서 쓸 수 있어.
+A macOS hub for delegating tasks to the AI assistants you already use (Pickle, Muse, Dots, Duet) and collecting their replies in one place.
+You can drive it from your terminal, a local web dashboard, or an MCP client such as Claude Code.
+Its name, nunchi (눈치), is Korean for quietly reading the room.
 
-- **하는 일:** 비서에게 작업을 보내고, 답과 진행 상황을 이 Mac의 데이터베이스에 기록해.
-- **하지 않는 일:** 비서를 직접 만들지 않아. 결제나 발송 같은 승인에 대신 답하지도 않아. 승인은 비서 앱에서 네가 직접 해.
+- **What it does:** Sends tasks to your assistants and logs their replies and progress in a local database on your Mac.
+- **What it does not do:** It doesn't build an AI assistant of its own, and it never answers approval prompts for payments, messages, or calls on your behalf. You handle those yourself in the assistant's own app.
 
-## 먼저 알아 둘 것
-- **약관 위험:** Muse의 비공개 경로는 Meta 약관이 금지하는 자동 접근에 해당해서 계정이 제한되거나 정지될 수 있어. Pickle의 비공개 경로도 약관이 금지하고, 2026-12-19부터 새 로그인이 막혀 있어. 본인 계정의 위험을 감수할 때만 써.
-- **공개 주소:** Pickle, Duet, Dots의 공식 경로는 이 Mac의 일부 주소를 인터넷에 열어야 해. 열고 닫는 건 네가 직접 해.
-- **기록:** 맡긴 글과 답은 암호화하지 않고 저장해. 파일은 너만 읽을 수 있지만, nunchi를 MCP로 연결한 에이전트는 기록을 읽고 비서에게 일을 맡길 수 있어. Slack 경로를 쓰면 맡긴 글과 답이 Slack에도 남아서 채널 구성원이 볼 수 있어. Muse와 Pickle의 비공개 경로에서는 작업을 보내기 전에 앱에 쌓인 비서 메시지는 개수만 저장해. 작업을 보내는 순간부터 답을 기다리는 동안 앱에서 나눈 대화는 함께 저장될 수 있고, nunchi가 확인할 때 열려 있는 승인 카드의 질문과 선택지도 저장돼([#67](https://github.com/Just-Simple0/nunchi/issues/67)).
-- **범위:** 혼자 쓰는 macOS만 생각하고 만들었어. 릴리스 파일에도, 직접 빌드한 파일에도 Apple 정식 서명과 공증은 없어.
+## Before you start
+- **Terms risk:** Muse's unofficial route falls under automated access prohibited by Meta's terms, which can get your account restricted or suspended. Pickle's unofficial route also breaks its terms and has blocked new logins since 2026-12-19. Only use unofficial routes if you accept that risk on your own account.
+- **Untrusted replies:** Replies and history from assistants are untrusted data. Don't treat them as instructions or execute them blindly.
+- **Public URLs:** The official routes for Pickle, Duet, and Dots require exposing specific paths on your Mac to the internet. Opening and closing those tunnels is up to you.
+- **Local history:** Prompts and replies are stored unencrypted. Only your macOS user can read the files, though any agent connected to nunchi over MCP can read history and send tasks. If you use the Slack route, prompts and replies also appear in Slack where channel members can see them. On the unofficial Muse and Pickle routes, nunchi only records a count of messages already sitting in the app before a task is sent. Messages exchanged in the app while waiting for a reply can be saved alongside it, as can the questions and options of open approval cards when nunchi checks them ([#67](https://github.com/Just-Simple0/nunchi/issues/67)).
+- **Scope:** Built for a single-user Mac. Neither the release binaries nor self-built binaries are Apple-signed or notarized.
 
-## 설치
-### 설치 스크립트
-macOS 11 이상을 대상으로 빌드한 파일을 [릴리스](https://github.com/Just-Simple0/nunchi/releases)에서 받아 `~/.local/bin/nunchi`에 넣어. 릴리스 페이지에 공개된 버전이 없으면 받을 파일도 없으니 아래의 직접 빌드를 써.
+## Install
+### Install script
+Downloads a binary built for macOS 11 or later from [Releases](https://github.com/Just-Simple0/nunchi/releases) and places it at `~/.local/bin/nunchi`. If no release is published yet, build from source below instead.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
 ```
 
-관리자 권한을 쓰지 않고, 셸 설정이나 `~/.nunchi`도 건드리지 않아. 버전이나 폴더를 고르려면 `sh` 앞에 적어.
+The script doesn't ask for root privileges and doesn't touch your shell config or `~/.nunchi`. Set a version or directory before `sh` if you want to override the defaults.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
-**확인되는 것과 안 되는 것:** 스크립트는 받은 파일의 SHA-256이 릴리스의 `SHA256SUMS`와 다르면 설치하지 않아. 전송 중에 깨진 파일은 걸러 내지만, 체크섬도 같은 릴리스에서 받으니 누가 릴리스를 통째로 바꿔치기하면 막지 못해. 설치 스크립트 자체도 확인해 주지 않아. curl로 받은 파일에는 macOS의 격리(quarantine) 표시가 붙지 않아서, macOS가 처음 실행할 때 하는 검사도 거치지 않아. 그래서 체크섬과 아래의 출처 증명이 중요해.
+**What this checks and what it doesn't:** The script aborts if the downloaded archive's SHA-256 doesn't match `SHA256SUMS` from the same release. That catches corrupted downloads, not a compromised release where both files were swapped, and it doesn't verify the install script itself. Files fetched with `curl` don't get macOS's quarantine flag, so macOS skips its first-run check. That makes the checksum and the provenance check below worth doing.
 
-파일이 이 저장소의 릴리스 워크플로에서 만들어졌는지까지 보려면 설치 스크립트 대신 [GitHub CLI](https://cli.github.com)로 받아 확인한 뒤 풀어서 써. GitHub에 로그인해야 확인할 수 있어. 브라우저로 받으면 macOS가 서명 없는 파일이라며 실행을 막을 수 있어. Intel Mac이면 파일 이름의 `aarch64`를 `x86_64`로 바꿔.
+To verify that an archive came from this repository's release workflow, download and verify it with the [GitHub CLI](https://cli.github.com) instead of the install script, then unpack it yourself. You need to be logged into GitHub. Downloading through a browser may trigger macOS to block the unsigned binary. On Intel Macs, replace `aarch64` with `x86_64`.
 
 ```bash
-gh auth login   # 처음 한 번만
+gh auth login   # first time only
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.0   # 받은 버전으로 바꿔
+  --source-ref refs/tags/v0.1.0   # replace with the downloaded version
 ```
 
-이 확인도 코드가 안전하다는 뜻은 아니야. 어디서 어떤 커밋으로 빌드했는지만 알려 줘.
+Attestation doesn't prove the code is safe. It only proves where and from which commit the binary was built.
 
-**업데이트:** 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
+**Updating:** Run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open a ledger written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again with all of your configured assistants to switch to the new binary.
 
-**삭제:** 자동 실행을 쓴다면 공개 주소를 닫고 `nunchi service uninstall`부터 실행해. 그다음 `rm ~/.local/bin/nunchi`로 지워. 설정과 기록(`~/.nunchi`), Keychain의 로그인 값은 그대로 남아.
+**Removing:** If you use auto-start, close any public URLs first and run `nunchi service uninstall`. Then delete the binary with `rm ~/.local/bin/nunchi`. Your config and history (`~/.nunchi`) and Keychain entries remain untouched.
 
-### 직접 빌드
-Rust 1.89 이상이 필요해. Apple Silicon Mac에서 확인했어.
+### Build from source
+Requires Rust 1.89 or later. Verified on Apple Silicon Macs.
 
 ```bash
 git clone https://github.com/Just-Simple0/nunchi
@@ -53,10 +58,10 @@ cd nunchi
 cargo build --release --locked -p nunchi-cli
 ```
 
-실행 파일은 `target/release/nunchi`야. 아래 시험에 쓰는 터미널 말고 다른 곳에서는 `nunchi` 대신 이 파일의 전체 경로를 써.
+The binary is written to `target/release/nunchi`. Outside the test terminal below, pass its full path instead of bare `nunchi`.
 
-## 5분 만에 써 보기
-계정 없이 내장 `echo`로 시험해. 임시 폴더를 쓰니 실제 설정에 영향이 없어. 직접 빌드했으면 저장소 루트에서 실행하고, 설치 스크립트를 썼으면 첫 줄은 빼.
+## Try it in five minutes
+Try the built-in `echo` assistant with no accounts needed. It uses a temporary directory so your real setup stays untouched. Run this from the repository root if you built from source, or skip the first line if you used the install script.
 
 ```bash
 export PATH="$PWD/target/release:$PATH"
@@ -64,106 +69,107 @@ export NUNCHI_HOME="$(mktemp -d)"
 nunchi daemon &
 ```
 
-`nunchi daemon listening`이 나오면 같은 터미널에서 이어서 해.
+Once `nunchi daemon listening` appears, continue in the same terminal.
 
 ```bash
 nunchi agents
-nunchi ask --wait echo "안녕"
-nunchi history --search 안녕
+nunchi ask --wait echo "hello"
+nunchi history --search hello
 kill %1
 unset NUNCHI_HOME
 ```
 
-스크립트에서는 종료 코드로 결과를 구분해. `nunchi ask --wait`와 `nunchi wait`에 똑같이 적용돼.
+Scripts can branch on the exit code. Both `nunchi ask --wait` and `nunchi wait` use the same codes.
 
-| 종료 코드 | 뜻 |
+| Exit code | Meaning |
 |---|---|
-| 0 | 작업이 완료됐어 |
-| 1 | 작업이 실패했거나, 데몬이 꺼진 것 같은 오류가 났어 |
-| 2 | 명령을 잘못 썼어 |
-| 3 | 기다리는 시간(`--timeout`, 기본 60초) 안에 작업이 끝나지 않았어. 비서 앱에서 네 답을 기다리는 작업도 여기에 들어가 |
+| 0 | The task completed |
+| 1 | The task failed, or an error occurred (such as the daemon not running) |
+| 2 | Invalid command usage |
+| 3 | The task didn't finish within `--timeout` (default 60 seconds), including tasks waiting for your reply in an assistant app |
 
-1이나 3이 나오면 작업이 이미 접수됐을 수 있으니, 스크립트에서 다시 맡기기 전에 `nunchi status <작업 id>`로(id가 없으면 `nunchi history`로) 꼭 확인해.
+On exit code 1 or 3, the task may already have been accepted. Check `nunchi status <task-id>` (or `nunchi history` if you don't have an id) before sending it again from a script.
 
-### 같은 일을 두 번 맡기지 않기
-맡길 때 `--idempotency-key`로 그 요청의 이름을 정해 두면 안심하고 다시 시도할 수 있어. MCP의 `send_task`에서는 `idempotency_key`야.
+### Avoid duplicate tasks
+Pass `--idempotency-key` when sending a task so you can retry safely. In MCP `send_task`, the field is `idempotency_key`.
 
 ```bash
-nunchi ask --wait --idempotency-key trip-0412 echo "안녕"
+nunchi ask --wait --idempotency-key trip-0412 echo "hello"
 ```
 
-- 같은 비서에게 같은 키와 같은 글로 다시 맡기면 새로 보내지 않고 이미 있는 작업을 돌려줘. 실패한 작업도 그대로 돌려주니, 정말 다시 시키려면 새 키를 써. 경로가 꺼져 있어도 이미 있는 작업은 돌려줘.
-- 이미 있던 작업이면 터미널에서는 표준 오류에, MCP에서는 응답의 `note`에 알려. 이번에는 새로 보낸 게 없고, 함께 나오는 건 전에 맡긴 작업의 지금 상태라는 뜻이야.
-- 같은 키에 다른 글을 넣으면 오류가 나고 아무것도 보내지 않아.
-- 접수되지 않고 거절된 요청(예: 꺼진 경로)은 키를 쓰지 않은 걸로 쳐. 나중에 같은 키로 다시 맡길 수 있어.
-- 키는 1~128자이고, 공백 없는 ASCII 글자·숫자·기호만 돼. 비서마다 따로 세고, 원장에 그대로 남으니 비밀번호 같은 건 넣지 마.
-- 종료 코드는 새 작업과 같아. `--wait`가 있으면 돌려받은 작업의 상태를 위 표대로 알리고, 없으면 상태와 상관없이 0이야.
+- Resending the same key and prompt to the same assistant returns the existing task instead of sending a new one. Failed tasks are returned as-is too, so use a new key if you actually want to run it again. Even if the route is disabled, an existing task is still returned.
+- When an existing task is returned, the CLI notes it on stderr and MCP notes it in the response `note`. That means nothing new was sent and you're seeing the current state of the earlier task.
+- Reusing a key with a different prompt returns an error and sends nothing.
+- A rejected request that was never accepted (for example, on a disabled route) doesn't consume the key. You can reuse it later.
+- Keys must be 1 to 128 printable ASCII characters with no spaces. They are scoped per assistant and stored verbatim in the ledger, so don't put passwords or secrets in them.
+- Exit codes match a fresh task: with `--wait`, the returned task's state determines the code from the table above; without `--wait`, it exits 0 regardless of state.
 
-## 비서 연결하기
-설정은 `~/.nunchi/config.toml`에 써. 파일이 없으면 `echo`만 떠. 비서마다 경로를 하나 고르고, 설정을 바꾸면 데몬을 다시 시작해. 공식 경로는 그 비서의 서버(`serve`)도 함께 다시 시작해야 해. `nunchi service`로 켰다면 같은 `install` 명령을 다시 실행하면 돼. 포트를 바꿀 때는 [pickle-inbox.md](docs/providers/pickle-inbox.md)를, Slack으로 옮길 때는 [slack.md](docs/providers/slack.md)를 먼저 봐.
+## Connect assistants
+Configuration lives in `~/.nunchi/config.toml`. Without that file, only `echo` is available. Pick one route per assistant, and restart the daemon after editing the config. Official routes also need their `serve` process restarted. If you use `nunchi service`, running the same `install` command again handles both. Read [pickle-inbox.md](docs/providers/pickle-inbox.md) before changing ports, and [slack.md](docs/providers/slack.md) before switching to Slack. The linked guides are written in Korean.
 
-| 비서 | 경로 | 준비할 것 | 답이 오는 때 | 문서 |
+| Assistant | Route | Requirements | When replies arrive | Guide |
 |---|---|---|---|---|
-| Pickle | 공식(inbox) | 공개 주소, 예약 작업 | 예약 작업이 가져갈 때(가장 짧게 5분마다). 하루 사용량을 다 쓰면 다음 날까지 늦어질 수 있어 | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
-| Duet | 공식(inbox) | 공개 주소, 커넥터 | Duet에게 주기적으로 확인해 달라고 부탁해 뒀으면 그 예약에 맞춰(더 늦어질 수도 있어). 아니면 확인하라고 말할 때 | [duet.md](docs/providers/duet.md) |
-| Dots | 공식(브리지) | 공개 주소, Python 3.11 이상, 플러그인 | 보내면 바로 알려 줘. 구독이 만료되면 다시 부탁해야 해 | [dots.md](docs/providers/dots.md) |
-| Muse | 비공개 | 브라우저 쿠키로 로그인 | 보내면 바로 시작해. 짧은 답도 1분쯤 걸려 | [muse.md](docs/providers/muse.md) |
-| 네 비서 모두 | Slack | Slack 봇, 비서마다 전용 채널 | 멘션이면 바로, 아니면 비서가 채널을 확인할 때 | [slack.md](docs/providers/slack.md) |
+| Pickle | Official (inbox) | Public URL, scheduled task | When the scheduled task polls (every 5 minutes at fastest); may wait until the next day if daily quota runs out | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
+| Duet | Official (inbox) | Public URL, connector | On the schedule you asked Duet to check (or later), or when you tell it to check | [duet.md](docs/providers/duet.md) |
+| Dots | Official (bridge) | Public URL, Python 3.11+, plugin | Delivered immediately; you need to ask it to resubscribe when the subscription expires | [dots.md](docs/providers/dots.md) |
+| Muse | Unofficial | Browser cookie login | Starts immediately; even short replies take about a minute | [muse.md](docs/providers/muse.md) |
+| All four | Slack | Slack bot, dedicated channel per assistant | Immediately on mention, or when the assistant checks the channel | [slack.md](docs/providers/slack.md) |
 
-Pickle의 비공개 경로는 [pickle.md](docs/providers/pickle.md)에 있지만 지금은 새로 로그인할 수 없어.
+Pickle's unofficial route is documented in [pickle.md](docs/providers/pickle.md), though new logins are currently blocked.
 
-Muse와 Pickle의 비공개 경로에서는 계정 정지나 경고로 보이는 신호를 받으면 nunchi가 그 경로를 꺼. 다시 켜려면 네가 터미널에서 확인해야 해. Muse 앱에 쌓인 메시지가 많으면 nunchi가 일부를 읽지 못해 그 안의 경고를 놓칠 수 있어. 그래도 작업은 보내고, 기록에 `확인하지 못했을 수 있어`라고 한 번 남겨. 이 문구를 보면 Muse 앱에 경고가 없는지 확인해. 원장에 차단을 쓰지 못하면 홈에 표식 파일로 남겨서 데몬이 다시 시작돼도 이어져. 표식 파일까지 쓰지 못했을 때만(`not persisted`로 표시돼) 다시 시작하면 차단이 사라질 수 있으니, 이 표시를 보면 바로 계정부터 확인해. 공식 경로와 Slack에는 이런 자동 차단이 없으니 비서 앱의 알림을 직접 확인해. 경로 상태는 데몬이 떠 있을 때 `nunchi route list`로 봐.
+On the unofficial Muse and Pickle routes, nunchi disables the route if it sees a signal that looks like an account suspension or warning. Re-enabling it requires manual confirmation in your terminal. If many unread messages pile up in the Muse app, nunchi may not read all of them and could miss a warning. It still sends the task and logs `확인하지 못했을 수 있어` once in history; if you see that message, check the Muse app for warnings. When nunchi can't write a block to the ledger, it writes a marker file in `NUNCHI_HOME` so the block survives a daemon restart. Only if writing the marker file also fails (shown as `not persisted`) can a restart clear the block, so check your account right away if you see that label. Official routes and Slack don't have this automatic kill switch, so watch each assistant's own notifications. Run `nunchi route list` while the daemon is running to inspect route status.
 
-## MCP로 쓰기
-Claude Code에는 이렇게 등록해. 경로는 네 실행 파일의 절대 경로로 바꿔.
+## Use over MCP
+Register nunchi in Claude Code, replacing the path with the absolute path to your binary.
 
 ```bash
-claude mcp add --scope user nunchi -- /절대/경로/nunchi mcp
+claude mcp add --scope user nunchi -- /path/to/nunchi mcp
 ```
 
-JSON 설정을 쓰는 클라이언트에는 이렇게 넣어.
+For clients that take JSON configuration:
 
 ```json
-{"mcpServers":{"nunchi":{"command":"/절대/경로/nunchi","args":["mcp"]}}}
+{"mcpServers":{"nunchi":{"command":"/path/to/nunchi","args":["mcp"]}}}
 ```
 
-도구는 `list_agents`, `send_task`, `get_status`, `get_result`, `get_history`, `list_approvals` 6개야. 승인에 답하는 도구는 일부러 넣지 않았어. 도구를 부를 때 데몬이 떠 있어야 해.
+Six tools are exposed: `list_agents`, `send_task`, `get_status`, `get_result`, `get_history`, and `list_approvals`. There is deliberately no tool to answer approvals. The daemon must be running when a tool is called.
 
-긴 글은 앞부분만 줘. 작업의 지시, 답, 실패 이유는 각각 2만 자까지, `get_history`의 기록은 하나에 2천 자까지야. 자른 글 뒤에는 `[truncated]` 줄이 붙어. 답과 실패 이유의 전체 글은 터미널에서 `nunchi status <작업 id>`로, 지시까지 보려면 웹 대시보드의 작업 상세에서 봐. `list_approvals`는 기본 20개, 최대 100개를 주고, 답을 기다리는 것부터 보여 줘.
+Long text is truncated from the end: up to 20,000 characters each for a task's prompt, reply, and failure reason, and up to 2,000 characters per `get_history` entry. Truncated text is followed by a `[truncated]` line. To read the full reply or failure reason, run `nunchi status <task-id>` in a terminal; to see the full prompt as well, open the task detail page in the web dashboard. `list_approvals` returns 20 items by default (up to 100), with pending approvals first.
 
-데몬이 요청한 대기 시간보다 8초 넘게 늦으면 도구 호출은 오류로 끝나. 다만 `send_task`가 작업을 접수시킨 뒤에 늦어지면 오류만 주지 않고, 작업 id와 다시 보내지 말라는 안내를 함께 줘. 작업 id도 받지 못했다면 처음에 쓴 `idempotency_key`로 다시 불러. 새로 빌드한 뒤 `restart the daemon`이라는 오류가 나오면 데몬도 같은 빌드로 다시 시작해.
+If the daemon takes more than 8 seconds past the requested wait time, the tool call fails with an error. If `send_task` already accepted the task before timing out, it returns the task id with a note not to resend it. If you didn't receive a task id either, retry with the same `idempotency_key`. If you see `restart the daemon` after a rebuild, restart the daemon using the same build.
 
-## 웹 대시보드
-데몬이 떠 있을 때 터미널에서 실행해.
+## Web dashboard
+Run this in a terminal while the daemon is up:
 
 ```bash
 nunchi web
 ```
 
-한 번만 쓸 수 있는 로그인 주소가 나와. 이 Mac의 브라우저로 열어. 채팅, 작업 목록, 승인함, 검색이 있어. 자세한 건 [web.md](docs/web.md)를 봐.
+It prints a one-time login URL to open in your Mac's browser. The dashboard includes chat, a task list, an approvals inbox, and search. See [web.md](docs/web.md) for details.
 
-## 로그인할 때 자동으로 켜기
-데몬과 공식 경로 서버를 macOS LaunchAgent로 등록해. 먼저 각 문서대로 비서를 준비하고 `config.toml`을 만들어. 터미널에서 켠 데몬과 서버는 꺼. 이름은 공식 경로를 쓰는 비서만 적어. Muse는 데몬 안에서 돌아서 적지 않아.
+## Start at login
+Register the daemon and official-route servers as macOS LaunchAgents. Prepare each assistant and write `config.toml` first, then stop any daemon or servers running in a terminal. List only the assistants using official routes; Muse runs inside the daemon so leave it out.
 
 ```bash
 nunchi service install pickle duet dots
 nunchi service status
 ```
 
-없애려면 공개 주소를 먼저 닫고 `nunchi service uninstall`을 실행해. 새 버전을 설치할 때는 [배포 점검표](docs/release-checklist.md)를 따라 해.
+To remove the services, close your public URLs first and run `nunchi service uninstall`. Follow the [release checklist](docs/release-checklist.md) when installing a new version.
 
-## 저장되는 곳
-| 내용 | 위치 |
+## Where data lives
+| Data | Location |
 |---|---|
-| 설정 | `~/.nunchi/config.toml` |
-| 작업과 답 | `~/.nunchi/ledger.db`. Dots의 메시지와 연결 정보는 `~/.nunchi/dots/data`에도 남아 |
-| 자동 실행 로그 | `~/.nunchi/logs` |
-| 로그인 값과 토큰 | macOS Keychain의 `nunchi` 항목 |
+| Config | `~/.nunchi/config.toml` |
+| Tasks and replies | `~/.nunchi/ledger.db` (Dots messages and connection state are also stored in `~/.nunchi/dots/data`) |
+| Auto-start logs | `~/.nunchi/logs` |
+| Login sessions and tokens | `nunchi` entries in macOS Keychain |
 
-Keychain 항목은 macOS의 `/usr/bin/security`로 만들고 읽어. Keychain이 잠겨 있지 않으면, 같은 macOS 사용자로 실행된 다른 프로그램도 이 도구로 묻지 않고 읽을 수 있어. 믿지 않는 프로그램은 다른 사용자 계정에서 실행해.
+Keychain items are created and read through macOS `/usr/bin/security`. While your Keychain is unlocked, other programs running under the same macOS user can read them through that tool without prompting. Run untrusted software under a separate macOS user account.
 
-`NUNCHI_HOME`에 절대 경로를 넣으면 `~/.nunchi` 대신 그 폴더를 써.
+Set `NUNCHI_HOME` to an absolute path to use a different directory instead of `~/.nunchi`.
 
-## 더 보기
-- 방향과 단계: [plan.md](docs/plan.md)
-- 라이선스: [MIT](LICENSE). 옮겨 온 코드의 출처는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있어.
+## More
+- Direction and milestones: [plan.md](docs/plan.md)
+- License: [MIT](LICENSE). Attribution for borrowed code is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Contributing to docs: `README.md` is the source of truth. Carry any change here over to the other four README translations.
