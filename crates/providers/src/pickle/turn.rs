@@ -12,6 +12,7 @@ use nunchi_core::provider::{EventSink, ProviderError, ProviderEvent};
 use regex::Regex;
 use tokio::time::Instant;
 
+use super::Latch;
 use super::cards::outcome;
 use super::room::{Delta, Entry, Room};
 use super::session::Session;
@@ -20,11 +21,12 @@ use super::text::clean;
 
 pub(crate) async fn run(
     session: &Session,
+    latch: &Latch,
     settings: &Settings,
     prompt: &str,
     sink: &EventSink,
 ) -> Result<(), ProviderError> {
-    let room = Room::open(session, sink.state()).await?;
+    let room = Room::open(session, sink.state(), latch).await?;
     // Pickle pairs replies with prompts only by order, so what arrived since the last task
     // may be its late answer or a conversation the person had in the app. Only the count
     // is recorded. A suspension notice stops the task after its delta is handled.

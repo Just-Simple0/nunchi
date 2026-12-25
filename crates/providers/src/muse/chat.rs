@@ -59,6 +59,7 @@ async fn since(
     newest: Events,
     sink: &mut TaskEvents<'_>,
 ) -> Result<(Events, bool), ProviderError> {
+    report_warning(&newest, sink);
     let mut events = match history(rpc, 30).await {
         Ok(events) => events,
         Err(err) => return Err(or_warning(&newest, err.into())),
@@ -67,6 +68,7 @@ async fn since(
     let mut reached = !starts_after(&events, cursor);
     events.retain(|(seq, _)| *seq > cursor);
     if !reached {
+        report_warning(&events, sink);
         match history(rpc, 100).await {
             Ok(mut wide) => {
                 // An empty reply says nothing about the span.
@@ -86,6 +88,14 @@ async fn since(
         }
     }
     Ok((events, reached))
+}
+
+/// Lets the hub keep a warning while more is read: the oldest one has to be handled first, but the
+/// daemon may stop before that read ends.
+fn report_warning(events: &Events, sink: &TaskEvents<'_>) {
+    if let Some((_, word)) = warning(events) {
+        sink.hub.state().block_found(word);
+    }
 }
 
 /// A warning already read outranks the failure to read more. The cursor stays, so the events

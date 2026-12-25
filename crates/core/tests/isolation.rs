@@ -23,7 +23,7 @@ enum Adapter {
     Reply,
     /// Never returns from `send`; signals once it is there.
     Hang(mpsc::Sender<()>),
-    /// Emits without end; signals once the backlog is queued.
+    /// Emits without end, also when the queue is full; signals once the backlog is queued.
     Flood(mpsc::Sender<()>),
 }
 
@@ -59,7 +59,7 @@ impl Provider for Adapter {
                 }
                 reached.send(()).await.unwrap();
                 loop {
-                    sink.emit(ProviderEvent::Progress("flood".into()))?;
+                    let _ = sink.emit(ProviderEvent::Progress("flood".into()));
                     tokio::task::yield_now().await;
                 }
             }
