@@ -167,6 +167,8 @@ async fn an_unclear_outcome_is_reported_and_not_repeated() {
         assert!(!response.headers().contains_key("hx-trigger"));
         let body = response.text().await.unwrap();
         assert!(body.contains("보냈는지 확인하지 못했어"), "{body}");
+        let list = format!(r#"href="{}/tasks""#, web.app.secrets.base);
+        assert!(body.contains(&list), "{body}");
     }
     asked.recv().await.unwrap();
     assert!(asked.try_recv().is_err(), "the task was sent a second time");
@@ -202,6 +204,8 @@ async fn a_refused_send_can_be_pressed_again() {
     daemon.stop().await;
     let refused = web.send(&form, "helper", "later").await;
     assert!(!refused.headers().contains_key("hx-trigger"));
+    // What the page script looks for to reword this once the daemon is back.
+    assert!(refused.text().await.unwrap().contains("data-was-off"));
     daemon.restart().await;
     assert_eq!(
         web.send(&form, "helper", "later").await.headers()["hx-trigger"],

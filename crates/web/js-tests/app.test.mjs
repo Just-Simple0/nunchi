@@ -280,6 +280,35 @@ test("Enter and the send shortcut are timed like a click", () => {
   assert.ok(handled());
 });
 
+test("a held key does not answer the question it raised", () => {
+  const ui = page();
+  let submitted = 0;
+  ui.composer.requestSubmit = () => (submitted += 1);
+  const held = (key, target, timeStamp, more) =>
+    ui.emit("keydown", {
+      key, target, timeStamp, repeat: true, ...more,
+      preventDefault() {
+        this.prevented = true;
+      },
+    });
+  ui.question(10_000);
+  assert.ok(held("Enter", ui.button, 12_000).prevented, "the browser would click again");
+  held("Enter", ui.composer.elements.prompt, 12_000, { metaKey: true });
+  assert.equal(submitted, 0);
+  // Space clicks when it is let go, and counts from when it went down.
+  held(" ", ui.button, 9_900, { repeat: false });
+  held(" ", ui.button, 12_000);
+  ui.emit("click", { target: ui.button, timeStamp: 12_100 });
+  ui.clock.now = 12_100;
+  const sent = ui.emit("htmx:beforeRequest", {
+    detail: { elt: ui.composer, xhr: {}, requestConfig: { elt: ui.composer } },
+    preventDefault() {
+      this.prevented = true;
+    },
+  });
+  assert.ok(sent.prevented);
+});
+
 test("a send that timed out is unknown and links to the task list", () => {
   const ui = page();
   ui.answer(ui.composer, ui.press(1), 504);

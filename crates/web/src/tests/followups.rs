@@ -2,11 +2,12 @@
 
 use std::path::Path;
 
-use reqwest::{header, redirect};
+use reqwest::{RequestBuilder, header, redirect};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixListener;
 
 use super::harness::{Daemon, Web};
+use super::requests::fake_daemon;
 
 /// A daemon with no agents that cannot read its approvals.
 fn without_agents(socket: &Path) {
@@ -31,6 +32,33 @@ async fn logged_in(socket: std::path::PathBuf) -> Web {
     let web = Web::start(socket).await;
     web.log_in().await;
     web
+}
+
+fn issue(web: &Web) -> String {
+    web.app.forms.lock().unwrap().issue().unwrap()
+}
+
+/// The bound the task page puts on its button for forgetting.
+fn upto(tasks: &str) -> &str {
+    let start = tasks.find(r#"name="upto" value=""#).unwrap() + 19;
+    &tasks[start..start + tasks[start..].find('"').unwrap()]
+}
+
+/// The button for forgetting, pressed with neither a session nor an origin.
+fn bare_forget(web: &Web, csrf: &str, upto: &str) -> RequestBuilder {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .build()
+        .unwrap()
+        .post(format!("{}{}/forget", web.url, web.app.secrets.base))
+        .form(&[("csrf", csrf), ("upto", upto)])
+}
+
+fn forget(web: &Web, csrf: &str, upto: &str) -> RequestBuilder {
+    bare_forget(web, csrf, upto)
+        .header(header::COOKIE, web.cookie())
+        .header(header::ORIGIN, &web.url)
 }
 
 #[tokio::test]
@@ -74,33 +102,19 @@ async fn a_socket_that_cannot_be_opened_is_not_called_a_refusal() {
 async fn the_owner_can_forget_unseen_sends_and_is_then_not_asked() {
     let daemon = Daemon::start().await;
     let web = logged_in(daemon.socket()).await;
-    let issue = || web.app.forms.lock().unwrap().issue().unwrap();
     // Sent, and no browser ever says it showed the answer.
-    web.send(&issue(), "helper", "once").await;
+    web.send(&issue(&web), "helper", "once").await;
     let tasks = web.page("/tasks").await;
     assert!(tasks.contains("data-unseen"), "{tasks}");
-    let start = tasks.find(r#"name="upto" value=""#).unwrap() + 19;
-    let upto = &tasks[start..start + tasks[start..].find('"').unwrap()];
+    let upto = upto(&tasks);
 
     // One made after the page was drawn is not covered by it.
-    web.send(&issue(), "helper", "later").await;
+    web.send(&issue(&web), "helper", "later").await;
 
-    let browser = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(redirect::Policy::none())
-        .build()
-        .unwrap();
-    let forget = |csrf: &str| {
-        browser
-            .post(format!("{}{}/forget", web.url, web.app.secrets.base))
-            .header(header::COOKIE, web.cookie())
-            .header(header::ORIGIN, &web.url)
-            .form(&[("csrf", csrf), ("upto", upto)])
-            .send()
-    };
-    let wrong = forget(&"0".repeat(64)).await.unwrap();
+    let csrf = &web.app.secrets.csrf;
+    let wrong = forget(&web, &"0".repeat(64), upto).send().await.unwrap();
     assert_eq!(wrong.status(), 403);
-    let done = forget(&web.app.secrets.csrf).await.unwrap();
+    let done = forget(&web, csrf, upto).send().await.unwrap();
     assert_eq!(done.status(), 303);
     assert_eq!(
         done.headers()[header::LOCATION],
@@ -108,10 +122,58 @@ async fn the_owner_can_forget_unseen_sends_and_is_then_not_asked() {
     );
     assert_eq!(daemon.tasks().await.len(), 2, "forgetting sends nothing");
 
-    let again = web.send(&issue(), "helper", "once").await;
+    let again = web.send(&issue(&web), "helper", "once").await;
     assert!(again.headers().contains_key("hx-trigger"));
-    let kept = web.send(&issue(), "helper", "later").await;
+    let kept = web.send(&issue(&web), "helper", "later").await;
     assert!(kept.text().await.unwrap().contains("data-question"));
+}
+
+#[tokio::test]
+async fn forgetting_keeps_a_send_that_was_on_its_way_when_the_page_was_drawn() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("d.sock");
+    // Hangs up on every send, at once or, while held, when it is released.
+    let (mut asked, release) = fake_daemon(&socket, None);
+    let web = logged_in(socket).await;
+    release.send(true).unwrap();
+    web.send(&issue(&web), "helper", "lost").await;
+    asked.recv().await.unwrap();
+
+    release.send(false).unwrap();
+    let form = issue(&web);
+    let (_, tasks) = tokio::join!(web.send(&form, "helper", "flying"), async {
+        asked.recv().await.unwrap();
+        let tasks = web.page("/tasks").await;
+        release.send(true).unwrap();
+        tasks
+    });
+
+    // The page counted only the lost one, and the other has ended since.
+    let done = forget(&web, &web.app.secrets.csrf, upto(&tasks));
+    assert_eq!(
+        done.send().await.unwrap().headers()[header::LOCATION],
+        format!("{}/tasks?forgot=1", web.app.secrets.base)
+    );
+    let again = web.send(&issue(&web), "helper", "flying").await;
+    assert!(again.text().await.unwrap().contains("data-question"));
+    assert!(asked.try_recv().is_err(), "the same words were sent twice");
+}
+
+#[tokio::test]
+async fn forgetting_needs_the_session_and_this_origin() {
+    let daemon = Daemon::start().await;
+    let web = logged_in(daemon.socket()).await;
+    web.send(&issue(&web), "helper", "once").await;
+    let tasks = web.page("/tasks").await;
+    let bare = || bare_forget(&web, &web.app.secrets.csrf, upto(&tasks));
+    let anonymous = bare().header(header::ORIGIN, &web.url);
+    assert_eq!(anonymous.send().await.unwrap().status(), 401);
+    let foreign = bare()
+        .header(header::COOKIE, web.cookie())
+        .header(header::ORIGIN, "http://evil.example");
+    assert_eq!(foreign.send().await.unwrap().status(), 403);
+    let again = web.send(&issue(&web), "helper", "once").await;
+    assert!(again.text().await.unwrap().contains("data-question"));
 }
 
 #[tokio::test]

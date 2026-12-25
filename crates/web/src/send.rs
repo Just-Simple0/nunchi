@@ -74,8 +74,9 @@ struct Unconfirmed {
     number: u64,
     /// The earlier sends of the same words that its sender was asked about.
     covers: u64,
-    /// The send is over, so only its answer is missing.
-    over: bool,
+    /// Once the send is over, so that only its answer is missing: which one to end this was,
+    /// counting from the start.
+    over: Option<u64>,
 }
 
 /// Why a send did not get an answer about a task.
@@ -97,6 +98,7 @@ pub(crate) struct Forms {
     /// and not yet acknowledged.
     unconfirmed: Vec<Unconfirmed>,
     recorded: u64,
+    finished: u64,
     fingerprints: RandomState,
     /// Makes `issue` fail, which only a broken random source would otherwise do.
     #[cfg(test)]
@@ -184,7 +186,7 @@ impl Forms {
             fingerprint,
             number: self.recorded,
             covers,
-            over: false,
+            over: None,
         });
         self.recorded += 1;
         #[cfg(test)]
@@ -195,22 +197,26 @@ impl Forms {
     /// The send is over and the daemon may have taken it.
     fn finish(&mut self, id: &str) {
         for send in self.unconfirmed.iter_mut().filter(|send| send.form == id) {
-            send.over = true;
+            if send.over.is_none() {
+                send.over = Some(self.finished);
+                self.finished += 1;
+            }
         }
     }
 
     /// How many sends are over with their answer unseen, and the number that bounds them.
     pub(crate) fn unseen(&self) -> (usize, u64) {
-        let over = self.unconfirmed.iter().filter(|send| send.over).count();
-        (over, self.recorded)
+        let over = self.unconfirmed.iter().filter(|send| send.over.is_some());
+        (over.count(), self.finished)
     }
 
-    /// Forgets, at the owner's request, the unseen sends made before `upto`: the ones the
-    /// page listed. Nothing is sent, and a send still on its way is kept.
+    /// Forgets, at the owner's request, the unseen sends that ended before `upto`: the ones
+    /// the page counted. Nothing is sent, and a send that was still on its way then is kept,
+    /// even if it has ended since.
     fn forget(&mut self, upto: u64) -> usize {
         let before = self.unconfirmed.len();
         self.unconfirmed
-            .retain(|send| !(send.over && send.number < upto));
+            .retain(|send| send.over.is_none_or(|ended| ended >= upto));
         before - self.unconfirmed.len()
     }
 
