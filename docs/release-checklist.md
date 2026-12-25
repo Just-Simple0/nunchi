@@ -1,0 +1,50 @@
+# 배포 점검표 (P8)
+
+새 버전을 운영 홈에 설치하기 전후에 봐. 표의 "최근 결과"는 마지막으로 확인한 날짜와 커밋이야. 확인하지 않은 칸을 통과로 적지 마.
+명령의 `nunchi`는 설치된 바이너리(`$NUNCHI_HOME/bin/nunchi`)야. PATH에 없으면 전체 경로로 실행해. `NUNCHI_HOME`을 정하지 않았으면 `~/.nunchi`로 바꿔 써.
+
+## 1. 코드
+| 확인 | 방법 | 최근 결과 |
+|---|---|---|
+| 네 게이트 통과 | `cargo fmt --all --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings`, `cargo build --workspace --locked`, `cargo test --workspace --locked` | 2026-12-25 `e03cf98`: 통과(테스트 471건) |
+| `main`의 CI 통과 | GitHub Actions `rust` | 2026-12-25 `e03cf98`: 통과 |
+| 외부 라이브러리의 알려진 취약점 | `Cargo.lock`과 Dots 브리지의 `installed.txt`를 OSV에 조회. 취약점이 있는 옛 버전도 넣어 검사가 동작하는지 함께 확인 | 2026-12-25 `e03cf98`: Rust 351개, Python 63개에서 0건. `dots-bridge` 자체는 이 방법으로 확인하지 못함 |
+| 옮긴 코드의 출처와 고지 | `THIRD_PARTY_NOTICES.md` | 2026-12-25 `e03cf98`: oheasy, openpickle, dots-bridge, htmx 항목이 있음 |
+
+## 2. 시크릿
+| 확인 | 방법 | 최근 결과 |
+|---|---|---|
+| 형식이 알려진 토큰 | 저장소의 모든 기록, 운영 로그·설정·원장을 형식으로 검색 | 2026-12-25 저장소와 운영 홈 `d583755`: 0건 |
+| nunchi가 만든 토큰과 키(형식 없음) | Keychain의 값과 비교하고 항목 이름과 개수만 출력. 심어 둔 가짜 값이 잡히는지도 확인 | 2026-12-25 저장소 `e03cf98`, 운영 홈 `d583755`: nunchi 홈, 로그, 원장, 저장소의 모든 기록에서 0건. 붙여 넣은 Muse 쿠키가 프로젝트 폴더 안, git이 무시하는 다른 도구의 파일 1개에 남아 있어 휴지통으로 옮김(비우기는 사람이). 쿠키를 붙여 넣는 도구가 내용을 저장하는지 확인해 |
+| 파일 권한 | 홈 `0700`, 설정·로그·원장 `0600` | 2026-12-25 `e03cf98`: 운영 원장과 부속 파일이 `0600` |
+
+## 3. 장애 격리
+자동 테스트가 지켜. 비서 하나가 멈추거나 이벤트를 쏟아낼 때, inbox serve가 강제로 죽을 때, 경로 하나가 꺼졌을 때 나머지가 동작해야 해. 데몬이 멈춘 동안에는 작업을 처리하지 못하고 inbox serve는 503으로 답해. 데몬이 강제로 죽어도 다시 뜨면 기록과 수령을 기다리던 inbox 작업이 남아 있어야 해
+(`crates/core/tests/isolation.rs`, `crates/core/tests/routes.rs`, `crates/cli/tests/restart.rs`, `crates/cli/src/inbox/tests/processes.rs`).
+
+## 4. 서명과 Keychain
+| 확인 | 방법 | 최근 결과 |
+|---|---|---|
+| 서명한 빌드의 Keychain 읽기·쓰기 | 임시 홈과 시험용 항목으로 확인. 운영 항목은 쓰지 않아 | 2026-12-25 `e03cf98`: Apple Development 인증서와 hardened runtime으로 서명해 만들기, 읽기, 교체, 삭제 통과. 서명 없는 빌드와 서로의 항목도 읽음. 운영 설치본은 서명 없는 빌드(ad-hoc) |
+
+공증(notarization)과 공개 배포는 이번 범위가 아니야.
+
+## 5. 설치
+1. 진행 중인 작업이 없는지 봐. `nunchi web`의 작업 목록에서 "진행 중"과 "내 확인 필요"를 확인해. 데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나고 다시 보내지 않아. 공식 경로의 inbox 작업(Pickle, Duet)은 예외라서, 비서가 받기 전이든 받은 뒤든 재시작 때문에 실패하지 않아. 다만 기한은 계속 흘러서, 지나면 만료되거나 다시 대기로 돌아가.
+2. 디스크 여유를 확인해(`df -h`). 가득 차면 원장에 기록하지 못해. 2026-12-25에 시험용 빌드가 디스크를 채워 284MiB만 남은 적이 있어. 운영 Mac에서 빌드할 때는 20GB 이상 비워 둬.
+3. 지금 바이너리(`$NUNCHI_HOME/bin/nunchi`)를 따로 복사해 둬. 문제가 생기면 `<복사본> service install <비서들>`로 되돌려. 새 버전이 원장 스키마를 올렸으면 옛 바이너리는 그 원장을 열지 못하고, `config.toml`에 옛 빌드가 모르는 설정이 있으면 시작하지 못하니 설치 전에 확인해.
+4. `cargo build --release --locked -p nunchi-cli`로 빌드하고 `target/release/nunchi service install <비서들>`을 실행해. 설치된 비서를 모두 적어. 종료 코드가 0인지 봐. 0이 아니면 해시가 같아도 옛 프로세스가 돌고 있을 수 있어.
+5. 데몬과 CLI는 같은 빌드로 맞춰. IPC 프로토콜 번호가 다르면 모든 요청을 거절해. 번호가 같아도 옛 데몬은 새로 생긴 요청이나 필드를 거절할 수 있고, 나머지는 동작해서 빌드가 다른 걸 모르고 지나칠 수 있어. 그러니 7번의 해시로 확인해.
+6. `$NUNCHI_HOME/bin/nunchi service status`의 종료 코드가 0이고 모든 프로세스가 `answering=true`인지 봐.
+7. 설치된 파일의 해시가 빌드와 같은지 봐(`shasum -a 256 target/release/nunchi $NUNCHI_HOME/bin/nunchi`).
+8. `$NUNCHI_HOME/bin/nunchi ask --wait echo "확인"`을 실행해 왕복을 확인해. 출력에 `completed`가 있어야 해.
+
+## 6. 설치한 뒤
+| 확인 | 최근 결과 |
+|---|---|
+| 다시 로그인한 뒤 모든 프로세스가 저절로 뜸(#47) | 2026-12-25: 재부팅 뒤 로그인하자 4개 모두 저절로 시작(`d583755`). `e03cf98`까지 자동 실행 코드는 그대로 |
+| 쓰는 비서마다 실계정 왕복 한 번 | 2026-12-25 `e03cf98`: Muse 통과. Pickle, Duet, Dots는 아직(Funnel을 닫아 둬서 답을 받을 수 없음. 열 때 확인) |
+| 공개한 경로가 필요한 것뿐인지 사람이 확인(`tailscale funnel status`) | 2026-12-25 `e03cf98`: 공개한 경로 없음 |
+
+## 사람이 직접 하는 일
+경로 다시 켜기(`nunchi route enable <비서>`), `nunchi service uninstall`(포트가 풀리니 Funnel 경로를 먼저 닫아), Funnel 열고 닫기, 운영 키 교체, 승인 답변.
