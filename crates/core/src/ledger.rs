@@ -3,6 +3,8 @@
 
 mod approvals;
 mod files;
+mod idempotency;
+pub(crate) use idempotency::check as check_idempotency_key;
 mod inbox;
 #[cfg(test)]
 mod migration_tests;
@@ -20,13 +22,14 @@ use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, Value
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter};
 
 use crate::model::{
-    ApprovalKind, ApprovalState, Event, EventKind, HistoryQuery, Task, TaskState, Transport,
+    ApprovalKind, ApprovalState, Event, EventKind, HistoryQuery, Submission, Task, TaskState,
+    Transport,
 };
 use crate::provider::ProviderEvent;
 use crate::{Error, Result};
 
 /// Applied in order; `PRAGMA user_version` counts the ones already applied.
-const MIGRATIONS: [&str; 3] = [SCHEMA_V1, SCHEMA_V2, inbox::SCHEMA];
+const MIGRATIONS: [&str; 4] = [SCHEMA_V1, SCHEMA_V2, inbox::SCHEMA, idempotency::SCHEMA];
 
 const SCHEMA_V1: &str = "
 CREATE TABLE tasks (
@@ -135,9 +138,29 @@ impl Ledger {
         route: (Transport, Option<crate::inbox::Policy>),
         prompt: &str,
     ) -> Result<Task> {
+        Ok(self.submit_once(agent, route, prompt, None)?.task)
+    }
+
+    /// A `key` the agent already has a task for returns that task and creates nothing, also
+    /// while the route is off.
+    pub(crate) fn submit_once(
+        &self,
+        agent: &str,
+        route: (Transport, Option<crate::inbox::Policy>),
+        prompt: &str,
+        key: Option<&str>,
+    ) -> Result<Submission> {
         let (transport, policy) = route;
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(key) = key
+            && let Some(task) = idempotency::find(&tx, agent, key, prompt)?
+        {
+            return Ok(Submission {
+                task,
+                existing: true,
+            });
+        }
         if let Some(block) = routes::stored_block(&tx, agent, transport)? {
             return Err(Error::RouteDisabled {
                 agent: agent.to_owned(),
@@ -149,6 +172,9 @@ impl Ledger {
             policy.check_task(agent, prompt)?;
         }
         let task = insert_task(&tx, agent, prompt)?;
+        if let Some(key) = key {
+            idempotency::assign(&tx, &task.id, key)?;
+        }
         if let Some(policy) = policy {
             tx.execute(
                 "INSERT INTO inbox(task_id,deadline,max_claims) VALUES(?1,?2,?3)",
@@ -160,18 +186,37 @@ impl Ledger {
             )?;
         }
         tx.commit()?;
-        Ok(task)
+        Ok(Submission {
+            task,
+            existing: false,
+        })
     }
 
     /// Appends the event and applies it to the task. A task in a terminal state keeps its
     /// state and approvals; the event is only logged. The transition to a terminal state
     /// closes the task's still-pending approvals.
     pub fn record(&self, task_id: &str, event: &ProviderEvent) -> Result<Task> {
+        self.record_with_state(task_id, event, None)
+    }
+
+    /// [`Ledger::record`] that also stores the provider state `(agent, key, value)` in the same
+    /// transaction.
+    pub(crate) fn record_with_state(
+        &self,
+        task_id: &str,
+        event: &ProviderEvent,
+        write: Option<(&str, &str, &str)>,
+    ) -> Result<Task> {
         let mut conn = self.lock();
-        let tx = conn.transaction()?;
+        // Taking the write lock first waits for another connection's write. Only a read that
+        // turned into a write would be refused instead.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current =
             load_task(&tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
         let task = Self::append(&tx, current, event, now_ms())?;
+        if let Some((agent, key, value)) = write {
+            state::put(&tx, agent, key, value)?;
+        }
         tx.commit()?;
         Ok(task)
     }
@@ -209,12 +254,7 @@ impl Ledger {
     }
 
     pub fn task(&self, id: &str) -> Result<Option<Task>> {
-        let conn = self.lock();
-        let Some(mut task) = load_task(&conn, id)? else {
-            return Ok(None);
-        };
-        task.maybe_handled = task.state == TaskState::Failed && inbox::was_claimed(&conn, id)?;
-        Ok(Some(task))
+        load_current(&self.lock(), id)
     }
 
     /// Runs `call` on the blocking pool so SQLite never stalls the async runtime.
@@ -423,7 +463,16 @@ fn load_task(conn: &Connection, id: &str) -> Result<Option<Task>> {
         .optional()?)
 }
 
-/// Reads `TASK_COLUMNS`; `maybe_handled` is not one of them, so `Ledger::task` fills it in.
+/// [`load_task`] with `maybe_handled` filled in.
+fn load_current(conn: &Connection, id: &str) -> Result<Option<Task>> {
+    let Some(mut task) = load_task(conn, id)? else {
+        return Ok(None);
+    };
+    task.maybe_handled = task.state == TaskState::Failed && inbox::was_claimed(conn, id)?;
+    Ok(Some(task))
+}
+
+/// Reads `TASK_COLUMNS`; `maybe_handled` is not one of them, so `load_current` fills it in.
 fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
         id: row.get(0)?,
@@ -635,6 +684,21 @@ mod tests {
                 ..Default::default()
             })
             .unwrap()
+    }
+
+    #[test]
+    fn event_is_recorded_after_another_connection_finishes_writing() {
+        let (ledger, dir) = ledger();
+        let id = ledger.create_task("pickle", "x").unwrap().id;
+        let other = Connection::open(dir.path().join("ledger.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // The other writer commits only once the event is blocked on its lock.
+        ledger
+            .lock()
+            .busy_handler(Some(move |_| other.execute_batch("COMMIT").is_ok()))
+            .unwrap();
+        let task = ledger.record(&id, &ProviderEvent::Reply("ok".into()));
+        assert_eq!(task.unwrap().result.as_deref(), Some("ok"));
     }
 
     #[test]

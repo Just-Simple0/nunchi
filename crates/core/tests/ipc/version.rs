@@ -83,6 +83,7 @@ async fn a_request_an_older_daemon_does_not_know_asks_for_a_restart() {
     for refusal in [
         "unknown field `limit`, expected `all`",
         "unknown variant `tasks`, expected `agents`",
+        "unknown field `idempotency_key`, expected `agent` or `prompt`",
     ] {
         let data = format!("malformed request: {refusal}");
         let error = agents_error(serde_json::json!({"type": "error", "data": data})).await;
@@ -114,7 +115,7 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
     let client = Client::new(socket);
     let daemon = async {
         let mut lines = Vec::new();
-        for _ in 0..2 {
+        for _ in 0..4 {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut line = String::new();
             BufReader::new(&mut stream)
@@ -133,6 +134,8 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
         // Neither is answered; only the bytes sent matter here.
         client.approvals(true).await.unwrap_err();
         client.history(query).await.unwrap_err();
+        client.ask("a", "x").await.unwrap_err();
+        client.ask_once("a", "x", Some("k")).await.unwrap_err();
     };
     let (lines, ()) = tokio::join!(daemon, asking);
     assert_eq!(
@@ -140,6 +143,8 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
         [
             "{\"v\":3,\"body\":{\"op\":\"approvals\",\"all\":true}}\n",
             "{\"v\":3,\"body\":{\"op\":\"history\",\"agent\":null,\"search\":null,\"limit\":20}}\n",
+            "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\"}}\n",
+            "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\",\"idempotency_key\":\"k\"}}\n",
         ]
     );
 }

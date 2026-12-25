@@ -22,6 +22,16 @@ impl<'a> TaskEvents<'a> {
         self.budget.reserve(&event)?;
         self.hub.emit(event)
     }
+
+    pub async fn emit_with_state(
+        &mut self,
+        event: ProviderEvent,
+        key: &str,
+        value: &str,
+    ) -> Result<(), ProviderError> {
+        self.budget.reserve(&event)?;
+        self.hub.emit_with_state(event, key, value).await
+    }
 }
 
 #[derive(Default)]

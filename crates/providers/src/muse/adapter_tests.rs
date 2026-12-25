@@ -37,6 +37,7 @@ mod round3;
 mod round4;
 mod round5;
 mod safety;
+mod unseen;
 
 #[derive(Default)]
 struct Backend {
@@ -210,7 +211,9 @@ impl Rig {
                                 (service, req.verb.as_str()),
                                 (ServiceType::Daemon, "POST")
                             ),
-                            "/chat/history?limit=1" | "/chat/history?limit=30" => assert_eq!(
+                            "/chat/history?limit=1"
+                            | "/chat/history?limit=30"
+                            | "/chat/history?limit=100" => assert_eq!(
                                 (service, req.verb.as_str()),
                                 (ServiceType::Daemon, "GET")
                             ),
@@ -270,6 +273,9 @@ fn history(events: Value) -> Value {
 }
 
 fn normal(path: &str, _: &[u8]) -> (i32, Value) {
+    if path == "/chat/history?limit=100" {
+        return (400, json!({}));
+    }
     (
         200,
         match path {

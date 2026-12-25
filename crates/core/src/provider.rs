@@ -5,6 +5,8 @@
 //!   once the hub will no longer record events (the daemon is shutting down); a
 //!   background poll loop should stop on that error. Every emit that returned `Ok`
 //!   is recorded.
+//! - [`EventSink::emit_with_state`] reports an event and changes a state value together:
+//!   either both are stored or neither is.
 //! - [`EventSink::state`] is a per-agent key-value store that survives restarts,
 //!   e.g. for a polling cursor. Keys are scoped to the adapter's agent id.
 //! - Returning [`ProviderError::Blocked`] from `send` (even after emitting events)
@@ -16,7 +18,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::ledger::Ledger;
 use crate::model::{ApprovalKind, ApprovalOutcome, Capabilities, EventKind};
@@ -93,27 +95,75 @@ pub enum ProviderError {
     /// The agent signalled a suspension, warning or login block; the hub disables the route.
     #[error("route blocked by the agent: {reason}")]
     Blocked { reason: String },
+    /// Like `Blocked`, with a `note` about this one task that the route's reason must not carry.
+    #[error("route blocked by the agent: {reason}; {note}")]
+    BlockedWithNote { reason: String, note: &'static str },
     #[error("provider state: {0}")]
     State(crate::Error),
+}
+
+/// An emitted event on its way to the ledger, with a state change to store alongside it.
+pub(crate) struct Queued {
+    pub event: ProviderEvent,
+    pub write: Option<StateWrite>,
+}
+
+pub(crate) struct StateWrite {
+    pub key: String,
+    pub value: String,
+    pub done: oneshot::Sender<crate::Result<()>>,
+}
+
+impl From<ProviderEvent> for Queued {
+    fn from(event: ProviderEvent) -> Self {
+        Self { event, write: None }
+    }
 }
 
 /// Where an adapter reports task events. Adapters may clone and keep it to
 /// report replies that arrive after `send` returns.
 #[derive(Debug, Clone)]
 pub struct EventSink {
-    events: mpsc::UnboundedSender<ProviderEvent>,
+    events: mpsc::UnboundedSender<Queued>,
     state: StateStore,
 }
 
 impl EventSink {
-    pub(crate) fn new(events: mpsc::UnboundedSender<ProviderEvent>, state: StateStore) -> Self {
+    pub(crate) fn new(events: mpsc::UnboundedSender<Queued>, state: StateStore) -> Self {
         Self { events, state }
     }
 
     pub fn emit(&self, event: ProviderEvent) -> Result<(), ProviderError> {
         self.events
-            .send(event)
+            .send(event.into())
             .map_err(|_| ProviderError::SinkClosed)
+    }
+
+    /// Records `event`, after every event emitted before it, and stores `value` under the
+    /// agent's state `key` in one ledger transaction. Returns once that is done; on an error
+    /// neither is stored.
+    pub async fn emit_with_state(
+        &self,
+        event: ProviderEvent,
+        key: &str,
+        value: &str,
+    ) -> Result<(), ProviderError> {
+        let (done, stored) = oneshot::channel();
+        let write = StateWrite {
+            key: key.to_owned(),
+            value: value.to_owned(),
+            done,
+        };
+        self.events
+            .send(Queued {
+                event,
+                write: Some(write),
+            })
+            .map_err(|_| ProviderError::SinkClosed)?;
+        stored
+            .await
+            .map_err(|_| ProviderError::SinkClosed)?
+            .map_err(ProviderError::State)
     }
 
     pub fn state(&self) -> &StateStore {
