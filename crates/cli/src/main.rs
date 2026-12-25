@@ -73,6 +73,12 @@ enum Command {
         /// Seconds to wait with --wait
         #[arg(long, default_value_t = 60)]
         timeout: u64,
+        /// Your own name for this one request: 1 to 128 ASCII characters without spaces, no
+        /// secrets. Asking the same agent again with the same key and prompt returns the task it
+        /// already made, also a failed one, and sends nothing. The same key with another prompt
+        /// is an error; use a new key to run a task again
+        #[arg(long, value_name = "KEY")]
+        idempotency_key: Option<String>,
     },
     /// Show a task's current state
     Status { task_id: String },
@@ -223,8 +229,21 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
             prompt,
             wait,
             timeout,
+            idempotency_key,
         } => {
-            let task = client.ask(&agent, &prompt).await.map_err(ask_failed)?;
+            let key = idempotency_key.as_deref();
+            let submission = client
+                .ask_once(&agent, &prompt, key)
+                .await
+                .map_err(|err| ask_failed(err, key.is_some()))?;
+            let task = submission.task;
+            if submission.existing {
+                eprintln!(
+                    "nunchi: this call sent nothing new; an earlier one with this key made task {}, \
+                     whose current state follows",
+                    terminal_text(&task.id)
+                );
+            }
             if !wait {
                 print_task(&task);
                 return Ok(ExitCode::SUCCESS);
@@ -326,14 +345,19 @@ fn waited(state: TaskState) -> ExitCode {
 }
 
 /// A reply lost after the request left may hide an accepted task, so say so before a resend.
-fn ask_failed(err: nunchi_core::Error) -> anyhow::Error {
+fn ask_failed(err: nunchi_core::Error, keyed: bool) -> anyhow::Error {
     let unknown = err.is_outcome_unknown();
     let err = anyhow::Error::new(err);
-    if unknown {
-        err.context("the task may have been submitted; check `nunchi history` before asking again")
-    } else {
-        err
+    if !unknown {
+        return err;
     }
+    err.context(if keyed {
+        "the task may have been submitted; ask again with the same --idempotency-key and prompt to \
+         get that task instead of a second one"
+    } else {
+        "the task may have been submitted; check `nunchi history` before asking again \
+         (next time, --idempotency-key makes asking again safe)"
+    })
 }
 
 async fn wait_for_task<F>(

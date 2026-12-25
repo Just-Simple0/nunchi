@@ -34,6 +34,17 @@ pub enum Error {
         length: usize,
         limit: usize,
     },
+    /// The key must keep naming one request, so this never falls back to a second task.
+    #[error(
+        "this idempotency key already belongs to task `{task_id}` of agent `{agent}`, which has \
+         another prompt; this call sent nothing; use a new key for a new task"
+    )]
+    IdempotencyKeyReused { agent: String, task_id: String },
+    #[error(
+        "invalid idempotency key: use 1 to 128 ASCII letters, digits or punctuation marks, \
+         without spaces; nothing was sent"
+    )]
+    InvalidIdempotencyKey,
     #[error("task `{0}` not found")]
     TaskNotFound(String),
     #[error("nunchi daemon is not running at {0} (start it with `nunchi daemon`)")]

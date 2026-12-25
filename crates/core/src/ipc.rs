@@ -20,8 +20,8 @@ use tokio::task::JoinSet;
 use crate::hub::Hub;
 use crate::inbox::{Action, Outcome};
 use crate::model::{
-    AgentInfo, Approval, ApprovalQuery, ApprovalState, Event, HistoryQuery, Route, Task, TaskPage,
-    TaskQuery,
+    AgentInfo, Approval, ApprovalQuery, ApprovalState, Event, HistoryQuery, Route, Submission,
+    Task, TaskPage, TaskQuery,
 };
 use crate::{Error, MAX_REPLY_BYTES, Result};
 
@@ -43,6 +43,10 @@ pub enum Request {
     Ask {
         agent: String,
         prompt: String,
+        /// Added after protocol 3 shipped: an older daemon refuses a request that has it, like
+        /// `Tasks` below, so a key is never ignored.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        idempotency_key: Option<String>,
     },
     Status {
         task_id: String,
@@ -81,6 +85,8 @@ pub enum Request {
 pub enum Reply {
     Agents(Vec<AgentInfo>),
     Task(Task),
+    /// The task an `Ask` with an already used idempotency key returns; that request sent nothing.
+    Existing(Task),
     History(Vec<Event>),
     Tasks(TaskPage),
     Inbox(Outcome),
@@ -95,6 +101,7 @@ impl Reply {
         match self {
             Self::Agents(_) => "agents",
             Self::Task(_) => "task",
+            Self::Existing(_) => "existing",
             Self::History(_) => "history",
             Self::Tasks(_) => "tasks",
             Self::Inbox(_) => "inbox",
@@ -245,6 +252,7 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
         let message = match reply {
             Reply::History(_) => Error::HistoryTooLarge.to_string(),
             Reply::Task(_)
+            | Reply::Existing(_)
             | Reply::Tasks(_)
             | Reply::Inbox(_)
             | Reply::Agents(_)
@@ -273,7 +281,17 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
 async fn dispatch(hub: &Hub, request: Request) -> Reply {
     let reply = match request {
         Request::Agents {} => Ok(Reply::Agents(hub.agents())),
-        Request::Ask { agent, prompt } => hub.submit(&agent, &prompt).await.map(Reply::Task),
+        Request::Ask {
+            agent,
+            prompt,
+            idempotency_key,
+        } => hub
+            .submit_once(&agent, &prompt, idempotency_key.as_deref())
+            .await
+            .map(|submission| match submission.existing {
+                true => Reply::Existing(submission.task),
+                false => Reply::Task(submission.task),
+            }),
         Request::Status { task_id } => hub.task(&task_id).await.map(Reply::Task),
         Request::Wait {
             task_id,
@@ -325,11 +343,27 @@ impl Client {
     }
 
     pub async fn ask(&self, agent: &str, prompt: &str) -> Result<Task> {
-        self.task_reply(&Request::Ask {
+        Ok(self.ask_once(agent, prompt, None).await?.task)
+    }
+
+    /// See [`Hub::submit_once`].
+    pub async fn ask_once(
+        &self,
+        agent: &str,
+        prompt: &str,
+        key: Option<&str>,
+    ) -> Result<Submission> {
+        let request = Request::Ask {
             agent: agent.to_owned(),
             prompt: prompt.to_owned(),
-        })
-        .await
+            idempotency_key: key.map(str::to_owned),
+        };
+        let (task, existing) = match self.call(&request).await? {
+            Reply::Task(task) => (task, false),
+            Reply::Existing(task) => (task, true),
+            other => return Err(unexpected(&other)),
+        };
+        Ok(Submission { task, existing })
     }
 
     pub async fn status(&self, task_id: &str) -> Result<Task> {

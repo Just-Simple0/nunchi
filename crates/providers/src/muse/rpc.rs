@@ -7,15 +7,13 @@ use serde_json::Value;
 use tokio::time::timeout;
 
 use super::gateway::Gateway;
-use super::session::Tokens;
 use super::{MuseError, Route, refusal};
 
 pub struct Rpc<'a> {
-    pub(super) credentials: &'a super::session::TurnCredentials,
-    pub(super) session: &'a super::session::Session,
+    pub(super) credentials: &'a mut super::session::TurnCredentials,
+    pub(super) session: &'a mut super::session::Session,
     pub(super) sink: &'a nunchi_core::provider::EventSink,
     pub(super) gateway: Gateway,
-    pub(super) tokens: &'a Tokens,
 }
 
 impl Rpc<'_> {
@@ -32,11 +30,13 @@ impl Rpc<'_> {
         body: &[u8],
     ) -> Result<Value, MuseError> {
         let path = format!("{}{query}", route.path);
+        self.gateway.written = false;
         timeout(Duration::from_secs(40), async {
             let mut woke = false;
             loop {
                 if route.verb == "POST" || woke {
-                    self.session.authorize(self.tokens, self.sink).await?;
+                    let tokens = self.session.tokens()?;
+                    self.session.authorize(tokens, self.sink).await?;
                 } else {
                     super::session::check_route(self.sink).await?;
                 }
@@ -61,11 +61,9 @@ impl Rpc<'_> {
                             && matches!(status, 502 | 503) =>
                     {
                         if !woke {
-                            self.session.authorize(self.tokens, self.sink).await?;
-                            self.tokens
-                                .auth
-                                .wake(&self.tokens.access, self.sink)
-                                .await?;
+                            let tokens = self.session.tokens()?;
+                            self.session.authorize(tokens, self.sink).await?;
+                            tokens.auth.wake(&tokens.access, self.sink).await?;
                             woke = true;
                         }
                         super::wait_to_retry(3).await;

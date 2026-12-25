@@ -8,7 +8,9 @@ use tokio_rustls::rustls::{ServerConfig, crypto::aws_lc_rs, pki_types::PrivatePk
 use tokio_tungstenite::accept_hdr_async;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request};
 
+use super::super::testing::FakeGateway;
 use super::super::tests::{endpoint, paired};
+use super::super::wire::{FrameKind, ServiceType};
 use super::Gateway;
 
 #[tokio::test]
@@ -99,5 +101,37 @@ async fn upgrade_reflection_never_exposes_token_or_url() {
     assert_eq!(error.kind, "unauthorized");
     for marker in ["test-marker", "auth_token", "/v1/noise", &base] {
         assert!(!format!("{error} {error:?}").contains(marker));
+    }
+}
+
+#[tokio::test]
+async fn failed_write_may_have_been_sent_only_from_the_last_frame_on() {
+    for (size, written) in [(10, true), (100_000, false)] {
+        let fake = FakeGateway::bind().await;
+        let server = fake.serve(0, |_, _| -> Vec<FrameKind> { panic!("no request arrives") });
+        let client = async {
+            let (mut gateway, _) = Gateway::open(endpoint(&fake.base), None, |_| async { Ok(()) })
+                .await
+                .unwrap();
+            // Every write after this fails.
+            let connection = gateway.connection.as_mut().unwrap();
+            connection.ws.close(None).await.unwrap();
+            let body = vec![1; size];
+            let limit = std::time::Duration::from_secs(10);
+            let error = gateway
+                .request(
+                    ServiceType::Daemon,
+                    "POST",
+                    "/chat/stream",
+                    &[],
+                    &body,
+                    limit,
+                )
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("write failed"), "{error}");
+            assert_eq!(gateway.written, written, "{size} bytes");
+        };
+        paired(client, server).await;
     }
 }

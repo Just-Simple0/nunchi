@@ -205,6 +205,99 @@ async fn unavailable_post_is_never_replayed() {
     }
 }
 
+const MAYBE_SENT: &str = "may have been sent";
+
+#[tokio::test]
+async fn post_failure_after_the_frame_left_says_it_may_have_been_sent() {
+    for (reply, blocked) in [
+        ((200, json!([1])), None),
+        ((200, json!({"ok":false})), None),
+        ((502, json!({})), None),
+        ((403, json!({})), Some("forbidden: HTTP 403")),
+    ] {
+        let rig = Rig::new("").await;
+        let done = rig
+            .run(|path, b| match path {
+                "/chat/stream" => reply.clone(),
+                _ => normal(path, b),
+            })
+            .await;
+        let error = done.error.unwrap();
+        assert!(error.contains(MAYBE_SENT), "{reply:?}: {error}");
+        // The route's reason is about the account, not about this one task.
+        let block = rig.hub.routes().await.unwrap().remove(0).disabled;
+        assert_eq!(block.map(|b| b.reason).as_deref(), blocked);
+        if let Some(reason) = blocked {
+            // A task that passed the hub before the route went off must not be sent.
+            let racing = run(&hub(&rig.muse)).await.error.unwrap();
+            assert!(racing.ends_with(&format!("not sent: {reason}")), "{racing}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn post_without_an_answer_says_it_may_have_been_sent() {
+    let rig = Rig::new("").await;
+    let posted = tokio::sync::Notify::new();
+    let task = rig.hub.submit("muse", "question").await.unwrap();
+    let silent = async {
+        loop {
+            rig.fake
+                .serve(0, |_, req| {
+                    if req.path == "/chat/stream" {
+                        posted.notify_one();
+                        return vec![];
+                    }
+                    vec![FrameKind::Response(ApplicationResponse {
+                        status: 200,
+                        body: normal(&req.path, &req.body).1.to_string().into_bytes(),
+                        end_body: true,
+                        ..Default::default()
+                    })]
+                })
+                .await;
+        }
+    };
+    let expire = async {
+        posted.notified().await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(41)).await;
+        tokio::time::resume();
+        std::future::pending::<()>().await;
+    };
+    let done = tokio::select! {
+        done = rig.hub.wait(&task.id, Duration::from_secs(120)) => done.unwrap(),
+        () = silent => unreachable!(),
+        () = expire => unreachable!(),
+    };
+    let error = done.error.unwrap();
+    assert!(
+        error.contains("timeout") && error.contains(MAYBE_SENT),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn failure_before_the_post_frame_does_not_say_it_may_have_been_sent() {
+    // The second one fails in the call that would post, after other requests were answered.
+    for logout in [false, true] {
+        let rig = Rig::new("").await;
+        let done = rig
+            .run(|path, b| match path {
+                "/chat/history?limit=1" if logout => {
+                    assert!(rig.store.delete(&rig.account).unwrap());
+                    normal(path, b)
+                }
+                "/chat/history?limit=1" => (500, json!({})),
+                "/chat/stream" => panic!("sent"),
+                _ => normal(path, b),
+            })
+            .await;
+        let error = done.error.unwrap();
+        assert!(!error.contains(MAYBE_SENT), "{error}");
+    }
+}
+
 #[tokio::test]
 async fn login_timeout_preserves_original_block_reason() {
     let rig = Rig::new("").await;

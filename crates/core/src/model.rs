@@ -64,6 +64,14 @@ pub struct Task {
     pub maybe_handled: bool,
 }
 
+/// The answer to a request for a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submission {
+    pub task: Task,
+    /// The task was made by an earlier request with the same idempotency key, so this one sent nothing.
+    pub existing: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {

@@ -220,6 +220,10 @@ impl Session {
         Ok(())
     }
 
+    pub fn tokens(&self) -> Result<&Tokens, MuseError> {
+        self.cached.as_ref().ok_or_else(MuseError::login)
+    }
+
     pub fn invalidate(&mut self) {
         self.cached = None;
     }

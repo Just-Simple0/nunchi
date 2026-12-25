@@ -493,3 +493,44 @@ async fn missing_daemon_is_a_tool_error_with_a_hint() {
     .await
     .expect("MCP scenario timed out");
 }
+
+#[tokio::test]
+async fn a_retry_with_the_same_key_returns_the_existing_task() {
+    let daemon = start_daemon().await;
+    timeout(Duration::from_secs(10), async {
+        let mcp = connect(Client::new(daemon.socket.clone())).await;
+        let id = |text: &str| text.lines().next().unwrap().to_owned();
+        // A finished, a failed and a still waiting task are all returned as they are.
+        for (agent, prompt, state) in [
+            ("echo", "hi", "completed"),
+            ("breaker", "fail", "failed"),
+            ("claimed", "later", "submitted"),
+        ] {
+            let args = json!({"agent": agent, "prompt": prompt, "idempotency_key": "k",
+                "wait_secs": if state == "submitted" { 0 } else { 5 }});
+            let (error, first) = call(&mcp, "send_task", args.clone()).await;
+            assert!(!error && !first.contains("sent nothing new"), "{first}");
+            let (error, again) = call(&mcp, "send_task", args).await;
+            let (ahead, _) = again.split_once("<untrusted-agent-data").unwrap();
+            assert!(!error && ahead.contains("sent nothing new"), "{again}");
+            assert!(again.contains(&format!("state: {state}")), "{again}");
+            assert_eq!(id(&first), id(&again));
+        }
+
+        let args = json!({"agent": "echo", "prompt": "other", "idempotency_key": "k"});
+        let (error, reused) = call(&mcp, "send_task", args).await;
+        assert!(error && reused.contains("another prompt"), "{reused}");
+        let args = json!({"agent": "echo", "prompt": "hi", "idempotency_key": "a b"});
+        let (error, invalid) = call(&mcp, "send_task", args).await;
+        assert!(
+            error && invalid.contains("invalid idempotency key"),
+            "{invalid}"
+        );
+        let (_, history) = call(&mcp, "get_history", json!({"agent": "echo"})).await;
+        assert_eq!(history.matches("kind submitted").count(), 1, "{history}");
+        mcp.cancel().await.unwrap();
+    })
+    .await
+    .expect("MCP scenario timed out");
+    daemon.stop().await;
+}

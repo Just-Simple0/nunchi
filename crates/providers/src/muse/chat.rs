@@ -14,6 +14,10 @@ use crate::pickle::unstored;
 
 type Events = Vec<(u64, Value)>;
 
+const MAY_MISS: &str = "앞선 일부 메시지는 nunchi가 확인하지 못했을 수 있어. \
+    Muse 앱에 경고가 없는지 확인해 줘.";
+const MAYBE_SENT: &str = "the task may have been sent; check the Muse app before sending it again";
+
 async fn history(rpc: &mut Rpc<'_>, limit: u8) -> Result<Events, MuseError> {
     let mut response = rpc
         .call(CHAT_HISTORY, &format!("?limit={limit}"), &[])
@@ -36,6 +40,63 @@ async fn history(rpc: &mut Rpc<'_>, limit: u8) -> Result<Events, MuseError> {
         .collect::<Result<Events, MuseError>>()?;
     events.sort_by_key(|(seq, _)| *seq);
     Ok(events)
+}
+
+/// Adds the events of another read. A message can differ between two reads, and a warning in
+/// either has to count.
+fn merge(events: &mut Events, mut other: Events) {
+    events.append(&mut other);
+    events.sort_by_key(|(seq, event)| (*seq, warns(event).is_none()));
+    events.dedup_by_key(|(seq, _)| *seq);
+}
+
+/// Reads the events after `cursor`, of which `newest` are already known, and whether the read
+/// reached back to it. If the usual window does not, one larger read is tried. Muse may refuse
+/// that size, so only a refusal of the account fails here.
+async fn since(
+    rpc: &mut Rpc<'_>,
+    cursor: u64,
+    newest: Events,
+    sink: &mut TaskEvents<'_>,
+) -> Result<(Events, bool), ProviderError> {
+    let mut events = match history(rpc, 30).await {
+        Ok(events) => events,
+        Err(err) => return Err(or_warning(&newest, err.into())),
+    };
+    merge(&mut events, newest);
+    let mut reached = !starts_after(&events, cursor);
+    events.retain(|(seq, _)| *seq > cursor);
+    if !reached {
+        match history(rpc, 100).await {
+            Ok(mut wide) => {
+                // An empty reply says nothing about the span.
+                reached = !wide.is_empty() && !starts_after(&wide, cursor);
+                wide.retain(|(seq, _)| *seq > cursor);
+                merge(&mut events, wide);
+            }
+            Err(err) if err.block_reason().is_some() => {
+                return Err(or_warning(&events, err.into()));
+            }
+            Err(err) => {
+                tracing::debug!(%err, "larger Muse history read failed");
+                if let Err(err) = rpc.reconnect(sink).await {
+                    return Err(or_warning(&events, err));
+                }
+            }
+        }
+    }
+    Ok((events, reached))
+}
+
+/// A warning already read outranks the failure to read more. The cursor stays, so the events
+/// before the warning are still checked later.
+fn or_warning(events: &Events, err: ProviderError) -> ProviderError {
+    match warning(events) {
+        Some((_, word)) => ProviderError::Blocked {
+            reason: word.into(),
+        },
+        None => err,
+    }
 }
 
 async fn node_id(state: &StateStore) -> Result<String, ProviderError> {
@@ -115,6 +176,8 @@ pub struct Chat {
     sent: Option<Value>,
     budget: ReplyBudget,
     streaming: bool,
+    /// Everything up to here was read, or its absence was noted.
+    read: u64,
     pub changed: Instant,
 }
 
@@ -125,7 +188,7 @@ impl Chat {
         sink: &mut TaskEvents<'_>,
     ) -> Result<Self, ProviderError> {
         let state = sink.hub.state();
-        let (cursor_key, previous) = rpc.tokens.vm_state(state, "cursor").await?;
+        let (cursor_key, previous) = rpc.session.tokens()?.vm_state(state, "cursor").await?;
         let previous = previous
             .map(|s| s.parse::<u64>())
             .transpose()
@@ -138,19 +201,20 @@ impl Chat {
             }
             events.retain(|(seq, _)| *seq > after);
         }
-        check_pushes(&events, state, &cursor_key)?;
-        let mut missed = false;
+        let mut reached = true;
         if let Some(after) = previous
             && base > after.saturating_add(1)
         {
-            events = history(rpc, 30).await?;
+            (events, reached) = since(rpc, after, events, sink).await?;
             base = base.max(events.last().map_or(0, |e| e.0));
-            missed = starts_after(&events, after);
-            events.retain(|(seq, _)| *seq > after);
-            check_pushes(&events, state, &cursor_key)?;
         }
+        check_pushes(&events, sink, &cursor_key, !reached)?;
         let mut cursor = previous.unwrap_or(base);
+        let mut note = None;
         if previous.is_some() {
+            if !reached {
+                cursor = before_first(&events, cursor);
+            }
             let mut before = 0;
             for (seq, event) in events {
                 match classify(&event) {
@@ -160,17 +224,18 @@ impl Chat {
                 }
                 cursor = seq;
             }
-            if let Some(event) = unstored(before, missed) {
-                sink.emit(event)?;
-            }
+            note = notice(before, !reached, !reached);
         }
-        state.set(&cursor_key, &cursor.to_string()).await?;
+        advance(sink, &cursor_key, cursor, note).await?;
         let node = node_id(state).await?;
         let body =
             json!({"items":[{"type":"text","text":prompt}],"node_id":node,"capabilities":{}});
-        let ack = rpc
-            .call(CHAT_STREAM, "", body.to_string().as_bytes())
-            .await?;
+        let posted = rpc.call(CHAT_STREAM, "", body.to_string().as_bytes()).await;
+        let ack = match posted {
+            Ok(ack) => ack,
+            Err(err) if rpc.gateway.written => return Err(maybe_sent(err)),
+            Err(err) => return Err(err.into()),
+        };
         sink.emit(ProviderEvent::Delivered)?;
         Ok(Self {
             baseline: base,
@@ -181,6 +246,7 @@ impl Chat {
                 .cloned(),
             budget: ReplyBudget::default(),
             streaming: false,
+            read: base,
             changed: Instant::now(),
         })
     }
@@ -190,11 +256,14 @@ impl Chat {
         rpc: &mut Rpc<'_>,
         sink: &mut TaskEvents<'_>,
     ) -> Result<(), ProviderError> {
-        let mut events = history(rpc, 30).await?;
-        let missed = starts_after(&events, self.cursor);
-        events.retain(|(seq, _)| *seq > self.cursor);
-        check_pushes(&events, sink.hub.state(), &self.cursor_key)?;
+        let (events, reached) = since(rpc, self.cursor, Vec::new(), sink).await?;
+        // The window can also slide past an unfinished message that was read before.
+        let missed = !reached && starts_after(&events, self.read);
+        check_pushes(&events, sink, &self.cursor_key, missed)?;
         let start = self.cursor;
+        if !reached {
+            self.cursor = before_first(&events, start);
+        }
         let mut before = 0;
         for (seq, event) in events {
             self.changed = Instant::now();
@@ -222,14 +291,12 @@ impl Chat {
             }
             self.cursor = seq;
         }
-        if let Some(event) = unstored(before, missed) {
-            sink.emit(event)?;
-        }
+        // Events behind an unfinished message were not handled, so they do not count as read.
+        self.read = self.read.max(self.cursor);
+        // Whatever there is to note also moved the cursor.
         if self.cursor != start {
-            sink.hub
-                .state()
-                .set(&self.cursor_key, &self.cursor.to_string())
-                .await?;
+            let note = notice(before, !reached, missed);
+            advance(sink, &self.cursor_key, self.cursor, note).await?;
         }
         Ok(())
     }
@@ -249,13 +316,79 @@ fn starts_after(events: &Events, cursor: u64) -> bool {
         .is_some_and(|(seq, _)| *seq > cursor.saturating_add(1))
 }
 
-fn check_pushes(events: &Events, state: &StateStore, key: &str) -> Result<(), ProviderError> {
-    for (seq, event) in events {
-        if matches!(classify(event), Message::Push)
-            && let Some(word) = refusal::signal(event)
-        {
-            return Err(state.block_at(word, key, seq.to_string()));
-        }
+/// Stores the cursor together with the note about what it moves past, so that a note that could
+/// not be recorded is due again.
+async fn advance(
+    sink: &mut TaskEvents<'_>,
+    key: &str,
+    cursor: u64,
+    note: Option<ProviderEvent>,
+) -> Result<(), ProviderError> {
+    let cursor = cursor.to_string();
+    match note {
+        Some(event) => sink.emit_with_state(event, key, &cursor).await,
+        None => sink.hub.state().set(key, &cursor).await,
     }
-    Ok(())
+}
+
+/// The account warning in a message Muse pushed.
+fn warns(event: &Value) -> Option<&'static str> {
+    matches!(classify(event), Message::Push)
+        .then(|| refusal::signal(event))
+        .flatten()
+}
+
+fn warning(events: &Events) -> Option<(u64, &'static str)> {
+    events
+        .iter()
+        .find_map(|(seq, event)| Some((*seq, warns(event)?)))
+}
+
+/// The cursor that leaves the unread events before `events` behind.
+fn before_first(events: &Events, cursor: u64) -> u64 {
+    events.first().map_or(cursor, |(seq, _)| seq - 1)
+}
+
+/// Fails with a block at the oldest warning. The cursor then moves past any events `missed`
+/// before it, so they are noted here.
+fn check_pushes(
+    events: &Events,
+    sink: &mut TaskEvents<'_>,
+    key: &str,
+    missed: bool,
+) -> Result<(), ProviderError> {
+    let Some((seq, word)) = warning(events) else {
+        return Ok(());
+    };
+    if let Some(event) = notice(0, false, missed) {
+        // A notice that cannot be recorded must not hide the block.
+        let _ = sink.emit(event);
+    }
+    Err(sink.hub.state().block_at(word, key, seq.to_string()))
+}
+
+/// What the task records about messages from before it, without their content: how many there
+/// were, and whether earlier ones may have been `missed`. Skipped numbers look the same as
+/// missed events.
+fn notice(count: usize, at_least: bool, missed: bool) -> Option<ProviderEvent> {
+    match unstored(count, at_least) {
+        Some(ProviderEvent::Progress(text)) if missed => {
+            Some(ProviderEvent::Progress(format!("{text} {MAY_MISS}")))
+        }
+        None if missed => Some(ProviderEvent::Progress(format!(
+            "[저장하지 않은 메시지] {MAY_MISS}"
+        ))),
+        event => event,
+    }
+}
+
+/// Adds [`MAYBE_SENT`] to what the task fails with.
+fn maybe_sent(err: MuseError) -> ProviderError {
+    match ProviderError::from(err) {
+        ProviderError::Blocked { reason } => ProviderError::BlockedWithNote {
+            reason,
+            note: MAYBE_SENT,
+        },
+        err => ProviderError::Failed(format!("{err}; {MAYBE_SENT}")),
+    }
 }

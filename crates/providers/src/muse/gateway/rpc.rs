@@ -13,6 +13,10 @@ const MAX_BODY: usize = 32 * 1024 * 1024;
 type RpcResponse = (i32, Vec<(String, String)>, Vec<u8>);
 
 impl Gateway {
+    pub fn is_open(&self) -> bool {
+        self.connection.is_some()
+    }
+
     /// One outstanding RPC. Cancellation or failure drops both socket and nonce state.
     pub async fn request(
         &mut self,
@@ -31,7 +35,7 @@ impl Gateway {
             return Err(MuseError::new("bad_input", "invalid RPC path or body"));
         }
         let mut connection = self
-            .0
+            .connection
             .take()
             .ok_or_else(|| MuseError::new("closed", "gateway requires reconnection"))?;
         let request = ApplicationRequest {
@@ -41,10 +45,13 @@ impl Gateway {
             body: body.to_vec(),
             end_body: true,
         };
-        let response = timeout(limit, connection.exchange(service, request))
-            .await
-            .map_err(|_| MuseError::new("timeout", "gateway RPC timed out"))??;
-        self.0 = Some(connection);
+        let response = timeout(
+            limit,
+            connection.exchange(service, request, &mut self.written),
+        )
+        .await
+        .map_err(|_| MuseError::new("timeout", "gateway RPC timed out"))??;
+        self.connection = Some(connection);
         Ok(response)
     }
 }
@@ -77,6 +84,7 @@ impl Connection {
         &mut self,
         service: ServiceType,
         request: ApplicationRequest,
+        written: &mut bool,
     ) -> Result<RpcResponse, MuseError> {
         let id = self.next_stream;
         let max_response = match request.path.split('?').next() {
@@ -87,8 +95,11 @@ impl Connection {
             .checked_add(1)
             .ok_or_else(|| MuseError::new("closed", "stream ids exhausted"))?;
         let payload = wire::encode_request(service, id, request);
-        for frame in wire::split(&payload)? {
+        let mut frames = wire::split(&payload)?.peekable();
+        while let Some(frame) = frames.next() {
             let encrypted = self.noise.encrypt(&frame.encode_to_vec())?;
+            // A write that fails or is cancelled can still have delivered its bytes.
+            *written |= frames.peek().is_none();
             send(&mut self.ws, encrypted).await?;
         }
         let mut groups = Reassembler::default();

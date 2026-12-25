@@ -77,6 +77,51 @@ async fn rotation_record_failure_keeps_old_pin_and_next_task_records_it_once() {
 }
 
 #[tokio::test]
+async fn refused_rotation_event_leaves_the_old_pin_for_the_next_task() {
+    let rig = Rig::new("").await;
+    let path = ledger_path(rig.home.path());
+    let old = "00".repeat(32);
+    Ledger::open(&path)
+        .unwrap()
+        .set_provider_state("muse", "pin:test-vm", &old)
+        .unwrap();
+    let db = Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse BEFORE INSERT ON events WHEN NEW.text LIKE '서버 키 회전%'
+         BEGIN SELECT RAISE(ABORT,'event refused'); END;",
+    )
+    .unwrap();
+    let pin = || -> String {
+        db.query_row(
+            "SELECT value FROM provider_state WHERE key LIKE 'pin:sha256:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let mut posts = 0;
+    let done = rig
+        .run(|path, b| {
+            posts += usize::from(path == "/chat/stream");
+            normal(path, b)
+        })
+        .await;
+    assert_eq!((pin(), posts), (old.clone(), 0));
+    assert!(done.error.unwrap().contains("event refused"));
+
+    db.execute_batch("DROP TRIGGER refuse").unwrap();
+    assert_eq!(rig.run(normal).await.state, TaskState::Completed);
+    let current: String = rig.fake.public.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(pin(), current);
+    let rotations = rig.events().await;
+    let rotations: Vec<_> = rotations
+        .iter()
+        .filter(|(_, text)| text.starts_with("서버 키 회전"))
+        .collect();
+    assert_eq!(rotations.len(), 1, "{rotations:?}");
+}
+
+#[tokio::test]
 async fn warning_only_in_follow_up_history_blocks_and_is_acknowledged_once() {
     let rig = Rig::new("").await;
     let path = ledger_path(rig.home.path());

@@ -132,7 +132,12 @@ fn upgrade_error(error: Error) -> MuseError {
     }
 }
 
-pub struct Gateway(Option<Connection>);
+pub struct Gateway {
+    connection: Option<Connection>,
+    /// Whether writing the last frame of a request began since this was last cleared, so the
+    /// other side may have acted on it.
+    pub written: bool,
+}
 
 pub enum Recovery {
     Wake,
@@ -196,11 +201,14 @@ impl Gateway {
                 send(&mut ws, third).await?;
                 send(&mut ws, noise.encrypt(&[])?).await?;
                 return Ok((
-                    Self(Some(Connection {
-                        ws,
-                        noise,
-                        next_stream: 1,
-                    })),
+                    Self {
+                        connection: Some(Connection {
+                            ws,
+                            noise,
+                            next_stream: 1,
+                        }),
+                        written: false,
+                    },
                     key,
                 ));
             }
