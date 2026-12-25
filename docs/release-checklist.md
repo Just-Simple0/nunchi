@@ -6,8 +6,8 @@
 ## 1. 코드
 | 확인 | 방법 | 최근 결과 |
 |---|---|---|
-| 네 게이트 통과 | `cargo fmt --all --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings`, `cargo build --workspace --locked`, `cargo test --workspace --locked` | 2026-12-25 `e03cf98`: 통과(테스트 471건) |
-| `main`의 CI 통과 | GitHub Actions `rust` | 2026-12-25 `e03cf98`: 통과 |
+| 네 게이트 통과 | `cargo fmt --all --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings`, `cargo build --workspace --locked`, `cargo test --workspace --locked` | 2026-12-26 `2dde224`: CI에서 통과 |
+| `main`의 CI 통과 | GitHub Actions `rust` | 2026-12-26 `2dde224`: `rust`, `msrv`, `dots-bridge`, `Audit` 통과 |
 | 외부 라이브러리의 알려진 취약점 | Rust는 CI `Audit`(job `dependencies`)가 `Cargo.lock`을 검사(로컬은 표 아래 명령). Dots 브리지의 `installed.txt`는 OSV에 조회하고, 취약점이 있는 옛 버전도 넣어 검사가 동작하는지 함께 확인 | 2026-12-25 `e03cf98`: Rust 351개, Python 63개에서 0건. `dots-bridge` 자체는 이 방법으로 확인하지 못함. 2026-12-25 `47278b1`: cargo-deny 0.22.2 통과(로컬) |
 | 옮긴 코드의 출처와 고지 | `THIRD_PARTY_NOTICES.md` | 2026-12-25 `e03cf98`: oheasy, openpickle, dots-bridge, htmx 항목이 있음 |
 
@@ -54,9 +54,9 @@ echo "audit exit $?"
 ## 6. 설치한 뒤
 | 확인 | 최근 결과 |
 |---|---|
-| 다시 로그인한 뒤 모든 프로세스가 저절로 뜸(#47) | 2026-12-25: 재부팅 뒤 로그인하자 4개 모두 저절로 시작(`d583755`). `e03cf98`까지 자동 실행 코드는 그대로 |
-| 쓰는 비서마다 실계정 왕복 한 번 | 2026-12-25 `e03cf98`: Muse, Pickle, Duet, Dots 모두 통과. Dots는 활성 구독이 없어 첫 시도가 실패했고, 다시 구독한 뒤 통과. 보내기 전에 `nunchi dots subscriptions`로 확인해 |
-| 공개한 경로가 필요한 것뿐인지 사람이 확인(`tailscale funnel status`) | 2026-12-25 `e03cf98`: 설치 직후에는 공개한 경로 없음. 그 뒤 왕복을 확인하려고 의도한 8개 경로만 열었고, 인증 없는 요청은 401로 거절하는 걸 확인 |
+| 다시 로그인한 뒤 모든 프로세스가 저절로 뜸(#47) | 2026-12-25: 재부팅 뒤 로그인하자 4개 모두 저절로 시작(`d583755`). `2dde224`에서는 재부팅을 다시 해 보지 않았어. 설치 때 plist는 그대로였어 |
+| 쓰는 비서마다 실계정 왕복 한 번 | 2026-12-26 `2dde224`: Muse, Dots, Duet, Pickle 모두 통과. Pickle과 Duet은 예약 작업과 루틴의 문구를 새 글로 바꾼 뒤 확인했고, 둘 다 `notice`와 `task`를 따로 받았다고 답했어 |
+| 공개한 경로가 필요한 것뿐인지 사람이 확인(`tailscale funnel status`) | 2026-12-26 `2dde224`: 의도한 8개 경로만 열려 있음 |
 
 ## 7. 릴리스 만들기
 워크플로(`.github/workflows/release.yml`)는 초안까지만 만들어. 공개는 사람이 해.
