@@ -79,6 +79,77 @@ fn refuses_while_serve_holds_the_bridge_lock() {
 }
 
 #[test]
+fn symlinked_bridge_lock_is_refused_before_any_key_is_touched() {
+    if rerun_alone() {
+        return;
+    }
+    let store = MemoryStore::default();
+    let home = Home::new(&store);
+    let target = home.dir.path().join("elsewhere");
+    File::create(&target).unwrap();
+    std::os::unix::fs::symlink(&target, home.settings.directory.join("bridge.lock")).unwrap();
+    for kind in [KeyKind::Owner, KeyKind::Api, KeyKind::Storage] {
+        assert!(home.rotate(&store, kind).is_err());
+    }
+    for name in ["owner", "api", "storage"] {
+        assert!(home.stored(&store, name));
+    }
+    let empty = MemoryStore::default();
+    assert!(crate::dots::serve(home.dir.path(), &home.settings, &empty, None).is_err());
+    // Reading the keys would have created them.
+    for name in ["owner", "api", "storage"] {
+        assert!(!home.stored(&empty, name));
+    }
+}
+
+#[test]
+fn damaged_database_stops_owner_rotation_and_revoke_with_the_way_out() {
+    if rerun_alone() {
+        return;
+    }
+    let store = MemoryStore::default();
+    let home = Home::new(&store);
+    std::fs::write(
+        home.dir.path().join("config.toml"),
+        crate::dots::tests::CONFIG,
+    )
+    .unwrap();
+    let database = home.database();
+    let revoke = || {
+        let store = std::sync::Arc::new(MemoryStore::default());
+        // There is no python, so a revoke that goes on fails to start it.
+        let err = crate::dots::dispatch(crate::dots::Command::Revoke, home.dir.path(), store);
+        format!("{:#}", err.unwrap_err())
+    };
+    for damage_header in [true, false] {
+        let db = Connection::open(&database).unwrap();
+        for table in REVOKED_TABLES {
+            db.execute(&format!("CREATE TABLE {table} (id TEXT)"), [])
+                .unwrap();
+        }
+        drop(db);
+        assert!(revoke().contains("starting dots-bridge"));
+        let mut bytes = std::fs::read(&database).unwrap();
+        // The schema is on the first page, the tables on the others.
+        let damaged = if damage_header {
+            0..100
+        } else {
+            4096..bytes.len()
+        };
+        bytes[damaged].fill(0xff);
+        std::fs::write(&database, bytes).unwrap();
+        let rotate = format!("{:#}", home.rotate(&store, KeyKind::Owner).unwrap_err());
+        for refused in [rotate, revoke()] {
+            assert!(refused.contains("is damaged"), "{refused}");
+            assert!(refused.contains("-wal/-shm/-journal"), "{refused}");
+        }
+        assert!(home.stored(&store, "owner"));
+        std::fs::rename(&database, home.dir.path().join("moved")).unwrap();
+    }
+    home.rotate(&store, KeyKind::Owner).unwrap();
+}
+
+#[test]
 fn deletes_only_the_scoped_account_and_reports_a_missing_item() {
     if rerun_alone() {
         return;

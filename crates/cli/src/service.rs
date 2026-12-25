@@ -58,6 +58,10 @@ pub(super) fn run(command: Command, home: &Path) -> anyhow::Result<()> {
         &Mac,
         Arc::new(Keychain),
     )?;
+    execute(command, &service)
+}
+
+fn execute(command: Command, service: &Service) -> anyhow::Result<()> {
     match command {
         Command::Install { agents } => {
             println!("installing; a restart can take up to two and a half minutes");

@@ -9,6 +9,7 @@ import os
 import signal
 import socket
 import stat
+import sys
 import traceback
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -23,6 +24,10 @@ TCPS_LISTEN = 1  # <netinet/tcp_fsm.h>
 logger = logging.getLogger("nunchi")
 
 
+class Refusal(SystemExit):
+    """This script's own reason not to serve; the text is safe to log."""
+
+
 class PrivateLog(RotatingFileHandler):
     """The log file nunchi itself writes to before it becomes this process, so never at once."""
 
@@ -35,12 +40,18 @@ class PrivateLog(RotatingFileHandler):
 
     def format(self, record: logging.LogRecord) -> str:
         """One ASCII line. Text from other libraries may hold keys or URLs, so only say where."""
-        if record.name.partition(".")[0] in {"nunchi", "uvicorn", "dots_bridge"}:
+        library = record.name.partition(".")[0]
+        error = record.exc_info[1] if record.exc_info else None
+        if library == "uvicorn":
+            # It also logs tracebacks it gets as text, while their exception is being handled.
+            error = error or sys.exc_info()[1]
+        # dots_bridge logs only its fixed error codes and the names of exception types.
+        if library in {"nunchi", "dots_bridge"} or (library == "uvicorn" and error is None):
             text = record.getMessage()
         else:
             text = f"{record.module}:{record.lineno}"
-        if record.exc_info and record.exc_info[1]:
-            text += f" [{outline(record.exc_info[1])}]"
+        if error:
+            text += f" [{outline(error)}]"
         time = datetime.fromtimestamp(record.created, UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         line = f"{time} {record.levelname:>5} {record.name}: {text}"
         return line.encode("unicode_escape").decode("ascii")[:MAX_LINE]
@@ -65,11 +76,11 @@ def check_lock(fd: int, path: Path) -> None:
     except OSError:
         ours = False
     if not ours:
-        raise SystemExit("the inherited lock is not this home's bridge.lock")
+        raise Refusal("the inherited lock is not this home's bridge.lock")
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        raise SystemExit("dots-bridge is already running for this home") from None
+        raise Refusal("dots-bridge is already running for this home") from None
 
 
 def adopt(fd: int, port: int) -> socket.socket:
@@ -78,10 +89,10 @@ def adopt(fd: int, port: int) -> socket.socket:
     if (tcp.family, tcp.type) != (socket.AF_INET, socket.SOCK_STREAM) or (
         tcp.getsockname() != ("127.0.0.1", port)
     ):
-        raise SystemExit(f"launchd's socket is not TCP on 127.0.0.1:{port}")
+        raise Refusal(f"launchd's socket is not TCP on 127.0.0.1:{port}")
     # macOS has no SO_ACCEPTCONN; tcpi_state is the first byte of tcp_connection_info.
     if tcp.getsockopt(socket.IPPROTO_TCP, socket.TCP_CONNECTION_INFO, 1)[0] != TCPS_LISTEN:
-        raise SystemExit("launchd's socket is not listening")
+        raise Refusal("launchd's socket is not listening")
     return tcp
 
 
@@ -97,13 +108,13 @@ def clear_stale(path: Path) -> None:
     """Never replace a live endpoint, a symlink, or another user's socket."""
     parent = path.parent.stat()
     if parent.st_uid != os.getuid() or stat.S_IMODE(parent.st_mode) != 0o700:
-        raise SystemExit("bridge socket requires a private 0700 directory")
+        raise Refusal("bridge socket requires a private 0700 directory")
     try:
         previous = path.lstat()
     except FileNotFoundError:
         return
     if not stat.S_ISSOCK(previous.st_mode) or previous.st_uid != os.getuid():
-        raise SystemExit("refusing to replace an untrusted bridge socket path")
+        raise Refusal("refusing to replace an untrusted bridge socket path")
     with socket.socket(socket.AF_UNIX) as probe:
         probe.settimeout(1)
         try:
@@ -112,7 +123,7 @@ def clear_stale(path: Path) -> None:
             if os.path.samestat(previous, path.lstat()):
                 path.unlink()
                 return
-    raise SystemExit("bridge socket is already in use")
+    raise Refusal("bridge socket is already in use")
 
 
 def terminate(signum: int, _frame: FrameType | None) -> None:
@@ -135,9 +146,11 @@ def main() -> None:
     try:
         serve(args.config, args.socket, args.lock, int(fd))
     except SystemExit as stop:
-        # Text is this script's own; numbers are signals, and failures uvicorn has logged.
-        if isinstance(stop.code, str):
+        # Numbers are signals, and failures uvicorn has logged.
+        if isinstance(stop, Refusal):
             logger.error(stop.code)
+        elif isinstance(stop.code, str):
+            logger.error("a library stopped the bridge", exc_info=True)
         raise
     except BaseException:  # noqa: BROAD_EXCEPT_OK
         logger.error("the bridge could not start or stop", exc_info=True)

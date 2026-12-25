@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail, ensure};
 use nunchi_providers::dots::{KeyKind, Settings, delete_key};
 use nunchi_providers::keychain::SecretStore;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum KeyName {
@@ -127,9 +127,42 @@ fn database_files(database: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Fails if the bridge could not read its database either. Other errors are for it to report.
+pub(in crate::dots) fn refuse_damaged(settings: &Settings) -> anyhow::Result<()> {
+    let database = settings.directory.join("data/bridge.sqlite3");
+    if present(&database)?
+        && let Err(err) = remaining_grants(&database)
+        && is_damaged(&err)
+    {
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn is_damaged(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code)
+        .is_some_and(|code| matches!(code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase))
+}
+
+pub(in crate::dots) fn remaining_grants(database: &Path) -> anyhow::Result<i64> {
+    count_grants(database).map_err(|err| {
+        if !is_damaged(&err) {
+            return err;
+        }
+        err.context(format!(
+            "{} is damaged, so its OAuth grants cannot be checked or revoked: close Funnel \
+             (`tailscale funnel reset`), stop the bridge, move the database and its \
+             -wal/-shm/-journal files to a private directory, which ends every connection, \
+             and never move them back (docs/providers/dots.md section 3)",
+            database.display()
+        ))
+    })
+}
+
 /// A database without tables counts as empty. One with only some of the bridge's tables is an
 /// error: rows may be somewhere this check does not look.
-pub(in crate::dots) fn remaining_grants(database: &Path) -> anyhow::Result<i64> {
+fn count_grants(database: &Path) -> anyhow::Result<i64> {
     // Read-write so a WAL database opens without its -shm; only SELECTs run.
     // prepare() already refused a symlinked database; NOFOLLOW would also reject /var on macOS.
     let db = Connection::open_with_flags(database, OpenFlags::SQLITE_OPEN_READ_WRITE)

@@ -115,7 +115,9 @@ fn dispatch(command: Command, home: &Path, store: Arc<dyn SecretStore>) -> anyho
             serve(home, &settings, &*store, adopted)
         }
         Command::Revoke => {
-            let keys = load(home, &settings, &*store)?;
+            prepare(home, &settings)?;
+            rotate::refuse_damaged(&settings)?;
+            let keys = Keys::load_or_create(&*store, home, &settings)?;
             execute(launcher(&settings, &keys, Action::Revoke)?)
         }
     }
