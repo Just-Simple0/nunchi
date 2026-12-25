@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod mcp;
+mod refusals;
 mod serve;
 pub(crate) mod token;
 
@@ -29,6 +30,7 @@ use nunchi_core::ipc::Client;
 use nunchi_core::model::TaskState;
 use nunchi_providers::inbox::{FrontEnd, Settings};
 use nunchi_providers::keychain::SecretStore;
+use refusals::Refusals;
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -131,6 +133,7 @@ struct Inbox {
     agent: String,
     auth: Auth,
     slots: Semaphore,
+    refusals: Refusals,
     settings: Settings,
     client: Client,
 }
@@ -147,15 +150,15 @@ impl Inbox {
     }
 }
 
-/// The task text as the agent sees it, headed by where it came from and what needs approval.
-fn delegated(approval: &str, state: TaskState, claims: u32, text: &str) -> String {
+/// What nunchi itself tells the agent about a task: where it came from and what needs approval.
+fn notice(approval: &str, state: TaskState, claims: u32) -> String {
     // While a task waits in the queue, every claim it has is an earlier delivery.
     let warning = if claims >= 2 || (claims == 1 && state == TaskState::Submitted) {
         "\n이전에 수령한 작업입니다. 통화·메시지 발송·예약·결제 내역을 먼저 확인하고 이미 처리한 일은 반복하지 마세요."
     } else {
         ""
     };
-    format!("다른 에이전트가 nunchi를 통해 위임한 작업입니다. {approval}{warning}\n\n{text}")
+    format!("다른 에이전트가 nunchi를 통해 위임한 작업입니다. {approval}{warning}")
 }
 
 async fn router(token: Token, settings: Settings, client: Client) -> anyhow::Result<Router> {
@@ -163,6 +166,7 @@ async fn router(token: Token, settings: Settings, client: Client) -> anyhow::Res
         agent: token.agent.clone(),
         auth: Auth::new(token).await?,
         slots: Semaphore::new(MAX_IN_FLIGHT),
+        refusals: Refusals::default(),
         settings,
         client,
     });
@@ -246,6 +250,11 @@ async fn guard(State(inbox): State<Arc<Inbox>>, request: Request, next: Next) ->
             Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         },
     };
+    let status = response.status();
+    if auth.is_err() || (path == BOOTSTRAP && !status.is_success()) {
+        inbox.refusals.count(path, status);
+        return response;
+    }
     let method = match method {
         Method::GET
         | Method::HEAD
@@ -258,12 +267,6 @@ async fn guard(State(inbox): State<Arc<Inbox>>, request: Request, next: Next) ->
         | Method::TRACE => method.as_str(),
         _ => "<unknown>",
     };
-    tracing::info!(
-        method,
-        path,
-        status = response.status().as_u16(),
-        auth = auth.is_ok() && (path != BOOTSTRAP || response.status().is_success()),
-        "inbox request"
-    );
+    tracing::info!(method, path, status = status.as_u16(), "inbox request");
     response
 }

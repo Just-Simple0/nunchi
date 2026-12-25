@@ -138,24 +138,65 @@ fn hub_start_fails_interrupted_tasks_then_restores_deadlines_then_sweeps() {
 }
 
 #[test]
-fn a_task_waiting_for_the_user_keeps_its_lease_and_can_still_expire_afterwards() {
-    for state in [TaskState::InputRequired, TaskState::AwaitingApproval] {
-        let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
+fn a_task_waiting_for_the_user_is_left_alone_until_it_works_again() {
+    let set_state = |ledger: &Ledger, state: TaskState| {
+        let conn = ledger.lock();
+        conn.execute("UPDATE tasks SET state=?1", [state]).unwrap();
+    };
+    let recorded = |ledger: &Ledger| {
+        let query = HistoryQuery {
+            limit: 10,
+            ..Default::default()
+        };
+        let events = ledger.history(&query).unwrap();
+        (stored(&ledger.lock()), events)
+    };
+    for (state, overdue) in [TaskState::InputRequired, TaskState::AwaitingApproval]
+        .into_iter()
+        .flat_map(|state| [(state, false), (state, true)])
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.db");
+        let ledger = Ledger::open(&path).unwrap();
         let id = submit(&ledger);
-        set(&ledger.lock(), &id, state, 1, Some(1));
-        ledger
-            .lock()
-            .execute("UPDATE inbox SET lease='lease'", [])
-            .unwrap();
-        let before = stored(&ledger.lock());
-        assert!(!ledger.sweep().unwrap());
-        assert_eq!(stored(&ledger.lock()), before);
-        set(&ledger.lock(), &id, TaskState::Working, 1, Some(1));
-        assert!(ledger.sweep().unwrap());
-        assert_eq!(
-            ledger.task(&id).unwrap().unwrap().state,
+        let claim = Action::Claim(id.clone());
+        let claimed = ledger.inbox("a", POLICY, claim.clone()).unwrap().0;
+        let Outcome::Claimed { lease, .. } = claimed else {
+            panic!("expected a claim")
+        };
+        if overdue {
+            let conn = ledger.lock();
+            conn.execute("UPDATE inbox SET deadline=1", []).unwrap();
+        }
+        set_state(&ledger, state);
+        let before = recorded(&ledger);
+        drop(ledger);
+
+        // Starting the hub fails interrupted tasks, restores deadlines and sweeps.
+        drop(Hub::new(Ledger::open(&path).unwrap(), vec![]).unwrap());
+        let ledger = Ledger::open(&path).unwrap();
+        for action in [
+            claim,
+            reply(&id, Some(&lease), "progress"),
+            reply(&id, Some(&lease), "done"),
+        ] {
+            assert!(matches!(
+                ledger.inbox("a", POLICY, action).unwrap(),
+                (Outcome::Conflict, false)
+            ));
+        }
+        assert_eq!(recorded(&ledger), before);
+
+        set_state(&ledger, TaskState::Working);
+        assert_eq!(ledger.sweep().unwrap(), overdue);
+        let expected = if overdue {
             TaskState::Submitted
-        );
+        } else {
+            let done = reply(&id, Some(&lease), "done");
+            ledger.inbox("a", POLICY, done).unwrap();
+            TaskState::Completed
+        };
+        assert_eq!(ledger.task(&id).unwrap().unwrap().state, expected);
     }
 }
 

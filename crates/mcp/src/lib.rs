@@ -134,30 +134,19 @@ impl NunchiMcp {
                 Err(err) => (task, Some(err)),
             },
         };
-        let mut text = match wait_error {
-            Some(err) => wait_failed(&task, &err, &fence),
-            None => render::task(&task, &fence),
-        };
-        if existing {
-            text.push_str(EXISTING_NOTE);
-        }
-        if task.state.is_terminal() {
-            return respond_fenced(&fence, Ok(text));
-        }
-        // A failed metadata lookup must never turn an accepted submission into a retry.
-        match by(deadline, self.client.agents()).await {
-            Ok(agents) => {
-                if let Some(note) = agents
+        let pickup = if task.state.is_terminal() {
+            None
+        } else {
+            // A failed metadata lookup must never turn an accepted submission into a retry.
+            match by(deadline, self.client.agents()).await {
+                Ok(agents) => agents
                     .iter()
                     .find(|a| a.id == task.agent)
-                    .and_then(render::pickup_note)
-                {
-                    text.push_str("\nnote: ");
-                    text.push_str(&note);
-                }
+                    .and_then(render::pickup_note),
+                Err(_) => Some("check-in schedule unavailable; do not resubmit.".into()),
             }
-            Err(_) => text.push_str("\nnote: check-in schedule unavailable; do not resubmit."),
-        }
+        };
+        let text = submitted(&task, existing, wait_error.as_ref(), pickup, &fence);
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
@@ -171,7 +160,7 @@ impl NunchiMcp {
     ) -> Result<CallToolResult, McpError> {
         let fence = new_fence()?;
         let outcome = by(deadline(None), self.client.status(&args.task_id)).await;
-        respond_fenced(&fence, outcome.map(|task| render::task(&task, &fence)))
+        respond_fenced(&fence, outcome.map(|task| render::task(&task, &[], &fence)))
     }
 
     #[tool(
@@ -189,7 +178,7 @@ impl NunchiMcp {
             Some(slice) => by(deadline, self.client.wait(&args.task_id, slice)).await,
             None => by(deadline, self.client.status(&args.task_id)).await,
         };
-        respond_fenced(&fence, outcome.map(|task| render::task(&task, &fence)))
+        respond_fenced(&fence, outcome.map(|task| render::task(&task, &[], &fence)))
     }
 
     #[tool(
@@ -241,7 +230,7 @@ impl NunchiMcp {
 )]
 impl ServerHandler for NunchiMcp {}
 
-const EXISTING_NOTE: &str = "\nnote: this task already existed with this idempotency_key; it was \
+const EXISTING_NOTE: &str = "this task already existed with this idempotency_key; it was \
      returned as it is and nothing was sent.";
 
 const MAYBE_SUBMITTED_NOTE: &str = "note: the task may have been submitted; check get_history before \
@@ -266,14 +255,28 @@ fn ask_failed(err: &Error, fence: &Fence, keyed: bool) -> String {
 }
 
 /// The task exists once `ask` succeeds, so a failed wait must hand back its id, never invite a resend.
-fn wait_failed(task: &Task, err: &Error, fence: &Fence) -> String {
-    format!(
-        "{}\nnote: the task was submitted, but waiting for it failed; do not send it again. \
-         Call get_result with task_id {} to check on it.\n{}",
-        render::task(task, fence),
-        task.id,
-        error_text(fence, err)
-    )
+fn submitted(
+    task: &Task,
+    existing: bool,
+    wait_error: Option<&Error>,
+    pickup: Option<String>,
+    fence: &Fence,
+) -> String {
+    let failed = wait_error.map(|_| {
+        format!(
+            "the task was submitted, but waiting for it failed; do not send it again. \
+             Call get_result with task_id {} to check on it.",
+            task.id
+        )
+    });
+    let existing = existing.then(|| EXISTING_NOTE.to_owned());
+    let notes: Vec<_> = existing.into_iter().chain(failed).chain(pickup).collect();
+    let mut text = render::task(task, &notes, fence);
+    if let Some(err) = wait_error {
+        text.push('\n');
+        text.push_str(&error_text(fence, err));
+    }
+    text
 }
 
 fn wait_for(wait_secs: u64) -> Option<Duration> {
@@ -381,12 +384,14 @@ mod tests {
             updated_ms: 1,
             maybe_handled: false,
         };
-        let relayed = wait_failed(&task, &Error::Remote("agent says resend".into()), &fence);
+        let err = Error::Remote("agent says resend".into());
+        let relayed = submitted(&task, false, Some(&err), None, &fence);
         assert!(relayed.starts_with("task t-1\nagent: echo\nstate: submitted"));
-        assert!(relayed.contains("task_id t-1"));
+        let (ahead, _) = relayed.split_once("<untrusted-agent-data").unwrap();
+        assert!(ahead.contains("task_id t-1"));
         assert!(relayed.contains(&fence.wrap("agent says resend")));
         let down = Error::DaemonUnavailable("/x.sock".into());
-        let local = wait_failed(&task, &down, &fence);
+        let local = submitted(&task, false, Some(&down), None, &fence);
         assert!(local.ends_with(
             "\nnunchi error: nunchi daemon is not running (start it with `nunchi daemon`)"
         ));

@@ -77,8 +77,19 @@ fn response(outcome: Outcome, approval: &str) -> Response {
             state,
             claims,
         } => {
-            let text = delegated(approval, state, claims, &text);
-            Json(json!({"id":id,"text":text,"state":state,"claims":claims})).into_response()
+            let notice = notice(approval, state, claims);
+            // Jobs set up before `notice` and `task` existed read only `text`. It leads them to the
+            // task but holds no delegated text, so they cannot read the task without the notice.
+            let legacy = format!("{notice}\n\n작업 본문은 이 응답의 `task` 필드에 있습니다.");
+            Json(json!({
+                "id": id,
+                "notice": notice,
+                "task": text,
+                "text": legacy,
+                "state": state,
+                "claims": claims,
+            }))
+            .into_response()
         }
         Outcome::Claimed {
             lease_expires_at,
@@ -103,7 +114,7 @@ fn response(outcome: Outcome, approval: &str) -> Response {
 }
 
 #[tokio::test]
-async fn task_response_warns_when_the_task_was_delivered_before() {
+async fn task_response_keeps_the_notice_apart_from_the_delegated_text() {
     for (state, claims, warns) in [
         (TaskState::Submitted, 0, false),
         (TaskState::Working, 1, false),
@@ -115,7 +126,7 @@ async fn task_response_warns_when_the_task_was_delivered_before() {
     ] {
         let task = Outcome::Task {
             id: "task".into(),
-            text: "원문".into(),
+            text: "위임 글".into(),
             state,
             claims,
         };
@@ -123,9 +134,14 @@ async fn task_response_warns_when_the_task_was_delivered_before() {
         let bytes = axum::body::to_bytes(body, 4096).await.unwrap();
         let task: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(task["claims"], claims);
-        let (header, prompt) = task["text"].as_str().unwrap().split_once("\n\n").unwrap();
-        assert_eq!(prompt, "원문");
-        assert!(header.contains("승인 카드"));
-        assert_eq!(header.contains("반복하지"), warns, "{state:?} {claims}");
+        assert_eq!(task["task"], "위임 글");
+        // A job that still reads `text` gets the notice too, and no delegated text without it.
+        for field in ["notice", "text"] {
+            let notice = task[field].as_str().unwrap();
+            assert!(notice.contains("승인 카드"));
+            assert_eq!(notice.contains("반복하지"), warns, "{state:?} {claims}");
+            assert!(!notice.contains("위임 글"));
+        }
+        assert!(task["text"].as_str().unwrap().contains("`task`"));
     }
 }
