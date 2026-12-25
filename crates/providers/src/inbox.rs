@@ -37,7 +37,8 @@ const PICKLE: Profile = Profile {
 // Duet checks in every few hours and pauses at its usage limit, so it gets longer deadlines.
 const DUET: Profile = Profile {
     front_end: FrontEnd::Mcp { path: "/duet/mcp" },
-    approval: "메일·메시지 발송, 결제, 삭제는 실행 전에 반드시 사용자에게 직접 확인받으세요.",
+    // The English names are fixed markers that tests look for.
+    approval: "결제(payment), 메일·메시지 발송(sending), 통화(phone_call), 예약 확정(reservation), 삭제(deletion)는 실행 전에 반드시 사용자에게 직접 확인받으세요.",
     listen_port: 8788,
     lease_secs: 3600,
     expire_secs: 259_200,
