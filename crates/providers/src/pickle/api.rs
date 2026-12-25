@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use nunchi_core::provider::ProviderError;
 use regex::Regex;
-use reqwest::{Method, RequestBuilder, Url};
+use reqwest::{Method, RequestBuilder, Response, Url};
 use serde_json::Value;
 
 use super::settings::Settings;
@@ -150,7 +150,7 @@ impl Api {
             .build()
             .map_err(|err| ApiError::Transport(err.without_url().to_string()))?;
         let (method, path) = (request.method().clone(), request.url().path().to_owned());
-        let mut response = match self.http.execute(request).await {
+        let response = match self.http.execute(request).await {
             Ok(response) => response,
             Err(err) => {
                 tracing::warn!(%method, path, "pickle request failed to send");
@@ -163,26 +163,11 @@ impl Api {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.contains("text/html"));
-        let mut body = Vec::new();
-        loop {
-            match response.chunk().await {
-                Ok(Some(chunk)) if chunk.len() <= MAX_BODY - body.len() => {
-                    body.extend_from_slice(&chunk);
-                }
-                Ok(None) => break,
-                Ok(Some(_)) if status < 400 => {
-                    return Err(ApiError::Malformed("the body is larger than 16 MiB"));
-                }
-                Err(err) if status < 400 => {
-                    return Err(ApiError::Transport(scrub(&err.without_url().to_string())));
-                }
-                // A refusal is still classified, by its status alone.
-                Ok(Some(_)) | Err(_) => {
-                    body.clear();
-                    break;
-                }
-            }
-        }
+        let body = match read_body(response).await {
+            Err(err) if status < 400 => return Err(err),
+            // A refusal is still classified, by its status alone.
+            read => read.unwrap_or_default(),
+        };
         let json = serde_json::from_str::<Value>(&String::from_utf8_lossy(&body)).ok();
         if status < 400 {
             tracing::debug!(%method, path, status, "pickle http");
@@ -192,6 +177,22 @@ impl Api {
         }
         classify(status, html, json)
     }
+}
+
+/// The whole body, unless it breaks off or is larger than [`MAX_BODY`].
+pub(super) async fn read_body(mut response: Response) -> Result<Vec<u8>, ApiError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| ApiError::Transport(scrub(&err.without_url().to_string())))?
+    {
+        if chunk.len() > MAX_BODY - body.len() {
+            return Err(ApiError::Malformed("the body is larger than 16 MiB"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 const ERROR_KEYS: &[&str] = &["detail", "error", "code", "type", "reason"];

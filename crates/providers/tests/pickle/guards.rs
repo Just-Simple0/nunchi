@@ -46,7 +46,7 @@ fn unavailable() -> Fault {
 #[tokio::test]
 async fn polling_outlives_a_few_transient_failures_in_a_row() {
     let mut backend = scripted(vec![items(vec![assistant("답")])]);
-    backend.delta_faults = [unavailable(), Fault::Cut, unavailable()].into();
+    backend.delta_faults = [unavailable(), Fault::Cut(StatusCode::OK), unavailable()].into();
     let rig = rig(backend, "").await;
     let done = run(&rig.hub, "질문").await;
     assert_eq!(done.result.as_deref(), Some("답"), "{:?}", done.error);
@@ -80,12 +80,28 @@ async fn a_prompt_is_never_posted_twice() {
 #[tokio::test]
 async fn an_oversized_body_fails_the_task_without_a_retry() {
     let mut backend = scripted(vec![items(vec![assistant("답")])]);
-    backend.delta_faults = [Fault::Huge((16 << 20) + 1), unavailable()].into();
+    backend.delta_faults = [Fault::Huge(StatusCode::OK), unavailable()].into();
     let rig = rig(backend, "").await;
     let done = run(&rig.hub, "질문").await;
     let error = done.error.unwrap();
     assert!(error.contains("larger than 16 MiB"), "{error}");
     assert_eq!(rig.backend.lock().unwrap().delta_faults.len(), 1);
+}
+
+#[tokio::test]
+async fn a_refusal_with_an_oversized_or_cut_body_turns_the_route_off_by_its_status() {
+    for fault in [
+        Fault::Huge(StatusCode::UNAUTHORIZED),
+        Fault::Cut(StatusCode::UNAUTHORIZED),
+    ] {
+        let mut backend = scripted(vec![items(vec![assistant("답")])]);
+        backend.delta_faults = [fault, unavailable()].into();
+        let rig = rig(backend, "").await;
+        let error = run(&rig.hub, "질문").await.error.unwrap();
+        assert!(error.contains("(HTTP 401, `non-JSON body`)"), "{error}");
+        assert!(rig.hub.routes().await.unwrap()[0].disabled.is_some());
+        assert_eq!(rig.backend.lock().unwrap().delta_faults.len(), 1);
+    }
 }
 
 #[tokio::test]

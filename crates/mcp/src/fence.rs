@@ -85,9 +85,10 @@ fn is_invisible(ch: char) -> bool {
     )
 }
 
-/// Rewrites the marker's hyphens, also where look-alike characters spell it, so the payload
-/// cannot spell an opening or closing tag. Only the comparison folds look-alikes: other text
-/// that uses them is shown as it is.
+/// Rewrites the marker's hyphens, also where full-width ASCII, the Cyrillic letters or the
+/// dashes in [`fold`] spell it. Other spellings pass, such as combining marks and Greek or
+/// mathematical letters: what keeps those from closing the fence is the nonce. Only the
+/// comparison folds: other text that uses these characters is shown as it is.
 fn neutralize_marker(text: &str) -> String {
     let mut chars: Vec<char> = text.chars().collect();
     // One byte per character, so a match's byte offset is also its character index.
@@ -100,7 +101,7 @@ fn neutralize_marker(text: &str) -> String {
     chars.into_iter().collect()
 }
 
-/// The lowercase ASCII character `ch` is or looks like, else NUL.
+/// The lowercase ASCII character `ch` is, or one of these looks like, else NUL.
 fn fold(ch: char) -> char {
     match ch {
         '\u{FF01}'..='\u{FF5E}' => char::from((u32::from(ch) - 0xFEE0) as u8).to_ascii_lowercase(),

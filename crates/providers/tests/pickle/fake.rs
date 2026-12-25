@@ -11,6 +11,7 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -42,11 +43,15 @@ impl Failure {
 /// What a delta request gets instead of a delta.
 pub enum Fault {
     Refused(Failure),
-    /// The connection closes in the middle of the body.
-    Cut,
-    /// A JSON body of this many bytes.
-    Huge(usize),
+    /// [`READABLE`], then the connection closes before the announced length.
+    Cut(StatusCode),
+    /// [`READABLE`], padded past the 16 MiB the adapter reads.
+    Huge(StatusCode),
 }
+
+/// On a 401 this would mean "log in again" instead of a block, so a test can tell whether
+/// the part that arrived was used.
+const READABLE: &str = r#"{"detail":"session_not_found"}"#;
 
 #[derive(Default)]
 pub struct Backend {
@@ -116,8 +121,12 @@ fn fail(failure: &Failure) -> Response {
 }
 
 fn cut_body() -> Body {
-    let chunks = [Ok("{\"items\""), Err(std::io::Error::other("cut"))];
-    Body::from_stream(futures_util::stream::iter(chunks))
+    let chunks = [Ok(READABLE), Err(std::io::Error::other("cut"))];
+    // The server flushes what it has when the stream yields, so the start always arrives.
+    Body::from_stream(stream::iter(chunks).then(|chunk| async {
+        tokio::task::yield_now().await;
+        chunk
+    }))
 }
 
 fn authorised(backend: &mut Backend, headers: &HeaderMap) -> bool {
@@ -176,8 +185,12 @@ async fn delta(
     {
         return match fault {
             Fault::Refused(failure) => fail(&failure),
-            Fault::Cut => ([(header::CONTENT_LENGTH, "100")], cut_body()).into_response(),
-            Fault::Huge(size) => format!("\"{}\"", "x".repeat(size - 2)).into_response(),
+            Fault::Cut(status) => {
+                (status, [(header::CONTENT_LENGTH, "100")], cut_body()).into_response()
+            }
+            Fault::Huge(status) => {
+                (status, READABLE.to_owned() + &" ".repeat(16 << 20)).into_response()
+            }
         };
     }
     if backend.posted {
