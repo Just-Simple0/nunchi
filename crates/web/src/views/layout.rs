@@ -137,8 +137,8 @@ async fn nav(app: &App, section: Section<'_>) -> (Html, Option<&'static str>) {
         p class="nav-label" { "비서" }
         @match &agents {
             Ok(agents) => ul {
-                @for (index, agent) in agents.list.iter().enumerate() {
-                    li { a id={ "nav-agent-" (index) } href={ (base) "/chat?agent=" (query_value(&agent.id)) }
+                @for agent in &agents.list {
+                    li { a id={ "nav-agent-" (query_value(&agent.id)) } href={ (base) "/chat?agent=" (query_value(&agent.id)) }
                         aria-current=[current(section == Section::Agent(&agent.id))] {
                         span class="name" { (agent.id) }
                         @if agents.routes.iter().any(|r| r.agent == agent.id && r.disabled.is_some()) {

@@ -57,7 +57,7 @@ pub(crate) async fn history(
 const MAX_APPROVALS: u32 = 200;
 
 pub(crate) struct Approvals {
-    /// Oldest first.
+    /// Pending ones first, the newest of each first.
     pub list: Vec<Approval>,
     /// Some were left out: pending ones are kept first, then the newest.
     pub partial: bool,
@@ -83,11 +83,10 @@ pub(crate) async fn approvals(
             Err(Error::Remote(message)) if message == too_large && shown > 1 => shown /= 2,
             result => {
                 let mut list = result?;
+                list.reverse();
+                list.sort_by_key(|approval| approval.state != ApprovalState::Pending);
                 let partial = list.len() > shown as usize;
-                if partial {
-                    let extra = list.iter().position(|a| a.state != ApprovalState::Pending);
-                    list.remove(extra.unwrap_or(0));
-                }
+                list.truncate(shown as usize);
                 return Ok(Approvals { list, partial });
             }
         }

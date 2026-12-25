@@ -83,7 +83,7 @@ async fn list(app: &App, all: bool) -> Result<Html, Unavailable> {
             }
         }
         @if partial { (partial_approvals()) }
-        @for approval in approvals.iter().rev() { (card(Some(&app.secrets.base), approval)) }
+        @for approval in &approvals { (card(Some(&app.secrets.base), approval)) }
     })
 }
 

@@ -55,6 +55,31 @@ async fn approvals_too_long_for_one_reply_show_the_pending_and_newest_ones() {
 }
 
 #[tokio::test]
+async fn a_pending_approval_stands_above_newer_answered_ones() {
+    let (daemon, web) = logged_in().await;
+    let task = daemon.ask("helper", "waiting").await;
+    daemon.approval(&task, "waiting", "question-waiting", "option");
+    daemon.approval(&task, "done", "question-done", "option");
+    daemon.record(
+        &task.id,
+        ProviderEvent::ApprovalResolved {
+            key: "done".into(),
+            outcome: ApprovalOutcome::Answered,
+        },
+    );
+    for path in [
+        "/part/approvals?all=true",
+        &format!("/part/task?id={}", task.id),
+    ] {
+        let body = web.page(path).await;
+        let at = |text| body.find(text).unwrap();
+        assert!(at("question-waiting") < at("question-done"), "{path}");
+    }
+    let nav = web.page("/part/nav?at=chat").await;
+    assert!(nav.contains(r#"id="nav-agent-helper""#), "{nav}");
+}
+
+#[tokio::test]
 async fn more_approvals_than_one_page_are_said_to_be_left_out() {
     let (daemon, web) = logged_in().await;
     let task = daemon.ask("helper", "many").await;
