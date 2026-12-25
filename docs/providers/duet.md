@@ -53,7 +53,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ── 원장(submitted)
 - 서버는 세션 없이 JSON으로 답해(`legacy_session_mode = false`, `json_response = true`). rmcp의 허용 Host 기본값은 루프백뿐이라 `public_host`를 넣어 줘야 해.
 - 부트스트랩 경로(`/v1/bootstrap`)는 Duet 쪽에 열지 않아. 토큰을 사람이 claude.ai에 직접 넣으니 필요 없어.
 - duet-bridge 코드는 옮기지 않아. 도구 설명과 중복 방지 방식만 참고했어. 코드를 옮기게 되면 `THIRD_PARTY_NOTICES.md`에 기록해.
-- 작업 본문 앞의 승인 안내문은 비서별 표에서 골라. Pickle 문구는 그대로야.
+- 작업 본문 앞의 승인 안내문은 비서별 표에서 골라. Pickle은 안내를 본문과 분리된 `notice` 필드로 줘(#19). Duet의 `claim_task`는 아직 본문 앞에 붙여.
 
 ## 3. MCP 도구
 Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, 승인 목록은 노출하지 않아.
@@ -104,7 +104,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
 3. claude.ai의 커넥터 화면에서 **Add custom connector**를 누르고 `https://<기기>.<tailnet>.ts.net/duet/mcp`를 넣어.
    로그인 방식은 **API key**, 보내는 헤더는 **Authorization: Bearer**로 골라. 화면에 API key가 없으면 **No sign-in**을 고르고
    **Request headers**의 `authorization`에 `Bearer <토큰>`을 넣어. Dots도 켜져 있으면 OAuth가 "Detected"로 뜰 수 있는데 그건 고르지 마.
-   "연결할 수 없습니다"가 나오면 `serve` 로그를 봐. `/duet/mcp` 요청이 401이면 주소는 맞고 토큰이 안 왔거나 틀린 거야.
+   "연결할 수 없습니다"가 나오면 `serve` 로그를 봐. 거절된 요청은 1분마다 모아서 `inbox requests refused`로 남으니 1분쯤 기다려. `/duet/mcp`가 `status=401`이면 주소는 맞고 토큰이 안 왔거나 틀린 거야.
    로그인 방식과 `Bearer`가 두 번 들어가거나 빠지지 않았는지 확인하고, `--rotate`로 새 토큰을 받은 뒤 커넥터를 지우고 다시 추가해(새 토큰은 30초 안에 반영돼).
 4. 도구 권한에서 세 도구를 **Always allow**로 둬. 묻게 두면 자리에 없을 때 수령이 멈출 수 있어. 이 권한은 nunchi 원장에만 닿아.
 5. Duet에게 루틴을 부탁해. 문구 예:
@@ -119,7 +119,7 @@ Duet에게는 자기 작업만 보여. 기록 검색, 다른 비서의 작업, �
 - **상시 공개 가능:** 인증 전 단계에도 연결 수 제한(64개)과 헤더 수신 타임아웃(5초)을 넣었어(#20의 18번). 5절의 매시간 루틴을 계속 돌려도 돼.
   남은 위험: 이 제한은 nunchi 프로세스만 지켜. 인터넷에서 헤더를 천천히 보내는 연결은 tailscaled에 쌓여.
   tailscale 1.106.7 소스(`ipn/ipnlocal/serve.go`)의 해당 `http.Server`에는 헤더 타임아웃이 없고, Tailscale의 Funnel 중계 서버가 막아 주는지는 확인하지 못했어.
-  serve 로그에 401·429가 갑자기 늘거나 응답이 느려지면 공격을 의심하고 Funnel 경로를 닫아. 연결 제한에 걸려 끊긴 연결은 로그에 남지 않아.
+  serve 로그의 `inbox requests refused`에서 401·429의 `count`가 갑자기 늘거나 응답이 느려지면 공격을 의심하고 Funnel 경로를 닫아. 연결 제한에 걸려 끊긴 연결은 로그에 남지 않아.
   2026-12-24에 이 제한을 병합한 뒤(`986cac2`) 운영 홈에서 Duet이 Funnel을 거쳐 작업 목록을 조회했고, 요청 3건 모두 인증을 통과해 200이었어. 수령과 답변은 그때 다시 해 보지 않았어.
   아래 포트 선점과 재부팅 주의는 그대로 지켜.
 - **프롬프트 주입, 양방향:**

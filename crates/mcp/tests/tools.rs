@@ -354,8 +354,9 @@ async fn inbound_pickup_note_depends_on_the_returned_task_state() {
                 !error && sent.contains(&format!("state: {state}\n")),
                 "{sent}"
             );
+            let (ahead, _) = sent.split_once("<untrusted-agent-data").unwrap();
             assert_eq!(
-                sent.contains("agent checks in"),
+                ahead.contains("agent checks in"),
                 state == "submitted",
                 "{sent}"
             );
@@ -372,7 +373,7 @@ async fn inbound_pickup_note_depends_on_the_returned_task_state() {
 }
 
 #[tokio::test]
-async fn only_a_failed_task_the_agent_had_claimed_gets_a_note_outside_the_fence() {
+async fn only_a_failed_task_the_agent_had_claimed_gets_a_note_ahead_of_the_fence() {
     let daemon = start_daemon().await;
     timeout(LIMIT, async {
         let client = Client::new(daemon.socket.clone());
@@ -421,8 +422,8 @@ async fn only_a_failed_task_the_agent_had_claimed_gets_a_note_outside_the_fence(
             let (_, result) = call(&mcp, "get_result", json!({"task_id":id})).await;
             for text in [&sent, &status, &result] {
                 assert!(text.contains("state: failed\n"), "{text}");
-                let (_, outside) = text.rsplit_once("</untrusted-agent-data").unwrap();
-                assert_eq!(outside.contains("\nnote: "), noted, "{text}");
+                let (ahead, _) = text.split_once("<untrusted-agent-data").unwrap();
+                assert_eq!(ahead.contains("\nnote: "), noted, "{text}");
             }
         }
         mcp.cancel().await.unwrap();

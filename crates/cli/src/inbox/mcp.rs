@@ -1,5 +1,5 @@
 //! MCP front end: the same claim and reply operations as the REST routes, as three tools.
-use super::{Arc, Inbox, delegated};
+use super::{Arc, Inbox, notice};
 use nunchi_core::inbox::{Action, Answer, Outcome};
 use nunchi_core::model::TaskState;
 use rmcp::handler::server::wrapper::Parameters;
@@ -90,12 +90,15 @@ impl Tools {
                 lease_expires_at,
                 lease,
                 claims,
-            }) => success(&json!({
-                "text": delegated(self.0.settings.approval, TaskState::Working, claims, &text),
-                "lease": lease,
-                "lease_expires_at": lease_expires_at,
-                "claims": claims,
-            })),
+            }) => {
+                let notice = notice(self.0.settings.approval, TaskState::Working, claims);
+                success(&json!({
+                    "text": format!("{notice}\n\n{text}"),
+                    "lease": lease,
+                    "lease_expires_at": lease_expires_at,
+                    "claims": claims,
+                }))
+            }
             other => failure(other),
         }
     }
