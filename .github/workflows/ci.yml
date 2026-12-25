@@ -31,6 +31,8 @@ jobs:
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo build --workspace --locked
       - run: cargo test --workspace --locked
+      # The dashboard script decides a few things by itself. Node ships with the runner.
+      - run: node --test crates/web/js-tests/app.test.mjs
 
   # Runs third-party Python code, so it gets no secrets, no write access and no shared cache.
   dots-bridge:

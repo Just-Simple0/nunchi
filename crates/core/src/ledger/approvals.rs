@@ -21,25 +21,7 @@ impl Ledger {
     }
 
     pub fn approvals_matching(&self, query: &ApprovalQuery) -> Result<Vec<Approval>> {
-        let mut sql = format!("SELECT {COLUMNS} FROM approvals WHERE 1 = 1");
-        let mut args: Vec<Value> = Vec::new();
-        let pending = || Value::from(ApprovalState::Pending.as_str().to_owned());
-        if !query.all {
-            sql.push_str(" AND state = ?");
-            args.push(pending());
-        }
-        if let Some(task_id) = &query.task_id {
-            sql.push_str(" AND task_id = ?");
-            args.push(task_id.clone().into());
-        }
-        if let Some(limit) = query.limit {
-            sql = format!(
-                "SELECT {COLUMNS} FROM ({sql} ORDER BY state = ? DESC, created_ms DESC, id DESC LIMIT ?)"
-            );
-            args.push(pending());
-            args.push(i64::from(limit.clamp(1, 1000)).into());
-        }
-        sql.push_str(" ORDER BY created_ms, id");
+        let (sql, args) = matching(query);
         let conn = self.lock();
         let mut stmt = conn.prepare(&sql)?;
         let approvals = stmt
@@ -47,6 +29,45 @@ impl Ledger {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(approvals)
     }
+}
+
+/// The tasks that have not ended, found through `tasks_queue(agent, state)` one agent at a
+/// time. Only they can have a pending approval, and the dashboard counts those every few
+/// seconds, so that must not read every approval or task there ever was.
+const OPEN_TASKS: &str = "
+    WITH RECURSIVE owners(agent) AS (
+        SELECT min(agent) FROM tasks
+        UNION ALL
+        SELECT (SELECT min(agent) FROM tasks WHERE agent > owners.agent)
+        FROM owners WHERE owners.agent IS NOT NULL
+    )
+    SELECT tasks.id FROM owners CROSS JOIN tasks ON tasks.agent = owners.agent
+    WHERE tasks.state IN ('submitted', 'working', 'input_required', 'awaiting_approval')";
+
+fn matching(query: &ApprovalQuery) -> (String, Vec<Value>) {
+    let mut sql = format!("SELECT {COLUMNS} FROM approvals WHERE 1 = 1");
+    let mut args: Vec<Value> = Vec::new();
+    let pending = || Value::from(ApprovalState::Pending.as_str().to_owned());
+    if !query.all {
+        sql.push_str(" AND state = ?");
+        args.push(pending());
+        if query.task_id.is_none() {
+            sql.push_str(&format!(" AND task_id IN ({OPEN_TASKS})"));
+        }
+    }
+    if let Some(task_id) = &query.task_id {
+        sql.push_str(" AND task_id = ?");
+        args.push(task_id.clone().into());
+    }
+    if let Some(limit) = query.limit {
+        sql = format!(
+            "SELECT {COLUMNS} FROM ({sql} ORDER BY state = ? DESC, created_ms DESC, id DESC LIMIT ?)"
+        );
+        args.push(pending());
+        args.push(i64::from(limit.clamp(1, 1000)).into());
+    }
+    sql.push_str(" ORDER BY created_ms, id");
+    (sql, args)
 }
 
 /// Records the request as pending for `task`, replacing an earlier one with the same key.
@@ -136,4 +157,32 @@ fn approval_from_row(row: &Row<'_>) -> rusqlite::Result<Approval> {
         created_ms: row.get(8)?,
         updated_ms: row.get(9)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counting_the_waiting_ones_reads_no_table_from_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&dir.path().join("ledger.db")).unwrap();
+        let (sql, args) = matching(&ApprovalQuery {
+            limit: Some(201),
+            ..Default::default()
+        });
+        let conn = ledger.lock();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let steps = stmt
+            .query_map(params_from_iter(args), |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let plan = steps.join("\n");
+        assert!(plan.contains("approvals_by_task"), "{plan}");
+        assert!(plan.contains("tasks_queue"), "{plan}");
+        for full in ["SCAN approvals", "SCAN tasks"] {
+            assert!(steps.iter().all(|step| step.trim() != full), "{plan}");
+        }
+    }
 }

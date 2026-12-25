@@ -83,7 +83,17 @@ async fn list(app: &App, all: bool) -> Result<Html, Unavailable> {
                 ))
             }
         }
-        @if partial { (partial_approvals()) }
+        @if partial {
+            (partial_approvals())
+            // Every waiting request is on its task's page, so none is out of reach.
+            p class="hint" {
+                (bind("여기 없는 대기 요청은 "))
+                a id="approvals-waiting" href={ (app.secrets.base) "/tasks?filter=waiting" } {
+                    (bind("내 확인이 필요한 작업"))
+                }
+                (bind("을 열면 보여."))
+            }
+        }
         @for approval in &approvals { (card(Some(&app.secrets.base), approval)) }
     })
 }

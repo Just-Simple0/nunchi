@@ -13,8 +13,11 @@ function writeTimes(root) {
   const today = new Date().toDateString();
   for (const element of root.querySelectorAll("time[data-ms]")) {
     const at = new Date(Number(element.dataset.ms));
+    const written = (at.toDateString() === today ? clock : dated).format(at);
+    // Only what changed is written, so a selection elsewhere is left alone.
+    if (element.textContent === written) continue;
     element.dateTime = at.toISOString();
-    element.textContent = (at.toDateString() === today ? clock : dated).format(at);
+    element.textContent = written;
   }
 }
 
@@ -84,7 +87,10 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
   const target = detail.target;
   writeTimes(document);
   if (target.id === "send-result" && target.querySelector("[data-question]")) {
-    askedAt = document.hidden ? Infinity : performance.now();
+    // Its second starts once it has been painted. A hidden tab paints nothing until it is
+    // looked at, and a frozen one until it moves again.
+    askedAt = Infinity;
+    requestAnimationFrame(() => requestAnimationFrame(() => (askedAt = performance.now())));
   }
   if (target.tagName === "SELECT" && keep?.value) {
     if ([...target.options].some((option) => option.value === keep.value)) {
@@ -97,8 +103,22 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
       if (item) scrollBy(0, item.getBoundingClientRect().top - keep.top);
     }
   }
+  if (target.id === "agent") gate(target);
   keep = null;
 });
+
+/** Keeps the send button shut while there is no agent to send to. */
+function gate(picker) {
+  const button = picker.form.querySelector("button");
+  if (button.hasAttribute("data-offline")) return;
+  button.disabled = ![...picker.options].some((option) => option.value);
+  const said = document.querySelector("#send-result [data-no-agents]");
+  if (button.disabled && !said) {
+    complain("맡길 비서가 없어. 데몬 설정을 확인해.", "warn-text", "noAgents");
+  } else if (!button.disabled && said) {
+    said.remove();
+  }
+}
 
 // In the messages below "_" joins words that must stay on one line, and backticks mark a
 // command.
@@ -161,8 +181,21 @@ function heard(xhr, outcome) {
 }
 
 let sentText = null;
-// When the question beside the button came into view; Infinity while nobody can see it.
+// When the question beside the button was painted; Infinity until then.
 let askedAt = -Infinity;
+// When the press now on its way was made, which a busy page only handles later.
+let pressedAt = null;
+
+const onButton = (event) => Boolean(event.target.closest?.("#composer button"));
+document.addEventListener("pointerdown", (event) => {
+  if (onButton(event)) pressedAt = event.timeStamp;
+}, true);
+// A click nothing above announced, as assistive technology makes them.
+document.addEventListener("click", (event) => {
+  if (onButton(event)) pressedAt ??= event.timeStamp;
+}, true);
+// A press the browser itself turned down sends nothing.
+document.addEventListener("invalid", () => (pressedAt = null), true);
 
 document.addEventListener("htmx:beforeRequest", (event) => {
   const { elt: element, xhr } = event.detail;
@@ -172,8 +205,12 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   if (element.id === "composer") {
     // The server holds this rule too; a question that arrived unseen only the page knows of.
     // Clicking on starts the second over.
-    if (performance.now() - askedAt < 1000) {
-      askedAt = performance.now();
+    const pressed =
+      pressedAt ?? event.detail.requestConfig.triggeringEvent?.timeStamp ?? performance.now();
+    pressedAt = null;
+    if (pressed - askedAt < 1000) {
+      if (askedAt !== Infinity) askedAt = Math.max(askedAt, pressed);
+      tooSoon();
       event.preventDefault();
       return;
     }
@@ -192,12 +229,34 @@ document.addEventListener("htmx:sendError", ({ detail }) => {
   }
 });
 
+function line(message, className) {
+  return Object.assign(document.createElement("span"), { className, textContent: bound(message) });
+}
+
 /** Says beside the button that something went wrong, as the server's own answers do. */
-function complain(message) {
-  const text = Object.assign(document.createElement("span"), {
-    className: "error-text",
-    textContent: bound(message),
+function complain(message, className = "error-text", mark) {
+  const text = line(message, className);
+  if (mark) text.dataset[mark] = "";
+  document.getElementById("send-result").replaceChildren(text);
+}
+
+/** Says under the question that the press was ignored, anew each time. */
+function tooSoon() {
+  const result = document.getElementById("send-result");
+  result.querySelector("[data-hasty]")?.remove();
+  const text = line("너무 빨랐어. 잠깐_뒤에 눌러.", "warn-text");
+  text.dataset.hasty = "";
+  result.append(text);
+}
+
+/** A send with no answer: whether it went is for the task list to say. */
+function unanswered(composer) {
+  const text = line("보냈는지 확인하지_못했어. ", "error-text");
+  const list = Object.assign(document.createElement("a"), {
+    href: composer.getAttribute("action").replace(/send$/, "tasks"),
+    textContent: bound("작업_목록"),
   });
+  text.append(list, bound("을 먼저 확인해."));
   document.getElementById("send-result").replaceChildren(text);
 }
 
@@ -223,10 +282,10 @@ document.addEventListener("htmx:afterRequest", ({ detail }) => {
   const status = xhr.status;
   if (element.id === "composer") {
     element.querySelector("button").removeAttribute("aria-disabled");
-    if (status && status !== 200) {
-      // Unanswered is not refused: the daemon may still take the task.
-      complain(status === 504 ? "보냈는지 확인하지 못했어. 작업_목록을 먼저 확인해." : "못_보냈어.");
-    }
+    element.dataset.answered = xhr.sent;
+    // Unanswered is not refused: the daemon may still take the task.
+    if (status === 504) unanswered(element);
+    else if (status && status !== 200) complain("못_보냈어.");
     return;
   }
   // Only the polled regions say how the server and the daemon are.
@@ -236,9 +295,18 @@ document.addEventListener("htmx:afterRequest", ({ detail }) => {
   const read = answered && !xhr.getResponseHeader("nunchi-unread");
   if (answered) haveRead = read;
   heard(xhr, { reachable: true, status, daemon: daemonState(xhr) });
-  if (read) reopen();
-  else if (answered) explain();
+  if (read) {
+    reopen();
+    recall(xhr.sent);
+  } else if (answered) explain();
 });
+
+/** Once the daemon answers again, "it is off" turns into what happened to that send. */
+function recall(read) {
+  const old = document.querySelector("#send-result [data-was-off]");
+  if (!old || read < Number(document.getElementById("composer").dataset.answered)) return;
+  complain("아까 누른_글은 데몬이 꺼져 있어서 못_보냈어. 지금은 다시_누르면 돼.", "warn-text");
+}
 
 document.addEventListener("sent", () => {
   const prompt = document.getElementById("prompt");
@@ -250,11 +318,14 @@ document.addEventListener("sent", () => {
 
 document.addEventListener("keydown", (event) => {
   const shortcut = event.metaKey || event.ctrlKey;
+  const onPrompt = event.key === "Enter" && shortcut && event.target.id === "prompt";
+  const onControl = (event.key === "Enter" || event.key === " ") && onButton(event);
+  if ((onPrompt || onControl) && !event.repeat) pressedAt = event.timeStamp;
   // A held key must not answer the question it has just raised.
   if (event.key === "Enter" && event.repeat && event.target.closest("#composer button")) {
     event.preventDefault();
   }
-  if (event.key === "Enter" && shortcut && event.target.id === "prompt") {
+  if (onPrompt) {
     event.preventDefault();
     if (event.repeat) return;
     const form = event.target.form;
@@ -264,7 +335,6 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
-  if (askedAt === Infinity) askedAt = performance.now();
   for (const element of document.querySelectorAll("[data-poll], [data-ack]")) {
     htmx.trigger(element, "refresh");
   }

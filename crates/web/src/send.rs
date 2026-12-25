@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use axum::extract::{Form, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use maud::html;
+use axum::response::{IntoResponse, Redirect, Response};
+use maud::{Html, html};
 use nunchi_core::Error;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
@@ -74,6 +74,8 @@ struct Unconfirmed {
     number: u64,
     /// The earlier sends of the same words that its sender was asked about.
     covers: u64,
+    /// The send is over, so only its answer is missing.
+    over: bool,
 }
 
 /// Why a send did not get an answer about a task.
@@ -182,11 +184,34 @@ impl Forms {
             fingerprint,
             number: self.recorded,
             covers,
+            over: false,
         });
         self.recorded += 1;
         #[cfg(test)]
         assert!(!self.panics, "the send task fails after recording");
         Ok(())
+    }
+
+    /// The send is over and the daemon may have taken it.
+    fn finish(&mut self, id: &str) {
+        for send in self.unconfirmed.iter_mut().filter(|send| send.form == id) {
+            send.over = true;
+        }
+    }
+
+    /// How many sends are over with their answer unseen, and the number that bounds them.
+    pub(crate) fn unseen(&self) -> (usize, u64) {
+        let over = self.unconfirmed.iter().filter(|send| send.over).count();
+        (over, self.recorded)
+    }
+
+    /// Forgets, at the owner's request, the unseen sends made before `upto`: the ones the
+    /// page listed. Nothing is sent, and a send still on its way is kept.
+    fn forget(&mut self, upto: u64) -> usize {
+        let before = self.unconfirmed.len();
+        self.unconfirmed
+            .retain(|send| !(send.over && send.number < upto));
+        before - self.unconfirmed.len()
     }
 
     /// The daemon did not take this send.
@@ -220,11 +245,14 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
     }
     let prompt = input.prompt.replace("\r\n", "\n");
     if prompt.trim().is_empty() {
-        return views::send_failed("보낼 내용을 적어 줘.", None).into_response();
+        return views::send_failed(views::said("보낼 내용을 적어 줘."), None).into_response();
     }
     if prompt.chars().count() > MAX_PROMPT_CHARS {
-        return views::send_failed("내용이 너무 길어. 10만 자 아래로 줄여 줘.", None)
-            .into_response();
+        return views::send_failed(
+            views::said("내용이 너무 길어. 10만 자 아래로 줄여 줘."),
+            None,
+        )
+        .into_response();
     }
     let (opened, fingerprint) = {
         let mut forms = lock(&app);
@@ -234,7 +262,7 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
     let Some((cell, answered)) = opened else {
         return match lock(&app).issue() {
             Ok(fresh) => views::send_failed(
-                "이 화면은 오래됐어. 작업 목록에 없는지 확인하고 다시 눌러 줘.",
+                views::said("이 화면은 오래됐어. 작업 목록에 없는지 확인하고 다시 눌러 줘."),
                 Some(&fresh),
             )
             .into_response(),
@@ -248,7 +276,8 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
         .is_some_and(|words| words != fingerprint);
     if other_words && !cell.initialized() {
         let fresh = lock(&app).issue().ok();
-        return views::send_failed(not_sent(Sent::Unknown), fresh.as_deref()).into_response();
+        let why = not_sent(&app.secrets.base, Sent::Unknown);
+        return views::send_failed(why, fresh.as_deref()).into_response();
     }
     // Spawned: a browser that goes away must not leave a half-sent task to be sent again.
     let sender = app.clone();
@@ -261,13 +290,19 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
                 async {
                     lock(&sender).begin(&form, fingerprint, answered)?;
                     match sender.client.ask(&agent, &prompt).await {
-                        Ok(_) => Ok((fingerprint, Sent::Yes)),
+                        Ok(_) => {
+                            lock(&sender).finish(&form);
+                            Ok((fingerprint, Sent::Yes))
+                        }
                         // Certainly no task was recorded: the same form may be sent again.
                         Err(err) if !err.is_outcome_unknown() => {
                             lock(&sender).refused(&form);
                             Err(Stop::Daemon(err))
                         }
-                        Err(_) => Ok((fingerprint, Sent::Unknown)),
+                        Err(_) => {
+                            lock(&sender).finish(&form);
+                            Ok((fingerprint, Sent::Unknown))
+                        }
                     }
                 }
             })
@@ -285,7 +320,8 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
             } else {
                 // Edited after a lost answer: the box keeps the text that was not sent.
                 let shown = (sent == Sent::Yes).then(|| views::seen(&app.secrets, &input.form));
-                let answer = views::send_failed(not_sent(sent), fresh.as_deref());
+                let answer =
+                    views::send_failed(not_sent(&app.secrets.base, sent), fresh.as_deref());
                 html! { (answer) @if let Some(shown) = shown { (shown) } }.into_response()
             }
         }
@@ -298,17 +334,20 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
             let confirm = lock(&app).issue_for(Some(question)).ok();
             views::question(&app.secrets.base, confirm.as_deref()).into_response()
         }
-        Ok(Err(Stop::Full)) => views::full().into_response(),
-        Ok(Err(Stop::Daemon(Error::DaemonUnavailable(_)))) => {
-            views::send_failed("데몬이 꺼져 있어서 못 보냈어.", None).into_response()
+        Ok(Err(Stop::Full)) => views::full(&app.secrets.base).into_response(),
+        Ok(Err(Stop::Daemon(Error::DaemonUnavailable(_)))) => views::send_while_off(),
+        Ok(Err(Stop::Daemon(err @ Error::Connect(_)))) => {
+            views::send_unconnected(&err.to_string()).into_response()
         }
-        Ok(Err(Stop::Daemon(Error::RequestTooLarge(_)))) => {
-            views::send_failed("내용이 너무 길어서 못 보냈어. 줄여서 다시 눌러 줘.", None)
-                .into_response()
-        }
+        Ok(Err(Stop::Daemon(Error::RequestTooLarge(_)))) => views::send_failed(
+            views::said("내용이 너무 길어서 못 보냈어. 줄여서 다시 눌러 줘."),
+            None,
+        )
+        .into_response(),
         Ok(Err(Stop::Daemon(err))) => views::send_refused(&err.to_string()).into_response(),
         // The task may have gone before the failure.
         Err(_) => {
+            lock(&app).finish(&input.form);
             let fresh = lock(&app).issue().ok();
             views::sent(
                 &app.secrets,
@@ -339,16 +378,34 @@ pub(crate) async fn acknowledge(
     StatusCode::NO_CONTENT
 }
 
-fn not_sent(first: Sent) -> &'static str {
+#[derive(Deserialize)]
+pub(crate) struct ForgetForm {
+    csrf: String,
+    upto: u64,
+}
+
+/// The owner clearing the sends whose answer nobody saw, after looking at the task list.
+pub(crate) async fn forget(State(app): State<Arc<App>>, Form(input): Form<ForgetForm>) -> Response {
+    if !same(&app.secrets.csrf, &input.csrf) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let forgot = lock(&app).forget(input.upto);
+    Redirect::to(&format!("{}/tasks?forgot={forgot}", app.secrets.base)).into_response()
+}
+
+fn not_sent(base: &str, first: Sent) -> Html {
     match first {
-        Sent::Yes => "앞의 글은 이미 보냈어. 지금 글은 안 보냈어. 확인하고 다시 눌러 줘.",
-        Sent::Unknown => {
-            "앞의 글은 보냈는지 확인하지 못했고, 지금 글은 안 보냈어. 작업 목록을 먼저 확인해."
+        Sent::Yes => {
+            views::said("앞의 글은 이미 보냈어. 지금 글은 안 보냈어. 확인하고 다시 눌러 줘.")
         }
+        Sent::Unknown => views::check_the_list(
+            base,
+            "앞의 글은 보냈는지 확인하지 못했고, 지금 글은 안 보냈어. ",
+        ),
     }
 }
 
-fn lock(app: &App) -> std::sync::MutexGuard<'_, Forms> {
+pub(crate) fn lock(app: &App) -> std::sync::MutexGuard<'_, Forms> {
     app.forms.lock().unwrap_or_else(|err| err.into_inner())
 }
 
@@ -437,5 +494,15 @@ mod tests {
         assert!(forms.begin(&questions[0], WORDS, answered).is_ok());
         forms.acknowledge("first");
         assert_eq!(pending(&forms), [&*questions[0]]);
+    }
+
+    #[test]
+    fn forgetting_keeps_a_send_that_is_still_on_its_way() {
+        let mut forms = Forms::default();
+        assert!(forms.begin("over", WORDS, Answered::No).is_ok());
+        forms.finish("over");
+        assert!(forms.begin("flying", WORDS + 1, Answered::No).is_ok());
+        assert_eq!(forms.forget(forms.unseen().1), 1);
+        assert_eq!(pending(&forms), ["flying"]);
     }
 }

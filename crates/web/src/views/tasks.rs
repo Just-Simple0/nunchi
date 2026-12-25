@@ -17,6 +17,7 @@ use super::{
 };
 use crate::App;
 use crate::data::{self, Unavailable};
+use crate::send::lock;
 
 const PAGE: u32 = 50;
 const FILTERS: [(&str, &str, &[TaskState]); 5] = [
@@ -39,6 +40,8 @@ const FILTERS: [(&str, &str, &[TaskState]); 5] = [
 pub(crate) struct ListQuery {
     filter: Option<String>,
     before: Option<String>,
+    /// How many unseen sends were just forgotten.
+    forgot: Option<usize>,
 }
 
 impl ListQuery {
@@ -105,7 +108,15 @@ pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<ListQu
     let base = &app.secrets.base;
     let selected = query.filter().0;
     let list = list(&app, &query).await;
+    // Outside the polled list, so an open confirmation is not swapped away.
+    let unseen = lock(&app).unseen();
     let body = html! {
+        @if let Some(forgot) = query.forgot {
+            p class="notice" role="status" data-forgot {
+                (forgot) (bind("개의 기억을 지웠어. 새로 보낸 것은 없어."))
+            }
+        }
+        @if unseen.0 > 0 { (unseen_sends(&app, unseen)) }
         ul class="filters" aria-label="상태" {
             @for (key, label, _) in FILTERS {
                 li {
@@ -121,6 +132,29 @@ pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<ListQu
         }
     };
     shell(&app, Section::Tasks, "작업", body).await
+}
+
+/// The sends nobody saw the answer to, and the deliberate way to clear them.
+fn unseen_sends(app: &App, (count, upto): (usize, u64)) -> Html {
+    html! {
+        div class="notice warn" data-unseen {
+            p {
+                (bind("결과를 화면에서 확인하지 못한 전송이 ")) (count)
+                (bind("개 있어. 같은 글을 다시 맡기면 먼저 물어봐."))
+            }
+            details {
+                summary { (bind("확인했으면 기억 지우기")) }
+                p {
+                    (bind("아래 목록에서 먼저 확인해. 지워도 새로 보내지는 않지만, 같은 글을 다시 맡길 때 더는 묻지 않아."))
+                }
+                form method="post" action={ (app.secrets.base) "/forget" } {
+                    input type="hidden" name="csrf" value=(app.secrets.csrf);
+                    input type="hidden" name="upto" value=(upto);
+                    button type="submit" { (count) (bind("개 기억 지우기")) }
+                }
+            }
+        }
+    }
 }
 
 pub(crate) async fn part(State(app): State<Arc<App>>, Query(query): Query<ListQuery>) -> Response {
