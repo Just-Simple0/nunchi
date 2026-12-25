@@ -188,7 +188,7 @@ async fn polling_observes_logout_and_relogin_without_crossing_vms() {
 }
 
 #[tokio::test]
-async fn previous_stream_finishes_once_as_progress_not_current_reply() {
+async fn previous_stream_is_counted_once_and_is_not_the_current_reply() {
     let rig = Rig::new("max_wait_secs=0.5").await;
     let partial =
         json!({"seq":5,"event_name":"message.assistant","status":"","display_text":"partial"});
@@ -217,14 +217,11 @@ async fn previous_stream_finishes_once_as_progress_not_current_reply() {
         _=>normal(path,b)
     }).await;
     assert_eq!(second.result.as_deref(), Some("current"));
-    let progress: Vec<_> = rig
-        .events()
-        .await
-        .into_iter()
-        .filter(|e| e.0 == EventKind::Progress)
-        .collect();
-    assert_eq!(
-        progress,
-        [(EventKind::Progress, "[이전 작업의 늦은 답] late".into())]
+    let events = rig.events().await;
+    let notes = unstored(&events);
+    assert!(
+        notes.len() == 1 && notes[0].contains("비서 메시지 1건"),
+        "{events:?}"
     );
+    assert!(!events.iter().any(|(_, text)| text.contains("late")));
 }

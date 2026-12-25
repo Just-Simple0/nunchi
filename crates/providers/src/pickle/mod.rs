@@ -36,7 +36,7 @@ pub use self::settings::Settings;
 pub(crate) use self::settings::{seconds, text as setting_text};
 pub(crate) use self::text::scrub;
 pub(crate) use self::text::untrusted;
-pub(crate) use self::turn::{Seen, still_working};
+pub(crate) use self::turn::{Seen, still_working, unstored};
 
 pub struct Pickle {
     session: Session,
