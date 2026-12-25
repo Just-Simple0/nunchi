@@ -93,6 +93,7 @@ enum Inline {
     },
     Date {
         fallback: String,
+        url: Option<String>,
     },
     Color {
         value: String,
@@ -193,10 +194,7 @@ fn inline(elements: Vec<Inline>) -> String {
         .map(|element| match element {
             Inline::Text { text, style } if style.code => format!("`{text}`"),
             Inline::Text { text, .. } => text,
-            Inline::Link { url, text } => match text {
-                Some(text) if text != url && !text.is_empty() => format!("{text} ({url})"),
-                _ => url,
-            },
+            Inline::Link { url, text } => link(url, text),
             Inline::Emoji { name, unicode } => unicode
                 .and_then(|codes| {
                     codes
@@ -209,8 +207,18 @@ fn inline(elements: Vec<Inline>) -> String {
             Inline::Channel { channel_id } => format!("<#{channel_id}>"),
             Inline::Usergroup { usergroup_id } => format!("<!subteam^{usergroup_id}>"),
             Inline::Broadcast { range } => format!("@{range}"),
-            Inline::Date { fallback } => fallback,
+            Inline::Date { fallback, url } => match url {
+                Some(url) => link(url, Some(fallback)),
+                None => fallback,
+            },
             Inline::Color { value } => value,
         })
         .collect()
+}
+
+fn link(url: String, text: Option<String>) -> String {
+    match text {
+        Some(text) if text != url && !text.is_empty() => format!("{text} ({url})"),
+        _ => url,
+    }
 }

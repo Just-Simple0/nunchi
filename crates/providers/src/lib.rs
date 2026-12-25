@@ -120,10 +120,19 @@ pub async fn login(agent: &str, args: &[String], home: &Path) -> Result<(), Logi
 }
 
 pub async fn logout(agent: &str, home: &Path) -> Result<(), LoginError> {
+    logout_with(agent, home, Arc::new(keychain::Keychain)).await
+}
+
+/// `slack_store` holds the Slack bot token; a test passes its own.
+async fn logout_with(
+    agent: &str,
+    home: &Path,
+    slack_store: Arc<dyn keychain::SecretStore>,
+) -> Result<(), LoginError> {
     match agent {
         "pickle" => pickle::login::logout(home).await,
         "muse" => muse::login::logout(home).await,
-        "slack" => slack::login::logout(home).await,
+        "slack" => slack::login::logout_from(slack_store, home).await,
         _ => Err(LoginError::Unsupported(agent.to_owned())),
     }
 }

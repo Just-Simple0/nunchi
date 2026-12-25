@@ -57,3 +57,22 @@ fn text_is_used_whole_when_any_block_is_not_understood() {
         assert_eq!(plain("all &amp;lt; of it", blocks), "all &lt; of it");
     }
 }
+
+#[test]
+fn a_date_keeps_the_link_attached_to_it() {
+    let date = |url: Option<&str>| {
+        let mut date =
+            json!({"type": "date", "timestamp": 0, "format": "{date}", "fallback": "Friday"});
+        if let Some(url) = url {
+            date["url"] = url.into();
+        }
+        json!([{"type": "rich_text", "elements": [
+            {"type": "rich_text_section", "elements": [date]}
+        ]}])
+    };
+    assert_eq!(
+        plain("flattened", date(Some("https://x.example"))),
+        "Friday (https://x.example)"
+    );
+    assert_eq!(plain("flattened", date(None)), "Friday");
+}

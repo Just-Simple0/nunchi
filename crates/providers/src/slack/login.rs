@@ -151,11 +151,7 @@ pub(super) fn forget(
     Ok(existed)
 }
 
-pub async fn logout(home: &Path) -> Result<(), LoginError> {
-    logout_from(Arc::new(Keychain), home).await
-}
-
-pub(super) async fn logout_from(
+pub(crate) async fn logout_from(
     store: Arc<dyn SecretStore>,
     home: &Path,
 ) -> Result<(), LoginError> {
