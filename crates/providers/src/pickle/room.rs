@@ -40,11 +40,13 @@ impl Delta {
     /// The block a suspension notice in this delta calls for.
     pub(crate) fn block(&self) -> Option<ProviderError> {
         self.suspended.as_ref().map(|word| ProviderError::Blocked {
-            reason: format!(
-                "a Pickle room notice signalled a suspension or restriction (`{word}`)"
-            ),
+            reason: block_reason(word),
         })
     }
+}
+
+fn block_reason(word: &str) -> String {
+    format!("a Pickle room notice signalled a suspension or restriction (`{word}`)")
 }
 
 const ROOM: &str = "room";
@@ -119,6 +121,10 @@ impl<'a> Room<'a> {
                 None => normalize(item),
             })
             .collect();
+        if let Some(word) = &suspended {
+            // The caller returns the block only after the cards and the cursor are stored.
+            self.state.block_found(&block_reason(word));
+        }
         let card_states = cards::states(&delta);
         let opened = entries
             .iter()

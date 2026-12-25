@@ -482,13 +482,99 @@ async fn warning_after_an_unread_span_blocks_even_if_the_daemon_stops_during_a_l
     db.execute_batch("COMMIT").unwrap();
     timeout(LIMIT, stopping).await.unwrap().unwrap();
 
+    blocked_after_restart(&mut rig).await;
+}
+
+async fn blocked_after_restart(rig: &mut Rig) {
     let settings = rig.muse.queue.lock().await.settings.clone();
     rig.muse = Arc::new(Muse::new(settings, rig.store.clone(), rig.home.path()));
-    rig.hub = Arc::new(Hub::new(Ledger::open(&path).unwrap(), vec![rig.muse.clone()]).unwrap());
+    let ledger = Ledger::open(&ledger_path(rig.home.path())).unwrap();
+    rig.hub = Arc::new(Hub::new(ledger, vec![rig.muse.clone()]).unwrap());
     let block = rig.hub.routes().await.unwrap().remove(0).disabled;
     assert_eq!(block.expect("the block was lost").reason, "warning");
     let next = rig.hub.submit("muse", "question").await;
     assert!(matches!(next, Err(Error::RouteDisabled { .. })), "{next:?}");
+}
+
+/// Stops the daemon while Muse does not answer `unanswered`, which reads further back than a
+/// warning already seen.
+async fn stop_while_reading_on(unanswered: &str, polling: bool, busy: bool) {
+    let mut rig = Rig::new("").await;
+    let mut log: Vec<_> = (1..=200)
+        .map(|seq| json!({"seq":seq,"event_name":"tool"}))
+        .collect();
+    log[199] = push(200, "warning secret-notice");
+    if !polling {
+        start_at(&rig, "1");
+    }
+    let db = Connection::open(ledger_path(rig.home.path())).unwrap();
+    let server = Server::bind(&socket_path(rig.home.path())).await.unwrap();
+    let reading = Notify::new();
+    let mut posts = 0;
+    {
+        let fake = &rig.fake;
+        let mut gateway = pin!(async {
+            loop {
+                fake.serve(0, |_, req| {
+                    if req.path == unanswered && (posts > 0 || !polling) {
+                        if busy {
+                            db.execute_batch("BEGIN IMMEDIATE").unwrap();
+                        }
+                        reading.notify_one();
+                        return vec![];
+                    }
+                    let (status, value) = match req.path.as_str() {
+                        "/chat/history?limit=1" if polling => normal(&req.path, &req.body),
+                        "/chat/history?limit=1" => newest(&log, 1),
+                        "/chat/history?limit=30" => newest(&log, 30),
+                        "/chat/stream" => {
+                            posts += 1;
+                            normal(&req.path, &req.body)
+                        }
+                        _ => normal(&req.path, &req.body),
+                    };
+                    vec![FrameKind::Response(ApplicationResponse {
+                        status,
+                        body: value.to_string().into_bytes(),
+                        end_body: true,
+                        ..Default::default()
+                    })]
+                })
+                .await;
+            }
+        });
+        rig.hub.submit("muse", "question").await.unwrap();
+        tokio::select! {
+            () = &mut gateway => unreachable!(),
+            read = timeout(LIMIT, reading.notified()) => read.expect("Muse did not read on"),
+        }
+        let mut stopping = pin!(server.run(rig.hub.clone(), async {}));
+        tokio::select! {
+            biased;
+            done = &mut stopping => panic!("stopped before the task did: {done:?}"),
+            () = std::future::ready(()) => {}
+        }
+        if busy {
+            db.execute_batch("COMMIT").unwrap();
+        }
+        tokio::select! {
+            () = &mut gateway => unreachable!(),
+            done = timeout(LIMIT, stopping) => done.unwrap().unwrap(),
+        }
+    }
+    assert_eq!(posts, usize::from(polling), "sent after a warning");
+    assert_eq!(cursor(&rig), if polling { "0" } else { "1" });
+    blocked_after_restart(&mut rig).await;
+}
+
+#[tokio::test]
+async fn warning_already_read_blocks_if_the_daemon_stops_while_reading_on() {
+    for busy in [false, true] {
+        stop_while_reading_on("/chat/history?limit=30", false, busy).await;
+        for polling in [false, true] {
+            stop_while_reading_on("/chat/history?limit=100", polling, busy).await;
+        }
+    }
 }
 
 #[tokio::test]
