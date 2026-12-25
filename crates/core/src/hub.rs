@@ -193,7 +193,8 @@ impl Hub {
         Ok(submission)
     }
 
-    /// Returns by `deadline`, also if the ledger or an adapter does not finish.
+    /// Gives up at `deadline` if the ledger or an adapter does not finish. An adapter that holds the
+    /// thread driving the timers can still delay that; the daemon then ends the process.
     pub(crate) async fn close(&self, deadline: Instant) {
         self.stop.send_replace(Some(deadline));
         if timeout_at(deadline, self.admitted.write()).await.is_err() {
