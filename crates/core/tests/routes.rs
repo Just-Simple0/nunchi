@@ -184,7 +184,7 @@ async fn block_the_ledger_refuses_still_rejects_the_agent() {
         .unwrap();
     assert_eq!(
         (block.reason.as_str(), block.source),
-        ("account suspended", BlockSource::Memory),
+        ("account suspended", BlockSource::Marker),
         "the list shows the block the ledger refused"
     );
     assert!(matches!(

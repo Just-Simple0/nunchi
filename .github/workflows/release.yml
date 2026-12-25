@@ -1,0 +1,189 @@
+name: Release
+
+# A pushed tag builds everything and leaves a draft release. A person publishes it
+# (docs/release-checklist.md). A pull request that touches the release files and a
+# manual run build, pack and try the same files, then stop before the draft.
+on:
+  push:
+    tags: ["v*"]
+  # Not pull_request_target: a pull request, also from a fork, gets a read-only token
+  # and no secrets. Rust sources are left out because ci.yml builds and tests them, and
+  # two release builds on macOS for every code change would add little. The manual run
+  # before a tag covers what is left.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - install.sh
+      - scripts/*release*
+      - about.toml
+      - deny.toml
+      - Cargo.lock
+      - "**/Cargo.toml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: version
+        run: |
+          version=$(cargo metadata --no-deps --locked --format-version 1 |
+            jq -er '.packages[] | select(.name == "nunchi-cli").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: The tag matches the version and is on main
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match version $VERSION"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main"
+            exit 1
+          fi
+
+  # Runs third-party build code, so it gets no write permission and no cache.
+  build:
+    name: build (${{ matrix.target }})
+    needs: check
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    env:
+      TARGET: ${{ matrix.target }}
+      # The first macOS for Apple Silicon, and the oldest one Rust supports there.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --locked -p nunchi-cli --target "$TARGET"
+      - name: Get cargo-about 0.9.3
+        run: |
+          name=cargo-about-0.9.3-aarch64-apple-darwin
+          curl --proto '=https' --proto-redir '=https' -fsSL -o "$RUNNER_TEMP/about.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$name.tar.gz"
+          echo "45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349  $RUNNER_TEMP/about.tar.gz" |
+            shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/about.tar.gz" -C "$RUNNER_TEMP"
+          echo "CARGO_ABOUT=$RUNNER_TEMP/$name/cargo-about" >> "$GITHUB_ENV"
+      - run: scripts/package-release.sh "$TARGET" dist
+      - name: Try the packed binary
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          if [ "$TARGET" = x86_64-apple-darwin ] && ! arch -x86_64 /usr/bin/true; then
+            if [ "$GITHUB_EVENT_NAME" = push ]; then
+              echo "::error::no Rosetta on this runner, so the x86_64 binary cannot be tested"
+              exit 1
+            fi
+            echo "::warning::no Rosetta on this runner, so the x86_64 binary is untested"
+            exit 0
+          fi
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf "dist/nunchi-$TARGET.tar.gz" -C "$RUNNER_TEMP/unpacked"
+          scripts/smoke-release.sh "$RUNNER_TEMP/unpacked/nunchi-$TARGET/nunchi" "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: dist/nunchi-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  checksums:
+    name: checksums
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # Only the two builds: a re-run could otherwise pick up an older release-files.
+          pattern: "*-apple-darwin"
+          path: dist
+          merge-multiple: true
+      - working-directory: dist
+        run: |
+          sha256sum nunchi-aarch64-apple-darwin.tar.gz nunchi-x86_64-apple-darwin.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job that can write. It checks out nothing and builds nothing.
+  draft:
+    name: draft release
+    if: github.event_name == 'push'
+    needs: [check, checksums]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Refuse a moved tag or an existing release
+        run: |
+          commit=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+          if [ "$commit" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG moved to $commit while this ran"
+            exit 1
+          fi
+          # The list includes drafts, which a lookup by tag would miss.
+          tags=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if grep -qxF -- "$TAG" <<< "$tags"; then
+            echo "::error::a release or draft for $TAG already exists"
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/nunchi-aarch64-apple-darwin.tar.gz
+            dist/nunchi-x86_64-apple-darwin.tar.gz
+            dist/SHA256SUMS
+      - working-directory: dist
+        run: |
+          options=(--draft --verify-tag --title "nunchi $TAG" --notes "TODO: release notes")
+          case $TAG in *-*) options+=(--prerelease) ;; esac
+          gh release create "$TAG" "${options[@]}" \
+            nunchi-aarch64-apple-darwin.tar.gz nunchi-x86_64-apple-darwin.tar.gz SHA256SUMS

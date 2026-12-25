@@ -1,0 +1,76 @@
+# cargo-about settings, used by scripts/package-release.sh to collect the licence
+# texts that ship with a release. The script adds `accepted` from deny.toml and
+# `targets`, so this file does not run on its own.
+#
+# The crates below ship their licence in a form cargo-about cannot match, or not at
+# all. A checksum that no longer matches fails the release: read the new text, then
+# update it here.
+
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+private = { ignore = true }
+
+# One file that joins several licences.
+[aws-lc-rs.clarify]
+license = "ISC AND (Apache-2.0 OR ISC)"
+
+[[aws-lc-rs.clarify.files]]
+path = "LICENSE"
+checksum = "b50b376e7d24a0598488b730c3034ffcd0b58dd36c0913a24b9903a3cfd04bf7"
+
+[aws-lc-sys.clarify]
+license = "ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0)"
+
+[[aws-lc-sys.clarify.files]]
+path = "LICENSE"
+checksum = "728536b4160e051f86d7c9c388f704866b3d512cd7df97ac3516c65279523c4e"
+
+[[aws-lc-sys.clarify.files]]
+path = "aws-lc/third_party/fiat/LICENSE"
+license = "MIT"
+checksum = "43e358d7b6eb109d0f51f7b3a090fd82607965767c25fadee39e922475de2061"
+
+# The licence is only in the repository, not in the published crate.
+[maud.clarify]
+license = "MIT"
+
+[[maud.clarify.git]]
+path = "LICENSE-MIT"
+checksum = "8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2"
+
+[maud_macros.clarify]
+license = "MIT"
+
+[[maud_macros.clarify.git]]
+path = "LICENSE-MIT"
+checksum = "8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2"
+
+# MIT contributions from before the project's move to Apache-2.0 stay MIT.
+[rmcp.clarify]
+license = "Apache-2.0 AND MIT"
+
+[[rmcp.clarify.files]]
+path = "LICENSE"
+checksum = "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a"
+
+[rmcp-macros.clarify]
+license = "Apache-2.0 AND MIT"
+
+[[rmcp-macros.clarify.files]]
+path = "LICENSE"
+checksum = "0382b0057770ca05e9c350a50aa3b1c1fea84da0bc81d723bf00b9aa841be58a"
+
+# Plain Apache-2.0 files that cargo-about does not pick up.
+[ryu.clarify]
+license = "Apache-2.0"
+
+[[ryu.clarify.files]]
+path = "LICENSE-APACHE"
+checksum = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+
+[sync_wrapper.clarify]
+license = "Apache-2.0"
+
+[[sync_wrapper.clarify.files]]
+path = "LICENSE"
+checksum = "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"

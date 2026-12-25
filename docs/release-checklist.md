@@ -39,12 +39,12 @@ echo "audit exit $?"
 |---|---|---|
 | 서명한 빌드의 Keychain 읽기·쓰기 | 임시 홈과 시험용 항목으로 확인. 운영 항목은 쓰지 않아 | 2026-12-25 `e03cf98`: Apple Development 인증서와 hardened runtime으로 서명해 만들기, 읽기, 교체, 삭제 통과. 서명 없는 빌드와 서로의 항목도 읽음. 운영 설치본은 서명 없는 빌드(ad-hoc) |
 
-공증(notarization)과 공개 배포는 이번 범위가 아니야.
+정식 서명(Developer ID)과 공증(notarization)은 하지 않기로 했어. 공개 배포는 7절을 봐.
 
 ## 5. 설치
 1. 진행 중인 작업이 없는지 봐. `nunchi web`의 작업 목록에서 "진행 중"과 "내 확인 필요"를 확인해. 데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나고 다시 보내지 않아. 공식 경로의 inbox 작업(Pickle, Duet)은 예외라서, 비서가 받기 전이든 받은 뒤든 재시작 때문에 실패하지 않아. 다만 기한은 계속 흘러서, 지나면 만료되거나 다시 대기로 돌아가.
 2. 디스크 여유를 확인해(`df -h`). 가득 차면 원장에 기록하지 못해. 2026-12-25에 시험용 빌드가 디스크를 채워 284MiB만 남은 적이 있어. 운영 Mac에서 빌드할 때는 20GB 이상 비워 둬.
-3. 지금 바이너리(`$NUNCHI_HOME/bin/nunchi`)를 따로 복사해 둬. 문제가 생기면 `<복사본> service install <비서들>`로 되돌려. 새 버전이 원장 스키마를 올렸으면 옛 바이너리는 그 원장을 열지 못하고, `config.toml`에 옛 빌드가 모르는 설정이 있으면 시작하지 못하니 설치 전에 확인해.
+3. 지금 바이너리(`$NUNCHI_HOME/bin/nunchi`)를 따로 복사해 둬. 문제가 생기면 `<복사본> service install <비서들>`로 되돌려. 새 버전이 원장 스키마를 올렸으면 옛 바이너리는 그 원장을 열지 못하고, `config.toml`에 옛 빌드가 모르는 설정이 있으면 시작하지 못하니 설치 전에 확인해. 옛 빌드는 차단 표식 파일을 모르니 되돌리기 전에 홈에 `route-block.*.json`이 있는지 보고(또는 `nunchi route list`), 하나라도 있으면 사람의 확인 없이 경로가 열리니 되돌리지 마.
 4. `cargo build --release --locked -p nunchi-cli`로 빌드하고 `target/release/nunchi service install <비서들>`을 실행해. 설치된 비서를 모두 적어. 종료 코드가 0인지 봐. 0이 아니면 해시가 같아도 옛 프로세스가 돌고 있을 수 있어.
 5. 데몬과 CLI는 같은 빌드로 맞춰. IPC 프로토콜 번호가 다르면 모든 요청을 거절해. 번호가 같아도 옛 데몬은 새로 생긴 요청이나 필드를 거절할 수 있고, 나머지는 동작해서 빌드가 다른 걸 모르고 지나칠 수 있어. 그러니 7번의 해시로 확인해.
 6. `$NUNCHI_HOME/bin/nunchi service status`의 종료 코드가 0이고 모든 프로세스가 `answering=true`인지 봐.
@@ -58,5 +58,56 @@ echo "audit exit $?"
 | 쓰는 비서마다 실계정 왕복 한 번 | 2026-12-25 `e03cf98`: Muse, Pickle, Duet, Dots 모두 통과. Dots는 활성 구독이 없어 첫 시도가 실패했고, 다시 구독한 뒤 통과. 보내기 전에 `nunchi dots subscriptions`로 확인해 |
 | 공개한 경로가 필요한 것뿐인지 사람이 확인(`tailscale funnel status`) | 2026-12-25 `e03cf98`: 설치 직후에는 공개한 경로 없음. 그 뒤 왕복을 확인하려고 의도한 8개 경로만 열었고, 인증 없는 요청은 401로 거절하는 걸 확인 |
 
+## 7. 릴리스 만들기
+워크플로(`.github/workflows/release.yml`)는 초안까지만 만들어. 공개는 사람이 해.
+
+첫 릴리스 전에 저장소 설정 두 가지를 준비해. 켜져 있다고 믿지 말고 GitHub의 Settings에서 직접 확인해.
+- **Immutable releases:** 공개한 릴리스의 파일과 태그를 나중에 바꾸지 못하게 막아.
+- **`v*` 태그 ruleset:** 태그를 옮기거나 지우지 못하게 "Restrict updates"와 "Restrict deletions"를 켜. 예외(bypass)는 두지 마.
+
+1. `Cargo.toml`의 `[workspace.package]` 버전을 올리고 `Cargo.lock`도 맞춰서 PR로 `main`에 병합해. `main`의 CI와 Audit이 통과했는지 봐.
+2. 예행연습이 통과했는지 봐. 워크플로, 설치 스크립트, 패키징 스크립트, `about.toml`, `deny.toml`, `Cargo.toml`, `Cargo.lock`을 고친 PR에서는 Release가 저절로 돌아. 버전을 올린 PR도 여기에 들어가. 그 뒤에 Rust 코드가 더 병합됐으면 Actions의 Release에서 "Run workflow"로 `main`을 골라 한 번 더 돌려. 둘 다 같은 방법으로 두 파일을 만들어 실행해 보고, 릴리스와 출처 증명은 만들지 않아. `no Rosetta` 경고가 나오면 x86_64 파일은 실행해 보지 못한 거야. 태그로 돌 때는 경고로 넘어가지 않고 멈춰.
+3. 릴리스할 커밋을 적어 두고 그 커밋에 태그를 달아 올려. 태그가 버전과 다르거나 커밋이 `main`에 없으면 멈춰.
+
+   ```bash
+   git fetch origin
+   commit=$(git rev-parse origin/main)
+   echo "$commit"                # 4번에서 써
+   git tag v0.1.0 "$commit"      # 실제 버전으로 바꿔
+   git push origin v0.1.0
+   ```
+4. 워크플로가 끝나면 초안을 새 폴더에 받아 확인해. `gh auth login`으로 로그인돼 있어야 해. 파일은 압축 파일 2개와 `SHA256SUMS`야. 태그가 아직 3번에서 적어 둔 커밋을 가리키는지도 봐. 하나라도 다르면 공개하지 마.
+
+   ```bash
+   commit=<3번에서 적어 둔 커밋>
+   cd "$(mktemp -d)"
+   [ "$(git ls-remote https://github.com/Just-Simple0/nunchi refs/tags/v0.1.0 | cut -f1)" = "$commit" ] && echo "태그 그대로" || echo "태그가 달라. 멈춰"
+   gh release download v0.1.0 --repo Just-Simple0/nunchi
+   shasum -a 256 -c SHA256SUMS
+   for f in *.tar.gz SHA256SUMS; do
+     gh attestation verify "$f" --repo Just-Simple0/nunchi \
+       --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
+       --source-ref refs/tags/v0.1.0 --source-digest "$commit"
+   done
+   tar -xzf nunchi-aarch64-apple-darwin.tar.gz
+   nunchi-aarch64-apple-darwin/nunchi --version
+   tar -xzf nunchi-x86_64-apple-darwin.tar.gz
+   arch -x86_64 nunchi-x86_64-apple-darwin/nunchi --version   # Rosetta가 있는 Mac에서
+   ```
+   압축 파일에는 `nunchi`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `LICENSES-CRATES.txt`, `LICENSES-RUST-STD.html`이 있어야 해.
+5. 초안의 `TODO: release notes`를 실제 내용으로 바꾸고, GitHub에서 "Publish release"를 눌러. 최신 버전으로 표시해야 설치 스크립트가 받아 가. `0.2.0-rc.1` 같은 시험판은 pre-release로 표시되고, `NUNCHI_VERSION`을 적은 사람만 받아.
+6. 공개한 뒤 실제 주소로 설치해 봐. 쓰던 파일을 건드리지 않게 임시 폴더에 넣어.
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_INSTALL_DIR="$(mktemp -d)" sh
+   ```
+
+- **중간에 실패했을 때:** 같은 태그의 릴리스나 초안이 있으면 덮어쓰지 않고 멈춰. 초안만 있으면 GitHub에서 그 초안을 지우고 실패한 작업을 다시 실행해. 이미 공개했다면 고치지 말고 새 버전을 내.
+- **태그를 올린 뒤 코드를 고쳐야 할 때:** 태그를 옮기거나 지우고 다시 달지 마. 초안이 있으면 지우고, 고친 코드와 함께 버전을 올려서 1번부터 다시 해. 쓰지 않은 태그는 그대로 둬.
+- **라이선스 원문이 없다고 멈출 때:** 이름이 나온 크레이트의 라이선스를 읽고 `about.toml`에 파일 위치와 체크섬을 적어. 허용하는 라이선스 목록은 `deny.toml` 하나야.
+- **설치 스크립트를 고칠 때:** `scripts/test-install.sh`를 실행해. `main`에 병합하는 순간 모두가 새 스크립트를 받아.
+
+실제 릴리스로 확인한 결과는 아직 없어.
+
 ## 사람이 직접 하는 일
-경로 다시 켜기(`nunchi route enable <비서>`), `nunchi service uninstall`(포트가 풀리니 Funnel 경로를 먼저 닫아), Funnel 열고 닫기, 운영 키 교체, 승인 답변.
+릴리스 초안 공개. 경로 다시 켜기(`nunchi route enable <비서>`), `nunchi service uninstall`(포트가 풀리니 Funnel 경로를 먼저 닫아), Funnel 열고 닫기, 운영 키 교체, 승인 답변.

@@ -65,7 +65,7 @@ async fn elided_login_signal_is_idempotent_even_on_memory_recovery() {
                     .is_err()
             );
             if memory {
-                assert_eq!(seen.source, BlockSource::Memory);
+                assert_eq!(seen.source, BlockSource::Marker);
                 db.execute_batch("DROP TRIGGER refuse").unwrap();
             }
             reject(403, nested).await;

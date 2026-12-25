@@ -7,7 +7,7 @@ mod inbox;
 #[cfg(test)]
 mod migration_tests;
 mod routes;
-pub(crate) use routes::{BlockSignal, PendingBlock, display_text};
+pub(crate) use routes::{BlockSignal, Markers, PendingBlock, display_text};
 mod state;
 mod tasks;
 
@@ -95,6 +95,7 @@ const MIN_FTS_CHARS: usize = 3;
 pub struct Ledger {
     conn: Mutex<Connection>,
     pickup_limits: BTreeMap<String, u32>,
+    pub(crate) markers: Markers,
 }
 
 impl Ledger {
@@ -109,6 +110,7 @@ impl Ledger {
         Ok(Self {
             conn: Mutex::new(conn),
             pickup_limits: BTreeMap::new(),
+            markers: Markers::beside(path),
         })
     }
 

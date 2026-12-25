@@ -52,6 +52,8 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   - 설치 전에 터미널에서 띄운 데몬과 `serve`를 꺼. 켜져 있으면 아무것도 바꾸지 않고 거절해.
   - 업데이트는 새로 빌드한 바이너리로 같은 `install`을 다시 실행해. 이미 설치한 비서를 모두 적어야 해. 바이너리를 `$NUNCHI_HOME/bin/nunchi`로 바꾸고
     데몬과 `serve`를 함께 다시 시작해. 길면 2분 30초쯤 걸려.
+  - `install`이 도중에 실패하면 이번에 새로 올린 것만 내려. 오류에서 내린 작업은 `rolled back` 뒤에, 내리지 못한 작업은 `could not stop` 뒤에 이름이 나와. 하나도 내리지 못했으면 `rolled back`은 나오지 않아. 내린 작업의 포트는 아무나 잡을 수 있으니 `tailscale funnel status`를 보고 그 비서의 경로를 닫아.
+    launchd가 등록에 실패했다고 했는데 작업이 등록돼 있으면 누가 올렸는지 알 수 없어서 내리지 않아. `nunchi service status`로 확인하고 `install`을 다시 실행하거나, Funnel을 닫고 `uninstall`해.
   - 포트는 launchd가 잡고 `serve`에 넘겨줘. 그래서 `serve`가 죽거나 다시 시작하는 동안에도 다른 프로세스가 포트를 가져갈 수 없고, 그사이 온 연결은 새 `serve`가 받아.
   - `listen_port`나 dots의 `bridge_port`처럼 등록 내용이 바뀌는 설정은 `install`이 거절해. Funnel을 닫고 `uninstall`한 뒤 다시 설치해. 나머지 설정은 같은 `install`로 반영돼.
   - 로그는 `$NUNCHI_HOME/logs/`의 `daemon.log`, `inbox-<비서>.log`, `bridge-dots.log`야. 프로세스마다 5 MiB 파일을 최대 두 개까지 남겨.
