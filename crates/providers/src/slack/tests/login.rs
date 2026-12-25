@@ -1,5 +1,5 @@
 use super::*;
-use crate::slack::login::{forget, logout_from, save};
+use crate::slack::login::{forget, login, logout_from, save};
 
 async fn attempt(fake: &Fake, token: &str, body: Value) -> (Result<String, String>, usize) {
     let calls = Arc::new(Mutex::new(0));
@@ -100,6 +100,85 @@ async fn logout_with_an_unreadable_config_deletes_the_real_token_but_does_not_cl
     }
     std::fs::write(home.join("config.toml"), "").unwrap();
     logout_from(fake.store.clone(), home).await.unwrap();
+}
+
+#[tokio::test]
+async fn logout_slack_deletes_this_homes_bot_tokens_and_nothing_else() {
+    let fake = Fake::new().await;
+    let home = fake.home.path();
+    let config = format!("{CONFIG}base_url='{}'", fake.settings.base);
+    std::fs::write(home.join("config.toml"), config).unwrap();
+    let production = token_account(home, &settings("").base).unwrap();
+    let test_server = token_account(home, &fake.settings.base).unwrap();
+    let other_home =
+        token_account(tempfile::tempdir().unwrap().path(), &settings("").base).unwrap();
+    let kept = [other_home.as_str(), "pickle-session", "muse-session"];
+    for account in kept.iter().copied().chain([production.as_str()]) {
+        fake.store.set(account, TOKEN).unwrap();
+    }
+    // The second run has nothing left to delete and still succeeds.
+    for _ in 0..2 {
+        crate::logout_with("slack", home, fake.store.clone())
+            .await
+            .unwrap();
+        for account in [&production, &test_server] {
+            assert_eq!(fake.store.get(account).unwrap(), None);
+        }
+        for account in kept {
+            assert!(fake.store.get(account).unwrap().is_some(), "{account}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_redirect_is_not_followed_with_the_bot_token() {
+    let fake = Fake::new().await;
+    let elsewhere = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = format!("http://{}/api/auth.test", elsewhere.local_addr().unwrap());
+    let reached = Arc::new(Mutex::new(0));
+    let count = reached.clone();
+    let other = Router::new().fallback(async move || {
+        *count.lock().unwrap() += 1;
+        Json(identity("U0NUNCHI01"))
+    });
+    // 307 keeps the method and body, so a client that follows it repeats the whole call.
+    let redirect = Router::new().route(
+        "/api/auth.test",
+        post(async move || (StatusCode::TEMPORARY_REDIRECT, [("location", target)])),
+    );
+    let client = Client::new(&fake.settings.base, TOKEN.into()).unwrap();
+    let result = tokio::select! {
+        result = client.identity() => result,
+        result = axum::serve(fake.listener, redirect) => panic!("server stopped: {result:?}"),
+        result = axum::serve(elsewhere, other) => panic!("server stopped: {result:?}"),
+    };
+    assert!(result.is_err());
+    assert_eq!(*reached.lock().unwrap(), 0);
+}
+
+#[tokio::test]
+async fn login_slack_never_repeats_its_arguments_in_the_error() {
+    let home = tempfile::tempdir().unwrap();
+    let option = format!("--{TOKEN}");
+    for args in [
+        vec![TOKEN],
+        vec!["--token", TOKEN],
+        vec![option.as_str()],
+        vec!["extra", TOKEN],
+    ] {
+        let args: Vec<String> = args.into_iter().map(String::from).collect();
+        let error = login(&args, home.path()).await.unwrap_err().to_string();
+        assert!(!error.contains(TOKEN), "{error}");
+    }
+    // Pasted where the agent belongs.
+    for result in [
+        crate::login(TOKEN, &[], home.path()).await,
+        crate::logout(TOKEN, home.path()).await,
+    ] {
+        let error = result.unwrap_err().to_string();
+        assert!(error.starts_with("unsupported"), "{error}");
+        assert!(!error.contains(TOKEN), "{error}");
+    }
 }
 
 #[tokio::test]
