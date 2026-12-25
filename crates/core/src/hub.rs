@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::sync::{OwnedRwLockReadGuard, RwLock, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
-use tokio::time::Instant;
+use tokio::time::{Instant, sleep_until, timeout_at};
 
 use crate::inbox::{Action, Outcome};
 use crate::ledger::{BlockSignal, Ledger, PendingBlock, check_idempotency_key, now_ms};
@@ -17,7 +17,8 @@ use crate::model::{
     Submission, Task, TaskPage, TaskQuery, Transport,
 };
 use crate::provider::{
-    EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, Queued, StateStore, StateWrite,
+    EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, QUEUE, Queued, StateStore,
+    StateWrite,
 };
 use crate::{Error, Result};
 
@@ -26,7 +27,8 @@ pub struct Hub {
     accepting: Arc<RwLock<bool>>,
     providers: BTreeMap<String, Arc<dyn Provider>>,
     changed: Arc<watch::Sender<u64>>,
-    shutdown: watch::Sender<()>,
+    /// Set once, to when the stop has to be over.
+    stop: watch::Sender<Option<Instant>>,
     drivers: Mutex<JoinSet<()>>,
     pub(crate) unrecorded_blocks: UnrecordedBlocks,
 }
@@ -69,7 +71,7 @@ impl Hub {
             accepting: Arc::new(RwLock::new(true)),
             providers: by_id,
             changed: Arc::new(changed),
-            shutdown: watch::Sender::new(()),
+            stop: watch::Sender::new(None),
             drivers: Mutex::new(JoinSet::new()),
             unrecorded_blocks: Arc::new(Mutex::new(blocks)),
         })
@@ -151,7 +153,7 @@ impl Hub {
             return Ok(submission);
         };
         let task = &submission.task;
-        let (sender, events) = mpsc::unbounded_channel();
+        let (sender, events) = mpsc::channel(QUEUE);
         let outbound = OutboundTask {
             id: task.id.clone(),
             prompt: task.prompt.clone(),
@@ -162,22 +164,37 @@ impl Hub {
             changed: self.changed.clone(),
             task_id: task.id.clone(),
             state: state.clone(),
-            shutdown: self.shutdown.subscribe(),
+            stop: self.stop.subscribe(),
         };
-        let sink = EventSink::new(sender, state);
+        let sink = EventSink::new(sender, state.clone());
         let mut drivers = self.drivers.lock().unwrap_or_else(|err| err.into_inner());
         while let Some(result) = drivers.try_join_next() {
             report_driver(result);
         }
-        let worker = tokio::spawn(async move { provider.send(outbound, sink).await });
+        let worker = tokio::spawn(async move {
+            let outcome = provider.send(outbound, sink).await;
+            if let Err(
+                ProviderError::Blocked { reason } | ProviderError::BlockedWithNote { reason, .. },
+            ) = &outcome
+            {
+                state.block_found(reason);
+            }
+            outcome
+        });
         drivers.spawn(drive(recorder, worker, events));
         Ok(submission)
     }
 
-    pub(crate) async fn close(&self) {
-        *self.accepting.write().await = false;
-        // Each driver must join its send task; aborting the driver would detach it.
-        self.shutdown.send_replace(());
+    /// Returns by `deadline`, also if the ledger or an adapter does not finish.
+    pub(crate) async fn close(&self, deadline: Instant) {
+        // Kept to the end: while it waits, nothing new is admitted.
+        let mut closing = std::pin::pin!(self.accepting.write());
+        match timeout_at(deadline, &mut closing).await {
+            Ok(mut accepting) => *accepting = false,
+            Err(_) => tracing::error!("stopping while a request still waits for the ledger"),
+        }
+        // Each driver joins its send task until the deadline; aborting the driver would detach it.
+        self.stop.send_replace(Some(deadline));
         let mut drivers =
             std::mem::take(&mut *self.drivers.lock().unwrap_or_else(|err| err.into_inner()));
         while let Some(result) = drivers.join_next().await {
@@ -185,11 +202,21 @@ impl Hub {
         }
     }
 
-    pub(crate) async fn fail_interrupted_tasks(&self) -> Result<()> {
-        self.ledger
-            .blocking(|ledger| ledger.fail_interrupted_tasks())
-            .await?;
-        notify(&self.changed);
+    /// Leaves the tasks to the next start when `deadline` passes first.
+    pub(crate) async fn fail_interrupted_tasks(&self, deadline: Instant) -> Result<()> {
+        if Instant::now() < deadline {
+            let failing = self
+                .ledger
+                .blocking(|ledger| ledger.fail_interrupted_tasks());
+            if let Ok(failed) = timeout_at(deadline, failing).await {
+                failed?;
+                notify(&self.changed);
+                return Ok(());
+            }
+        }
+        tracing::error!(
+            "no time left to mark the unfinished tasks as failed; the next start does it"
+        );
         Ok(())
     }
 
@@ -421,7 +448,7 @@ struct Recorder {
     changed: Arc<watch::Sender<u64>>,
     task_id: String,
     state: StateStore,
-    shutdown: watch::Receiver<()>,
+    stop: watch::Receiver<Option<Instant>>,
 }
 
 impl Recorder {
@@ -452,7 +479,7 @@ impl Recorder {
         }
     }
 
-    async fn record_outcome(&self, outcome: Result<Result<(), ProviderError>, JoinError>) {
+    async fn record_outcome(&self, outcome: SendOutcome) {
         let reason = match outcome {
             Ok(Ok(())) => return,
             Ok(Err(mut err)) => {
@@ -462,6 +489,7 @@ impl Recorder {
                     let display = crate::ledger::display_text(reason);
                     let raw = std::mem::replace(reason, display);
                     self.state.disable_route(raw).await;
+                    self.state.take_block();
                 }
                 err.to_string()
             }
@@ -472,61 +500,115 @@ impl Recorder {
     }
 
     /// Records what was queued before the channel closed; later emits get `SinkClosed`.
-    async fn drain(&self, events: &mut mpsc::UnboundedReceiver<Queued>) {
+    async fn drain(&self, events: &mut mpsc::Receiver<Queued>) {
         events.close();
         while let Ok(event) = events.try_recv() {
             self.record(event).await;
         }
     }
-}
 
-/// Drain events queued at worker completion before recording its outcome.
-/// Later emissions remain history even when a terminal event already won.
-async fn drive(
-    mut recorder: Recorder,
-    mut worker: JoinHandle<Result<(), ProviderError>>,
-    mut events: mpsc::UnboundedReceiver<Queued>,
-) {
-    let mut open = true;
-    let outcome = loop {
-        tokio::select! {
-            biased;
-            _ = recorder.shutdown.changed() => {
-                worker.abort();
-                let outcome = worker.await;
-                recorder.drain(&mut events).await;
-                match outcome {
-                    // A block signal must turn the route off even while shutting down.
-                    Ok(Err(
-                        ProviderError::Blocked { .. } | ProviderError::BlockedWithNote { .. },
-                    )) => recorder.record_outcome(outcome).await,
-                    Err(err) if err.is_panic() => tracing::error!(%err, "agent adapter panicked"),
-                    _ => {}
-                }
-                return;
-            }
-            outcome = &mut worker => break outcome,
-            event = events.recv(), if open => match event {
-                Some(event) => recorder.record(event).await,
-                None => open = false,
-            }
-        }
-    };
-    for _ in 0..events.len() {
-        if let Ok(event) = events.try_recv() {
-            recorder.record(event).await;
+    /// Waits until the hub stops and returns when that has to be over.
+    async fn stopped(&self) -> Instant {
+        let mut stop = self.stop.clone();
+        let deadline = stop.wait_for(Option::is_some).await;
+        deadline
+            .ok()
+            .and_then(|at| *at)
+            .unwrap_or_else(Instant::now)
+    }
+
+    /// Waits for the adapter to end. A block it reported counts however it ended, also when
+    /// the stop cancelled it.
+    async fn join(&self, worker: &mut Worker) -> SendOutcome {
+        let outcome = worker.await;
+        match self.state.found_block() {
+            Some(reason) if !is_block(&outcome) => Ok(Err(ProviderError::Blocked { reason })),
+            _ => outcome,
         }
     }
-    recorder.record_outcome(outcome).await;
-    loop {
-        tokio::select! {
-            biased;
-            _ = recorder.shutdown.changed() => return recorder.drain(&mut events).await,
-            event = events.recv() => match event {
-                Some(event) => recorder.record(event).await,
-                None => return,
+
+    /// Records events until the adapter and every sink it kept are done, or the hub stops.
+    async fn follow(&self, mut worker: Worker, events: &mut mpsc::Receiver<Queued>) {
+        let mut open = true;
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                _ = self.stopped() => {
+                    let outcome = self.join(&mut worker).await;
+                    self.drain(events).await;
+                    if is_block(&outcome) {
+                        // A block signal must turn the route off even while shutting down.
+                        self.record_outcome(outcome).await;
+                    } else if let Err(err) = outcome
+                        && err.is_panic()
+                    {
+                        tracing::error!(%err, "agent adapter panicked");
+                    }
+                    return;
+                }
+                outcome = self.join(&mut worker) => break outcome,
+                event = events.recv(), if open => match event {
+                    Some(event) => self.record(event).await,
+                    None => open = false,
+                }
+            }
+        };
+        // Events queued by now come before the outcome. Later ones remain history even when a
+        // terminal event already won.
+        for _ in 0..events.len() {
+            if let Ok(event) = events.try_recv() {
+                self.record(event).await;
             }
         }
+        self.record_outcome(outcome).await;
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.stopped() => return self.drain(events).await,
+                event = events.recv() => match event {
+                    Some(event) => self.record(event).await,
+                    None => return,
+                }
+            }
+        }
+    }
+}
+
+type SendOutcome = Result<Result<(), ProviderError>, JoinError>;
+type Worker = JoinHandle<Result<(), ProviderError>>;
+
+fn is_block(outcome: &SendOutcome) -> bool {
+    matches!(
+        outcome,
+        Ok(Err(
+            ProviderError::Blocked { .. } | ProviderError::BlockedWithNote { .. }
+        ))
+    )
+}
+
+/// Follows one task until it is done or the stop runs out of time. An adapter that never awaits
+/// cannot be cancelled, and a busy ledger can hold up each event.
+async fn drive(recorder: Recorder, worker: Worker, mut events: mpsc::Receiver<Queued>) {
+    let send = worker.abort_handle();
+    let out_of_time = async {
+        let deadline = recorder.stopped().await;
+        send.abort();
+        sleep_until(deadline).await;
+    };
+    tokio::select! {
+        biased;
+        () = recorder.follow(worker, &mut events) => return,
+        () = out_of_time => {}
+    }
+    tracing::error!(
+        task_id = %recorder.task_id,
+        agent = %recorder.state.agent,
+        unrecorded_events = events.len(),
+        "no time left to finish this task; if it is still open, the next start marks it as failed \
+         and does not send it again"
+    );
+    if let Some(reason) = recorder.state.take_block() {
+        recorder.state.mark_block(&reason);
     }
 }
 

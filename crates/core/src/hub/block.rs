@@ -81,6 +81,7 @@ impl Hub {
             ledger: Arc::clone(&self.ledger),
             unrecorded_blocks: Arc::clone(&self.unrecorded_blocks),
             block_cursor: Default::default(),
+            found_block: Default::default(),
         }
     }
 
@@ -112,6 +113,23 @@ impl StateStore {
                     && ledger.pending_block(&agent, transport)?.is_none())
             })
             .await
+    }
+
+    pub(super) fn found_block(&self) -> Option<String> {
+        lock(&self.found_block).clone()
+    }
+
+    pub(super) fn take_block(&self) -> Option<String> {
+        lock(&self.found_block).take()
+    }
+
+    /// Keeps a block the ledger did not take before the stop ran out of time. The next start
+    /// reads the marker file.
+    pub(super) fn mark_block(&self, reason: &str) {
+        let written = self.ledger.markers.add(&self.agent, self.transport, reason);
+        if let Err(err) = written {
+            tracing::error!(agent = %self.agent, transport = %self.transport, %err, "could not write the marker file; a restart loses this route block");
+        }
     }
 
     pub(super) async fn disable_route(&self, reason: String) {

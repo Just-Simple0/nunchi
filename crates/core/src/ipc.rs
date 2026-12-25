@@ -16,6 +16,7 @@ use serde_json::value::RawValue;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use crate::hub::Hub;
 use crate::inbox::{Action, Outcome};
@@ -28,6 +29,9 @@ use crate::{Error, MAX_REPLY_BYTES, Result};
 pub const PROTOCOL_VERSION: u32 = 3;
 /// Longest single `wait`, so a client cannot hold a connection open forever.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
+/// Longest that [`Server::run`] takes to end after the shutdown signal. launchd kills the daemon
+/// after 40 seconds, and one write to a busy ledger alone can take 5.
+pub const STOP_LIMIT: Duration = Duration::from_secs(15);
 pub(crate) const MAX_REQUEST_BYTES: usize = 1 << 20;
 /// Starts of the errors a daemon answers when it does not know the request, or a field of
 /// one it does, as an older build does for a newer one.
@@ -205,10 +209,11 @@ impl Server {
                 },
             }
         }
+        let deadline = Instant::now() + STOP_LIMIT;
         drop(self.listener);
-        hub.close().await;
+        hub.close(deadline).await;
         handlers.shutdown().await;
-        let reconciled = hub.fail_interrupted_tasks().await;
+        let reconciled = hub.fail_interrupted_tasks(deadline).await;
         match remove_same_socket(&self.path, &self.socket) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
             _ => {}

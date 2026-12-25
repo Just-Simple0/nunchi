@@ -5,7 +5,9 @@ use async_trait::async_trait;
 use nunchi_core::hub::Hub;
 use nunchi_core::ipc::Server;
 use nunchi_core::ledger::Ledger;
-use nunchi_core::model::{Capabilities, Delivery, EventKind, HistoryQuery, TaskState, Transport};
+use nunchi_core::model::{
+    BlockSource, Capabilities, Delivery, EventKind, HistoryQuery, TaskState, Transport,
+};
 use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
@@ -156,4 +158,57 @@ async fn shutdown_drops_blocked_send_before_reconciliation() {
     assert_eq!(history.len(), 2);
     assert_eq!(history[1].kind, EventKind::Failed);
     assert_eq!(history[1].text, reason);
+}
+
+/// Knows of a suspension and still waits for something before it can return it.
+struct ReadsOn(mpsc::Sender<()>);
+
+#[async_trait]
+impl Provider for ReadsOn {
+    fn id(&self) -> &str {
+        "reads-on"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Suspends(None).capabilities()
+    }
+
+    async fn send(&self, _: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        sink.state().block_found("account suspended");
+        self.0.send(()).await.unwrap();
+        std::future::pending().await
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn block_found_by_a_cancelled_send_is_stored_or_left_in_a_marker_file() {
+    for (refuse, source) in [
+        ("", BlockSource::Ledger),
+        (
+            "CREATE TRIGGER refuse BEFORE INSERT ON routes BEGIN SELECT RAISE(ABORT,'refused'); END;",
+            BlockSource::Marker,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = nunchi_core::ledger_path(dir.path());
+        let server = Server::bind(&nunchi_core::socket_path(dir.path()))
+            .await
+            .unwrap();
+        let (found, mut reached) = mpsc::channel(1);
+        let agent = || -> Vec<Arc<dyn Provider>> { vec![Arc::new(ReadsOn(found.clone()))] };
+        let hub = Arc::new(Hub::new(Ledger::open(&path).unwrap(), agent()).unwrap());
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(refuse).unwrap();
+        hub.submit("reads-on", "hello").await.unwrap();
+        reached.recv().await.unwrap();
+        server.run(hub, async {}).await.unwrap();
+
+        let next = Hub::new(Ledger::open(&path).unwrap(), agent()).unwrap();
+        let block = next.routes().await.unwrap().remove(0).disabled;
+        let block = block.expect("the block was lost");
+        assert_eq!(
+            (block.reason.as_str(), block.source),
+            ("account suspended", source)
+        );
+    }
 }
