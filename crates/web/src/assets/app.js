@@ -114,7 +114,10 @@ function gate(picker) {
   button.disabled = ![...picker.options].some((option) => option.value);
   const said = document.querySelector("#send-result [data-no-agents]");
   if (button.disabled && !said) {
-    complain("맡길 비서가 없어. 데몬 설정을 확인해.", "warn-text", "noAgents");
+    // Added below what is there: a question must still be read when the agents are back.
+    const text = line("맡길 비서가 없어. 데몬 설정을 확인해.", "warn-text");
+    text.dataset.noAgents = "";
+    document.getElementById("send-result").append(text);
   } else if (!button.disabled && said) {
     said.remove();
   }
@@ -234,10 +237,8 @@ function line(message, className) {
 }
 
 /** Says beside the button that something went wrong, as the server's own answers do. */
-function complain(message, className = "error-text", mark) {
-  const text = line(message, className);
-  if (mark) text.dataset[mark] = "";
-  document.getElementById("send-result").replaceChildren(text);
+function complain(message, className = "error-text") {
+  document.getElementById("send-result").replaceChildren(line(message, className));
 }
 
 /** Says under the question that the press was ignored, anew each time. */
@@ -296,6 +297,8 @@ document.addEventListener("htmx:afterRequest", ({ detail }) => {
   if (answered) haveRead = read;
   heard(xhr, { reachable: true, status, daemon: daemonState(xhr) });
   if (read) {
+    // A later answer may already have said that the daemon is gone again.
+    if (!latest.reachable || latest.daemon !== "ok") return;
     reopen();
     recall(xhr.sent);
   } else if (answered) explain();

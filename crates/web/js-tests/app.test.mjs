@@ -207,10 +207,10 @@ function page() {
     emit("htmx:afterRequest", { detail: { elt, xhr } });
   };
   /** A request of a polled region, to be answered later. */
-  const poll = () => {
+  const poll = (elt = live) => {
     const xhr = {};
     emit("htmx:beforeRequest", {
-      detail: { elt: live, xhr, requestConfig: { elt: live } },
+      detail: { elt, xhr, requestConfig: { elt } },
       preventDefault() {},
     });
     requests += 1;
@@ -341,6 +341,20 @@ test("'the daemon is off' reads as the earlier send once it answers again", () =
   assert.match(ui.said(), /아까 누른 글은 데몬이 꺼져 있어서 못 보냈어/);
 });
 
+test("an answer overtaken by 'the daemon is off' does not say it is back", () => {
+  const ui = page();
+  const menu = new Element("nav", { "data-poll": "" });
+  const xhr = ui.press(1);
+  ui.result.replaceChildren(new Element("span", { "data-was-off": "" }, "데몬이 꺼져 있어서 못 보냈어."));
+  ui.answer(ui.composer, xhr, 200);
+  const late = ui.poll();
+  ui.answer(menu, ui.poll(menu), 503);
+  ui.answer(ui.live, late, 200);
+  assert.doesNotMatch(ui.said(), /아까/);
+  ui.answer(ui.live, ui.poll(), 200);
+  assert.match(ui.said(), /아까/);
+});
+
 test("the answer is acknowledged once the hidden tab is looked at", () => {
   const ui = page();
   const ack = new Element("span", { "data-ack": "f" });
@@ -366,6 +380,7 @@ test("with no agent to pick, the button is shut and says why", () => {
   ui.composer.append(picker);
   picker.form = ui.composer;
   ui.composer.querySelector = (selector) => ui.body.querySelector(selector);
+  ui.question(1);
   picker.options = [{ value: "" }];
   ui.emit("htmx:afterSwap", { detail: { target: picker } });
   assert.ok(ui.button.disabled);
@@ -374,4 +389,5 @@ test("with no agent to pick, the button is shut and says why", () => {
   ui.emit("htmx:afterSwap", { detail: { target: picker } });
   assert.ok(!ui.button.disabled);
   assert.equal(ui.said(), "");
+  assert.ok(ui.result.querySelector("[data-question]"), "the next press answers it");
 });

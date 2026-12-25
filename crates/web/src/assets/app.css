@@ -193,8 +193,9 @@ main a {
 .hint.warn { color: var(--wait); }
 .error-text { color: var(--bad); }
 .warn-text { color: var(--wait); }
+[data-hasty], [data-no-agents] { display: block; }
 /* Each ignored press draws the line anew, so it shows again. */
-[data-hasty] { display: block; animation: arrive 0.3s ease-out; }
+[data-hasty] { animation: arrive 0.3s ease-out; }
 @keyframes arrive { from { opacity: 0; } }
 /* A list item keeps the marker that says it opens. */
 summary { display: list-item; min-height: var(--control); padding-block: var(--s2); cursor: pointer; font-weight: 600; }
