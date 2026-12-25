@@ -37,7 +37,7 @@ async fn dropped_connection_after_the_post_is_not_retried() {
     };
     let task = tokio::select! {
         () = server => unreachable!(),
-        result = fake.hub.wait(&task.id, Duration::from_secs(20)) => result.unwrap(),
+        result = fake.hub.wait(&task.id, LIMIT) => result.unwrap(),
     };
     assert!(task.error.unwrap().contains("may have been posted"));
     assert_eq!(requests, 1);

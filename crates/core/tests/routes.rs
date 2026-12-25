@@ -56,7 +56,7 @@ fn route<'a>(routes: &'a [Route], agent: &str) -> &'a Route {
     routes.iter().find(|route| route.agent == agent).unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn blocked_send_disables_route_until_confirmed_enable() {
     let ledger = Ledger::open(Path::new(":memory:")).unwrap();
     let adapter = suspending();
@@ -153,7 +153,7 @@ async fn blocked_send_disables_route_until_confirmed_enable() {
     assert_eq!(done.result.as_deref(), Some("ok: after"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn block_the_ledger_refuses_still_rejects_the_agent() {
     let dir = tempfile::tempdir().unwrap();
     let path = nunchi_core::ledger_path(dir.path());

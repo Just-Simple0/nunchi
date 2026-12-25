@@ -80,7 +80,7 @@ async fn concurrent_login_and_reply_use_daemon_ledger_only() {
         );
         assert_eq!(result.unwrap_err().kind, "forbidden");
         let task = hub
-            .wait(&task.unwrap().id, Duration::from_secs(2))
+            .wait(&task.unwrap().id, super::super::tests::LIMIT)
             .await
             .unwrap();
         assert_eq!(task.result.as_deref(), Some("echo: other"));

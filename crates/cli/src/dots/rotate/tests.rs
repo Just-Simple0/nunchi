@@ -1,6 +1,7 @@
 use super::*;
 use crate::dots::prepare;
 use crate::dots::tests::settings;
+use crate::testing::rerun_alone;
 use nunchi_providers::dots::Keys;
 use nunchi_providers::keychain::{MemoryStore, StoreError, account_home};
 use std::sync::Arc;
@@ -36,28 +37,6 @@ impl Home {
         std::fs::create_dir_all(&data).unwrap();
         data.join("bridge.sqlite3")
     }
-}
-
-/// Re-runs the calling test alone in a child and returns true in the parent.
-/// macOS posix_spawn copies every descriptor, close-on-exec ones included, into the new child
-/// until it execs, so a sibling test spawning a process can keep a just-dropped bridge.lock
-/// description locked and fail the next try_lock. The child runs no other test and spawns nothing.
-fn rerun_alone() -> bool {
-    const SENTINEL: &str = "NUNCHI_DOTS_ROTATE_CHILD";
-    if std::env::var_os(SENTINEL).is_some() {
-        return false;
-    }
-    let child = std::process::Command::new(std::env::current_exe().unwrap())
-        .env(SENTINEL, "1")
-        .args(["--exact", std::thread::current().name().unwrap()])
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&child.stdout);
-    assert!(
-        child.status.success() && stdout.contains(" 1 passed"),
-        "{stdout}"
-    );
-    true
 }
 
 #[test]

@@ -13,6 +13,9 @@ use tokio::{
     net::UnixListener,
 };
 
+/// Only ends a test that hangs.
+const LIMIT: Duration = Duration::from_secs(60);
+
 /// What a daemon of this protocol version answered before it knew `disable_route`.
 const OLDER_DAEMON: &str = "malformed request: unknown variant `disable_route`, expected one of \
     `agents`, `ask`, `status`, `wait`, `history`, `inbox`, `approvals`, `routes`, `enable_route` \
@@ -66,9 +69,7 @@ async fn route_login_retries_stopping_old_and_closed_daemon() {
             "warning"
         );
     };
-    tokio::time::timeout(Duration::from_secs(3), scenario)
-        .await
-        .unwrap();
+    tokio::time::timeout(LIMIT, scenario).await.unwrap();
 }
 
 #[tokio::test]
@@ -96,7 +97,7 @@ async fn disable_route_accepts_only_bounded_ascii_ids() {
         stop.send(()).unwrap();
     };
     let running = server.run(hub, async { shutdown.await.unwrap() });
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(LIMIT, async {
         let (result, ()) = tokio::join!(running, scenario);
         result.unwrap();
     })

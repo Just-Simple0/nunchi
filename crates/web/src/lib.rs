@@ -32,23 +32,17 @@ pub(crate) struct App {
     secrets: auth::Secrets,
     login: Mutex<auth::Login>,
     forms: Mutex<send::Forms>,
-    answer_within: Duration,
 }
 
 impl App {
     /// The app and the one-time login code that opens it.
-    fn new(
-        client: Client,
-        port: u16,
-        answer_within: Duration,
-    ) -> std::io::Result<(Arc<Self>, String)> {
+    fn new(client: Client, port: u16) -> std::io::Result<(Arc<Self>, String)> {
         let code = auth::random()?;
         let app = Self {
             client,
             secrets: auth::Secrets::new(port)?,
             login: Mutex::new(auth::Login::new(code.clone(), tokio::time::Instant::now())),
             forms: Mutex::default(),
-            answer_within,
         };
         Ok((Arc::new(app), code))
     }
@@ -71,7 +65,7 @@ pub async fn run(client: Client, port: u16) -> std::io::Result<()> {
     let mut terminate = signal(SignalKind::terminate())?;
     let listener = bind(port).await?;
     let port = listener.local_addr()?.port();
-    let (app, code) = App::new(client, port, ANSWER_WITHIN)?;
+    let (app, code) = App::new(client, port)?;
     println!(
         "nunchi web: 이 주소를 이 컴퓨터의 브라우저로 열어. 한 번만 쓸 수 있고 10분 뒤 만료돼."
     );

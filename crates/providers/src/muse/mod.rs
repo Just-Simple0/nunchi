@@ -30,8 +30,19 @@ use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError};
 use session::Session;
 pub(super) use settings::Settings;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::Mutex;
 use wire::ServiceType;
+
+/// Waits before asking again for a VM that is still waking up. Tests move the clock instead
+/// of sitting the wait out, so it still counts against the caller's deadline.
+async fn wait_to_retry(secs: u64) {
+    let wait = Duration::from_secs(secs);
+    let over = tokio::time::Instant::now() + wait;
+    #[cfg(test)]
+    crate::testing::leap(wait);
+    tokio::time::sleep_until(over).await;
+}
 
 pub(super) struct Muse {
     queue: Mutex<Session>,

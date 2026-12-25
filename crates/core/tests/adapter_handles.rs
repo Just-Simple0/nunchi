@@ -55,7 +55,7 @@ fn cursor_hub(path: &Path) -> Hub {
     Hub::new(Ledger::open(path).unwrap(), providers).unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn provider_state_survives_restart_and_is_scoped_per_agent() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger.db");
@@ -87,7 +87,7 @@ impl Provider for Deferred {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn accepted_emits_are_recorded_and_later_ones_get_sink_closed() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::bind(&nunchi_core::socket_path(dir.path()))

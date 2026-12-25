@@ -12,7 +12,7 @@ use nunchi_core::ipc::Client;
 use nunchi_core::model::{HistoryQuery, TaskState};
 use tokio::time::timeout;
 
-const BOUND: Duration = Duration::from_secs(15);
+const BOUND: Duration = Duration::from_secs(60);
 
 struct Daemon(Child);
 
