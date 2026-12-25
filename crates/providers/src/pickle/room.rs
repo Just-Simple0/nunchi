@@ -10,6 +10,7 @@ use nunchi_core::provider::{ApprovalRequest, ProviderError, StateStore};
 use reqwest::Method;
 use serde_json::{Value, json};
 
+use super::Latch;
 use super::api::suspension_word;
 use super::cards::{self, Card};
 use super::session::Session;
@@ -55,6 +56,7 @@ const CURSOR: &str = "cursor";
 pub(crate) struct Room<'a> {
     session: &'a Session,
     state: &'a StateStore,
+    latch: &'a Latch,
     id: String,
 }
 
@@ -64,6 +66,7 @@ impl<'a> Room<'a> {
     pub(crate) async fn open(
         session: &'a Session,
         state: &'a StateStore,
+        latch: &'a Latch,
     ) -> Result<Self, ProviderError> {
         let id = match state.get(ROOM).await? {
             Some(id) => id,
@@ -76,7 +79,12 @@ impl<'a> Room<'a> {
                 id
             }
         };
-        let room = Self { session, state, id };
+        let room = Self {
+            session,
+            state,
+            latch,
+            id,
+        };
         if state.get(CURSOR).await?.is_none() {
             let path = format!("/api/rooms/{}/history/delta?after_seq=0&limit=1", room.id);
             let head = session.call(Method::GET, &path, None).await?;
@@ -122,8 +130,11 @@ impl<'a> Room<'a> {
             })
             .collect();
         if let Some(word) = &suspended {
-            // The caller returns the block only after the cards and the cursor are stored.
-            self.state.block_found(&block_reason(word));
+            // The caller returns the block only after the cards and the cursor are stored, or fails
+            // on the way. Neither may let the next task out.
+            let reason = block_reason(word);
+            self.latch.raise(&reason);
+            self.state.block_found(&reason);
         }
         let card_states = cards::states(&delta);
         let opened = entries

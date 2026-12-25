@@ -545,5 +545,15 @@ async fn suspension_notice_disables_the_route_even_if_the_cursor_cannot_be_store
     assert_eq!(run(&hub, "hello").await.state, TaskState::Failed);
     let block = hub.routes().await.unwrap().remove(0).disabled;
     assert!(block.expect("the block was lost").reason.contains("`정지`"));
+
+    // A hub with no recorded block stands in for a task that was already queued. The app no longer
+    // shows the notice, so only the latch can hold the task back.
+    {
+        let mut backend = rig.backend.lock().unwrap();
+        backend.messages.clear();
+        backend.answer_next_prompt(items(vec![assistant("sent")]));
+    }
+    let queued = run(&rig.hub, "queued").await;
+    assert!(queued.error.expect("it was sent").contains("not sent"));
     assert_eq!(rig.backend.lock().unwrap().post_attempts, 0);
 }
