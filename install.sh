@@ -137,13 +137,14 @@ main() {
   staged=
 
   printf '\n%s 설치를 마쳤어.\n위치: %s\n' "$installed" "$dir/nunchi"
+  # For pasting into a shell: inside single quotes only a single quote is special.
+  quoted=$(printf '%s\n' "$dir" | sed "s/'/'\\\\''/g")
   if [ "$(command -v nunchi || true)" != "$dir/nunchi" ]; then
     printf '\n터미널에서 nunchi만 쳐서 쓰려면 아래 줄을 ~/.zshrc에 넣고 터미널을 새로 열어.\n'
-    # shellcheck disable=SC2016 # $PATH is for the reader's shell.
-    printf '  export PATH="%s:$PATH"\n' "$dir"
+    printf "  export PATH='%s':\"\$PATH\"\n" "$quoted"
   fi
   printf '\n자동 실행(nunchi service)을 쓰고 있다면 아직 예전 버전이 돌고 있어.\n'
-  printf '쓰는 비서를 모두 적어 다시 실행하면 새 버전으로 바뀌어: "%s" service install <비서들>\n' "$dir/nunchi"
+  printf '쓰는 비서를 모두 적어 다시 실행하면 새 버전으로 바뀌어: %s service install <비서들>\n' "'$quoted/nunchi'"
 }
 
 main "$@"

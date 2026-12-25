@@ -19,7 +19,7 @@ trap '[ -z "$pid" ] || kill "$pid" 2>/dev/null || true; rm -rf "$work"' EXIT
 export NUNCHI_HOME=$work/home
 mkdir -m 700 "$NUNCHI_HOME"
 mkfifo "$work/out"
-"$bin" daemon >"$work/out" &
+RUST_LOG=info "$bin" daemon >"$work/out" &
 pid=$!
 exec 3<"$work/out"
 ready=

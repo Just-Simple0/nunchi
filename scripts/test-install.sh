@@ -98,7 +98,7 @@ run 0
 [ "$(find "$CASE/home" -type f)" = "$dir/nunchi" ] || broken "wrote other files"
 fetched "latest/download/$name.tar.gz"
 says "nunchi 9.9.9"
-says "export PATH=\"$dir:\$PATH\""
+says "export PATH='$dir':\"\$PATH\""
 says "service install"
 passed
 
@@ -276,6 +276,14 @@ run 0
 [ ! -L "$dir/nunchi" ] || broken "still a symlink"
 [ "$("$dir/nunchi")" = "nunchi 9.9.9" ] || broken "not replaced"
 [ "$(cat "$CASE/home/target")" = old ] || broken "wrote through the symlink"
+passed
+
+begin "prints a PATH line that is safe to paste"
+pack
+odd="$CASE/home/a\$HOME\`id\`\"b'c"
+run 0 NUNCHI_INSTALL_DIR="$odd"
+line=$(grep 'export PATH=' "$CASE/log")
+[ "$(PATH=/usr/bin:/bin /bin/sh -c "$line; command -v nunchi")" = "$odd/nunchi" ] || broken "the line names another directory"
 passed
 
 begin "refuses an absolute path in the archive"
