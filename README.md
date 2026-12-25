@@ -43,7 +43,7 @@ unset NUNCHI_HOME
 ```
 
 ## 비서 연결하기
-설정은 `~/.nunchi/config.toml`에 써. 파일이 없으면 `echo`만 떠. 비서마다 경로를 하나 고르고, 설정을 바꾸면 데몬을 다시 시작해. 공식 경로는 그 비서의 서버(`serve`)도 함께 다시 시작해야 해. `nunchi service`로 켰다면 같은 `install` 명령을 다시 실행하면 돼. 포트를 바꿀 때는 [pickle-inbox.md](docs/providers/pickle-inbox.md)를 먼저 봐.
+설정은 `~/.nunchi/config.toml`에 써. 파일이 없으면 `echo`만 떠. 비서마다 경로를 하나 고르고, 설정을 바꾸면 데몬을 다시 시작해. 공식 경로는 그 비서의 서버(`serve`)도 함께 다시 시작해야 해. `nunchi service`로 켰다면 같은 `install` 명령을 다시 실행하면 돼. 포트를 바꿀 때는 [pickle-inbox.md](docs/providers/pickle-inbox.md)를, Slack으로 옮길 때는 [slack.md](docs/providers/slack.md)를 먼저 봐.
 
 | 비서 | 경로 | 준비할 것 | 답이 오는 때 | 문서 |
 |---|---|---|---|---|
@@ -55,7 +55,7 @@ unset NUNCHI_HOME
 
 Pickle의 비공개 경로는 [pickle.md](docs/providers/pickle.md)에 있지만 지금은 새로 로그인할 수 없어.
 
-Muse와 Pickle의 비공개 경로에서는 계정 정지나 경고로 보이는 신호를 받으면 nunchi가 그 경로를 꺼. 다시 켜려면 네가 터미널에서 확인해야 해. 다만 차단을 파일에 저장하지 못했으면(`not persisted`로 표시돼) 데몬을 다시 시작할 때 풀리니, 재시작하기 전에 계정부터 확인해([#28](https://github.com/Just-Simple0/nunchi/issues/28)). 공식 경로와 Slack에는 이런 자동 차단이 없으니 비서 앱의 알림을 직접 확인해. 경로 상태는 데몬이 떠 있을 때 `nunchi route list`로 봐.
+Muse와 Pickle의 비공개 경로에서는 계정 정지나 경고로 보이는 신호를 받으면 nunchi가 그 경로를 꺼. 다시 켜려면 네가 터미널에서 확인해야 해. 다만 차단을 파일에 저장하지 못했으면(`not persisted`로 표시돼) 데몬이 다시 시작되면 저절로 풀리니, 이 표시를 보면 바로 계정부터 확인해([#28](https://github.com/Just-Simple0/nunchi/issues/28)). 공식 경로와 Slack에는 이런 자동 차단이 없으니 비서 앱의 알림을 직접 확인해. 경로 상태는 데몬이 떠 있을 때 `nunchi route list`로 봐.
 
 ## MCP로 쓰기
 Claude Code에는 이렇게 등록해. 경로는 네 실행 파일의 절대 경로로 바꿔.
