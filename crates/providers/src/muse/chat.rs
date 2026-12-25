@@ -69,7 +69,8 @@ async fn since(
     if !reached {
         match history(rpc, 100).await {
             Ok(mut wide) => {
-                reached = !starts_after(&wide, cursor);
+                // An empty reply says nothing about the span.
+                reached = !wide.is_empty() && !starts_after(&wide, cursor);
                 wide.retain(|(seq, _)| *seq > cursor);
                 merge(&mut events, wide);
             }
@@ -347,8 +348,36 @@ fn before_first(events: &Events, cursor: u64) -> u64 {
     events.first().map_or(cursor, |(seq, _)| seq - 1)
 }
 
-/// Fails with a block at the oldest warning. The cursor then moves past any events `missed`
-/// before it, so they are noted here.
+/// A warning found after events that nunchi may not have read.
+pub struct WarningAfterGap {
+    word: &'static str,
+    key: String,
+    seq: u64,
+    note: ProviderEvent,
+}
+
+impl WarningAfterGap {
+    /// Notes the gap and moves the cursor up to the warning, which only the recorded block
+    /// moves past. If that is refused the route is still blocked, and the cursor stays.
+    pub async fn block(self, sink: &mut TaskEvents<'_>) -> ProviderError {
+        let Self {
+            word,
+            key,
+            seq,
+            note,
+        } = self;
+        match advance(sink, &key, seq - 1, Some(note)).await {
+            Ok(()) => sink.hub.state().block_at(word, &key, seq.to_string()),
+            Err(_) => ProviderError::Blocked {
+                reason: word.into(),
+            },
+        }
+    }
+}
+
+/// Fails with a block at the oldest warning. Events `missed` before it are left to be noted in
+/// [`TaskEvents::gap`]: waiting for the ledger here could run into the task's deadline, which
+/// would drop the block.
 fn check_pushes(
     events: &Events,
     sink: &mut TaskEvents<'_>,
@@ -358,9 +387,16 @@ fn check_pushes(
     let Some((seq, word)) = warning(events) else {
         return Ok(());
     };
-    if let Some(event) = notice(0, false, missed) {
-        // A notice that cannot be recorded must not hide the block.
-        let _ = sink.emit(event);
+    if let Some(note) = notice(0, false, missed) {
+        sink.gap = Some(WarningAfterGap {
+            word,
+            key: key.into(),
+            seq,
+            note,
+        });
+        return Err(ProviderError::Blocked {
+            reason: word.into(),
+        });
     }
     Err(sink.hub.state().block_at(word, key, seq.to_string()))
 }

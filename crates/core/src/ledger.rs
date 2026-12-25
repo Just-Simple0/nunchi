@@ -208,7 +208,8 @@ impl Ledger {
         write: Option<(&str, &str, &str)>,
     ) -> Result<Task> {
         let mut conn = self.lock();
-        let tx = conn.transaction()?;
+        // A read that turns into a write is refused at once while another connection writes.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current =
             load_task(&tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
         let task = Self::append(&tx, current, event, now_ms())?;

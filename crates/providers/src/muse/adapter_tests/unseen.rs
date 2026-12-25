@@ -46,6 +46,7 @@ type Wide = fn(&[Value]) -> (i32, Value);
 const FULL: Wide = |log| newest(log, 100);
 const CUT: Wide = |log| newest(log, 30);
 const REFUSED: Wide = |_| (400, json!({}));
+const EMPTY: Wide = |_| (200, history(json!([])));
 // Also closes the connection.
 const OVERSIZED: Wide = |_| (200, Value::String("a".repeat(4 * 1024 * 1024)));
 
@@ -120,7 +121,13 @@ async fn wider_read_that_reaches_the_cursor_leaves_no_doubt() {
 
 #[tokio::test]
 async fn unread_span_is_noted_once_and_the_task_is_sent() {
-    for (wide, count) in [(FULL, 100), (CUT, 30), (REFUSED, 30), (OVERSIZED, 30)] {
+    for (wide, count) in [
+        (FULL, 100),
+        (CUT, 30),
+        (REFUSED, 30),
+        (EMPTY, 30),
+        (OVERSIZED, 30),
+    ] {
         let rig = Rig::new("").await;
         start_at(&rig, "1");
         let mut log: Vec<_> = (1..=200).map(|seq| message(seq, "secret-answer")).collect();
@@ -193,25 +200,55 @@ async fn skipped_numbers_never_stop_a_task() {
 
 #[tokio::test]
 async fn unread_span_while_waiting_is_noted_once_and_stops_nothing() {
+    for wide in [REFUSED, EMPTY] {
+        let rig = Rig::new("").await;
+        let mut log = Vec::new();
+        let done = rig
+            .run(|path, b| match path {
+                "/chat/history?limit=30" => newest(&log, 30),
+                "/chat/history?limit=100" => wide(&log),
+                "/chat/stream" => {
+                    // Other events: what is typed in the app during a task is recorded on purpose.
+                    log.extend((1..=149).map(|seq| json!({"seq":seq,"event_name":"tool"})));
+                    log.push(message(150, "ok"));
+                    normal(path, b)
+                }
+                _ => normal(path, b),
+            })
+            .await;
+        assert_eq!(done.result.as_deref(), Some("ok"), "{:?}", done.error);
+        sends(&rig, &mut log, wide).await;
+        let notes = notices(&rig).await;
+        assert!(notes.len() == 1 && notes[0].contains(MAY_MISS), "{notes:?}");
+    }
+}
+
+#[tokio::test]
+async fn count_while_waiting_is_a_lower_bound_if_the_wider_read_is_empty() {
     let rig = Rig::new("").await;
-    let mut log = Vec::new();
+    start_at(&rig, "10");
+    let mut log: Vec<_> = (1..=13).map(|seq| message(seq, "secret-answer")).collect();
+    // Unfinished when the task is sent, and out of the window before it is seen complete.
+    log[10]["status"] = "".into();
     let done = rig
         .run(|path, b| match path {
+            "/chat/history?limit=1" => newest(&log, 1),
             "/chat/history?limit=30" => newest(&log, 30),
-            "/chat/history?limit=100" => REFUSED(&log),
+            "/chat/history?limit=100" => EMPTY(&log),
             "/chat/stream" => {
-                // Other events: what is typed in the app during a task is recorded on purpose.
-                log.extend((1..=149).map(|seq| json!({"seq":seq,"event_name":"tool"})));
-                log.push(message(150, "ok"));
+                log.extend((14..=40).map(|seq| json!({"seq":seq,"event_name":"tool"})));
+                log.push(message(41, "ok"));
                 normal(path, b)
             }
             _ => normal(path, b),
         })
         .await;
     assert_eq!(done.result.as_deref(), Some("ok"), "{:?}", done.error);
-    sends(&rig, &mut log, REFUSED).await;
     let notes = notices(&rig).await;
-    assert!(notes.len() == 1 && notes[0].contains(MAY_MISS), "{notes:?}");
+    assert!(
+        notes.len() == 1 && notes[0].contains("적어도 2건"),
+        "{notes:?}"
+    );
 }
 
 #[tokio::test]
@@ -254,6 +291,17 @@ async fn account_refusal_of_the_wider_read_still_blocks() {
     let mut log: Vec<_> = (1..=200).map(typed).collect();
     let block = blocks(&rig, &mut log, |_| (403, json!({}))).await;
     assert_eq!(block.reason, "forbidden: HTTP 403");
+}
+
+#[tokio::test]
+async fn warning_already_read_outranks_an_account_refusal_of_the_wider_read() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "1");
+    let mut log: Vec<_> = (1..=200).map(typed).collect();
+    log[189] = push(190, "warning secret-notice");
+    let block = blocks(&rig, &mut log, |_| (403, json!({}))).await;
+    assert_eq!(block.reason, "warning");
+    assert_eq!(cursor(&rig), "1", "the span is still to be checked");
 }
 
 #[tokio::test]
@@ -341,6 +389,44 @@ async fn refused_notice_before_sending_leaves_the_span_for_the_next_task() {
     db.execute_batch("DROP TRIGGER refuse").unwrap();
     sends(&rig, &mut log, REFUSED).await;
     assert_eq!(notices(&rig).await.len(), 1);
+}
+
+#[tokio::test]
+async fn refused_notice_or_cursor_before_a_warning_still_blocks_and_stores_neither() {
+    for refuse_cursor in [false, true] {
+        let rig = Rig::new("").await;
+        start_at(&rig, "1");
+        let mut log: Vec<_> = (1..=200).map(typed).collect();
+        log[189] = push(190, "warning secret-notice");
+        let db = if refuse_cursor {
+            let db = Connection::open(ledger_path(rig.home.path())).unwrap();
+            db.execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON provider_state WHEN NEW.value='189'
+                 BEGIN SELECT RAISE(ABORT,'cursor refused'); END;",
+            )
+            .unwrap();
+            db
+        } else {
+            refuse_notices(&rig)
+        };
+        let block = blocks(&rig, &mut log, REFUSED).await;
+        assert_eq!(
+            (block.reason.as_str(), cursor(&rig).as_str()),
+            ("warning", "1")
+        );
+        assert!(notices(&rig).await.is_empty());
+        db.execute_batch("DROP TRIGGER refuse").unwrap();
+        enable(&rig, block).await;
+        // The warning was never passed, so it blocks once more, now with the notice.
+        let block = blocks(&rig, &mut log, REFUSED).await;
+        assert_eq!(
+            (block.reason.as_str(), cursor(&rig).as_str()),
+            ("warning", "190")
+        );
+        enable(&rig, block).await;
+        sends(&rig, &mut log, REFUSED).await;
+        assert_eq!(notices(&rig).await.len(), 1);
+    }
 }
 
 #[tokio::test]

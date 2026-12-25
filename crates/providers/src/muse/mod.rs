@@ -92,6 +92,11 @@ impl Provider for Muse {
         {
             self.latch.raise(reason);
         }
+        // The latch already stops the next task, so it need not wait for the ledger.
+        drop(session);
+        if let Some(gap) = events.gap.take() {
+            return Err(gap.block(&mut events).await);
+        }
         outcome
     }
 
