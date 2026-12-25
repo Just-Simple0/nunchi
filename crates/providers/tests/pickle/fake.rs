@@ -6,10 +6,12 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use futures_util::{StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -38,6 +40,19 @@ impl Failure {
     }
 }
 
+/// What a delta request gets instead of a delta.
+pub enum Fault {
+    Refused(Failure),
+    /// [`READABLE`], then the connection closes before the announced length.
+    Cut(StatusCode),
+    /// [`READABLE`], padded past the 16 MiB the adapter reads.
+    Huge(StatusCode),
+}
+
+/// On a 401 this would mean "log in again" instead of a block, so a test can tell whether
+/// the part that arrived was used.
+const READABLE: &str = r#"{"detail":"session_not_found"}"#;
+
 #[derive(Default)]
 pub struct Backend {
     pub script: VecDeque<Step>,
@@ -48,6 +63,8 @@ pub struct Backend {
     pub unauthorised: usize,
     pub fail_refresh: Option<Failure>,
     pub fail_post: Option<Failure>,
+    /// Used up one by one by the delta requests after a posted prompt.
+    pub delta_faults: VecDeque<Fault>,
     pub messages: Vec<Value>,
     pub card_states: Vec<Value>,
     /// Replaces the rooms `/api/sync` lists (a DM and the character room).
@@ -103,6 +120,15 @@ fn fail(failure: &Failure) -> Response {
         .into_response()
 }
 
+fn cut_body() -> Body {
+    let chunks = [Ok(READABLE), Err(std::io::Error::other("cut"))];
+    // The server flushes what it has when the stream yields, so the start always arrives.
+    Body::from_stream(stream::iter(chunks).then(|chunk| async {
+        tokio::task::yield_now().await;
+        chunk
+    }))
+}
+
 fn authorised(backend: &mut Backend, headers: &HeaderMap) -> bool {
     let expected = format!("Bearer fake-jwt-{}", backend.refresh_tokens.len());
     let ok = headers
@@ -153,6 +179,19 @@ async fn delta(
     authorised(&mut backend, &headers);
     if query.limit == Some(1) && query.after_seq == 0 {
         return Json(json!({"head_seq": HEAD_SEQ, "items": []})).into_response();
+    }
+    if backend.posted
+        && let Some(fault) = backend.delta_faults.pop_front()
+    {
+        return match fault {
+            Fault::Refused(failure) => fail(&failure),
+            Fault::Cut(status) => {
+                (status, [(header::CONTENT_LENGTH, "100")], cut_body()).into_response()
+            }
+            Fault::Huge(status) => {
+                (status, READABLE.to_owned() + &" ".repeat(16 << 20)).into_response()
+            }
+        };
     }
     if backend.posted {
         match backend.script.pop_front() {

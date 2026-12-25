@@ -13,6 +13,11 @@ use tokio::{
     net::UnixListener,
 };
 
+/// What a daemon of this protocol version answered before it knew `disable_route`.
+const OLDER_DAEMON: &str = "malformed request: unknown variant `disable_route`, expected one of \
+    `agents`, `ask`, `status`, `wait`, `history`, `inbox`, `approvals`, `routes`, `enable_route` \
+    at line 1 column 21";
+
 #[tokio::test]
 async fn route_login_retries_stopping_old_and_closed_daemon() {
     let dir = tempfile::tempdir().unwrap();
@@ -21,7 +26,7 @@ async fn route_login_retries_stopping_old_and_closed_daemon() {
     let server = async move {
         for message in [
             Some(Error::ShuttingDown.to_string()),
-            Some("malformed request: unknown op".into()),
+            Some(OLDER_DAEMON.into()),
             None,
         ] {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -30,6 +35,10 @@ async fn route_login_retries_stopping_old_and_closed_daemon() {
                 .read_line(&mut line)
                 .await
                 .unwrap();
+            assert!(
+                !ledger_path(home).exists(),
+                "a second writer opened the ledger while a daemon still answered"
+            );
             if let Some(message) = message {
                 let reply = serde_json::json!({"v":PROTOCOL_VERSION,"body":Reply::Error(message)});
                 stream
@@ -40,8 +49,13 @@ async fn route_login_retries_stopping_old_and_closed_daemon() {
         }
     };
     let scenario = async {
-        let (result, ()) = tokio::join!(block_login(home, "demo", "warning"), server);
-        assert_eq!(result.unwrap(), BlockSource::Ledger);
+        let login = block_login(home, "demo", "warning");
+        tokio::pin!(login);
+        tokio::select! {
+            result = &mut login => panic!("gave up while a daemon still answered: {result:?}"),
+            () = server => {}
+        }
+        assert_eq!(login.await.unwrap(), BlockSource::Ledger);
         let ledger = Ledger::open(&ledger_path(home)).unwrap();
         assert_eq!(
             ledger

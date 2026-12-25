@@ -18,7 +18,7 @@ use nunchi_core::config::Config;
 use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, MAX_WAIT, Server};
 use nunchi_core::ledger::Ledger;
-use nunchi_core::model::{HistoryQuery, Task};
+use nunchi_core::model::{HistoryQuery, Task, TaskState};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
 
@@ -61,7 +61,7 @@ enum Command {
     Dots(dots::Command),
     /// List the agents the daemon can reach
     Agents,
-    /// Send a task to an agent
+    /// Send a task to an agent. With --wait, exits like `wait`
     Ask {
         agent: String,
         prompt: String,
@@ -74,7 +74,8 @@ enum Command {
     },
     /// Show a task's current state
     Status { task_id: String },
-    /// Wait for a task to finish
+    /// Wait for a task to finish. Exits 0 if it completed, 1 if it failed, 3 if it is still
+    /// unfinished when the time runs out
     Wait {
         task_id: String,
         /// Seconds to wait before reporting the current state
@@ -130,7 +131,7 @@ async fn main() -> ExitCode {
         Err(err) => (None, Err(err)),
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             let text = format!("{err:#}");
             eprintln!("nunchi: {}", terminal_text(&text));
@@ -167,10 +168,10 @@ fn start_job(command: &Command) -> anyhow::Result<Option<Log>> {
     Ok(Some(log))
 }
 
-async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<()> {
+async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
     let home = nunchi_core::home_dir()?;
     let client = Client::new(nunchi_core::socket_path(&home));
-    match cli.command {
+    let outcome: anyhow::Result<()> = match cli.command {
         Command::Daemon { .. } => daemon(&home, log).await,
         Command::Service(command) => {
             tokio::task::spawn_blocking(move || service::run(command, &home)).await?
@@ -222,23 +223,23 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<()> {
             timeout,
         } => {
             let task = client.ask(&agent, &prompt).await.map_err(ask_failed)?;
-            let task = if wait {
-                wait_for_task(Duration::from_secs(timeout), |slice| {
-                    client.wait(&task.id, slice)
-                })
-                .await
-                .with_context(|| {
-                    format!(
-                        "task {id} was submitted, but waiting for it failed; do not ask again, \
-                         check it with `nunchi wait {id}`",
-                        id = task.id
-                    )
-                })?
-            } else {
-                task
-            };
+            if !wait {
+                print_task(&task);
+                return Ok(ExitCode::SUCCESS);
+            }
+            let task = wait_for_task(Duration::from_secs(timeout), |slice| {
+                client.wait(&task.id, slice)
+            })
+            .await
+            .with_context(|| {
+                format!(
+                    "task {id} was submitted, but waiting for it failed; do not ask again, \
+                     check it with `nunchi wait {id}`",
+                    id = task.id
+                )
+            })?;
             print_task(&task);
-            Ok(())
+            return Ok(waited(task.state));
         }
         Command::Status { task_id } => {
             print_task(&client.status(&task_id).await?);
@@ -250,7 +251,7 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<()> {
             })
             .await?;
             print_task(&task);
-            Ok(())
+            return Ok(waited(task.state));
         }
         Command::History {
             agent,
@@ -305,6 +306,20 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<()> {
             }
         }
         Command::Logout { agent } => Ok(nunchi_providers::logout(&agent, &home).await?),
+    };
+    outcome.map(|()| ExitCode::SUCCESS)
+}
+
+/// The exit code after waiting for a task that is now in `state`. Clap exits with 2 on a usage
+/// error, so an unfinished task gets 3.
+fn waited(state: TaskState) -> ExitCode {
+    match state {
+        TaskState::Completed => ExitCode::SUCCESS,
+        TaskState::Failed => ExitCode::FAILURE,
+        TaskState::Submitted
+        | TaskState::Working
+        | TaskState::InputRequired
+        | TaskState::AwaitingApproval => ExitCode::from(3),
     }
 }
 
@@ -441,7 +456,6 @@ fn terminal_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use nunchi_core::model::TaskState;
 
     #[test]
     fn web_picks_a_free_port_unless_one_is_given() {

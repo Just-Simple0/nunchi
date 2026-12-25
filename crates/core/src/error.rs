@@ -52,8 +52,18 @@ pub enum Error {
     RequestTooLarge(usize),
     /// The daemon answered in another version. A daemon refuses a request of a version other
     /// than its own before running it, and every later version has to keep doing so.
-    #[error("protocol: daemon speaks protocol {daemon}, this client speaks {client}")]
+    #[error(
+        "protocol: daemon speaks protocol {daemon}, this client speaks {client}; \
+         restart the daemon with the same build as this client"
+    )]
     VersionMismatch { daemon: u32, client: u32 },
+    /// The daemon speaks this protocol version but refused the request before running it: it
+    /// does not know the request or one of its fields, as an older build does not.
+    #[error(
+        "the daemon is another build and does not know this request; \
+         restart the daemon with the same build as this client"
+    )]
+    DaemonOutdated,
     #[error("{0}")]
     Remote(String),
     #[error("config: {0}")]
