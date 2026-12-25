@@ -34,7 +34,8 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 gh auth login   # 처음 한 번만
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
-  --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml
+  --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.1.0   # 받은 버전으로 바꿔
 ```
 
 이 확인도 코드가 안전하다는 뜻은 아니야. 어디서 어떤 커밋으로 빌드했는지만 알려 줘.

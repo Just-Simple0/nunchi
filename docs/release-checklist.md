@@ -81,7 +81,7 @@ echo "audit exit $?"
    ```bash
    commit=<3번에서 적어 둔 커밋>
    cd "$(mktemp -d)"
-   [ "$(gh api repos/Just-Simple0/nunchi/commits/v0.1.0 --jq .sha)" = "$commit" ] && echo "태그 그대로" || echo "태그가 달라. 멈춰"
+   [ "$(git ls-remote https://github.com/Just-Simple0/nunchi refs/tags/v0.1.0 | cut -f1)" = "$commit" ] && echo "태그 그대로" || echo "태그가 달라. 멈춰"
    gh release download v0.1.0 --repo Just-Simple0/nunchi
    shasum -a 256 -c SHA256SUMS
    for f in *.tar.gz SHA256SUMS; do
