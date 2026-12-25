@@ -81,7 +81,7 @@ async fn confirmed_block_during_keychain_read_prevents_upgrade_and_post() {
                 assert_eq!(
                     route.disabled.unwrap().source,
                     if memory {
-                        BlockSource::Memory
+                        BlockSource::Marker
                     } else {
                         BlockSource::Ledger
                     }

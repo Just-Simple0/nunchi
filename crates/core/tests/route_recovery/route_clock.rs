@@ -48,7 +48,7 @@ async fn identical_promotion_keeps_confirmation_after_future_enable() {
                 .unwrap()
         };
         let memory = report().await;
-        assert_eq!(memory.source, BlockSource::Memory);
+        assert_eq!(memory.source, BlockSource::Marker);
         assert_eq!(memory.reason, "blocked: suspend");
         assert!(matches!(
             hub.submit("private", "blocked").await,
@@ -76,7 +76,7 @@ async fn identical_promotion_keeps_confirmation_after_future_enable() {
         )
         .unwrap();
         let first = report().await;
-        assert_eq!(first.source, BlockSource::Memory);
+        assert_eq!(first.source, BlockSource::Marker);
         hub.enable_route("private", first.changed_ms, first.confirm.clone())
             .await
             .unwrap();

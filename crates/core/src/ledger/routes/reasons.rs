@@ -22,19 +22,27 @@ pub(super) struct Reasons {
 }
 
 impl Reasons {
-    pub fn single(raw: &str) -> Self {
-        let mut list = Self {
+    pub fn empty() -> Self {
+        Self {
             v: 2,
             reasons: Vec::new(),
             hidden: BTreeSet::new(),
-        };
+        }
+    }
+
+    fn single(raw: &str) -> Self {
+        let mut list = Self::empty();
         list.insert(raw);
         list
     }
 
+    pub fn is_valid(&self) -> bool {
+        self.v == 2 && !self.reasons.is_empty()
+    }
+
     pub fn decode(raw: &str) -> Self {
         match serde_json::from_str::<Self>(raw) {
-            Ok(list) if list.v == 2 && !list.reasons.is_empty() => list,
+            Ok(list) if list.is_valid() => list,
             // The previous format was plain text. Separators in it are not metadata.
             _ => Self::single(raw),
         }

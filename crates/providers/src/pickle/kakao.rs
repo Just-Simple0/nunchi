@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
+use super::api::read_body;
 use super::handler::Swap;
 use super::session::Session;
 use crate::LoginError;
@@ -104,9 +105,10 @@ pub(crate) async fn login(session: &Session, home: &Path) -> Result<Value, Login
             response.status()
         )));
     }
-    let tokens: Value = response
-        .json()
+    let body = read_body(response)
         .await
+        .map_err(|_| failed("the Kakao token answer broke off or is larger than 16 MiB"))?;
+    let tokens: Value = serde_json::from_slice(&body)
         .map_err(|_| failed("Kakao token exchange returned no JSON"))?;
     let id_token = tokens
         .get("id_token")

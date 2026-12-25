@@ -83,13 +83,17 @@ oheasy `skills/oheasy/references/protocol.md`에는 Pickle만 나와. Muse 프�
   3. `poll_interval_secs`(기본 20초, 연결이 무거움)마다 `history(limit=30)`를 읽고 기준 seq 뒤의 이벤트를 처리해.
 - 답 판정(oheasy `classify`)
   - `message.user`: 에코야. 내 `message_id`면 버리고, 그 밖의 것(앱에서 직접 보낸 글)은 `Progress("[앱에서 보낸 글] …")`로 남겨.
-  - `message.assistant`이면서 `message_id == reply_to_message_id`: 뮤즈가 먼저 보낸 알림이라 답이 아니야. Progress로만 남겨.
+  - `message.assistant`이면서 `message_id == reply_to_message_id`: 뮤즈가 먼저 보낸 알림이라 답이 아니야. 작업을 보낸 뒤에 온 것만 Progress로 남겨.
   - `message.assistant`이면서 `status`가 비어 있음: 아직 쓰는 중이야. 커서를 옮기지 않고 다음 polling에서 다시 봐.
   - `message.assistant`이면서 `status`가 있음: 완결된 답이야. 모아 둬.
 - 완료: 완결된 답이 있고, 열린 승인이 없고, `quiet_secs`(기본 30초) 동안 새 이벤트가 없으면 `Reply(합친 답)`. 예고성 답("만들고 있어")은 Pickle의 `still_working` 규칙을 그대로 써.
   `reply_to_message_id`가 내 `message_id`를 가리키는지는 실계정에서 확인해. 가리킨다면 짝짓기에 쓰고, 아니면 순서로 짝지어.
 - 전체 상한 `max_wait_secs`(기본 30분, 영상 생성 같은 긴 작업이 있어서 설정 가능). 넘으면 `Failed("timeout")`.
-  늦은 답은 Pickle처럼 다음 작업이 `[이전 작업의 늦은 답]` Progress로 남겨.
+- **보내기 전의 메시지(#67):** 지난번 확인 뒤부터 작업을 보내기 전까지 시작된 비서 메시지는 뮤즈가 먼저 보낸 글까지 포함해 개수만 Progress로 남기고, 내용은 저장하지 않아.
+  이전 작업의 늦은 답인지 앱에서 나눈 대화인지 nunchi가 구분할 수 없어서야. 늦은 답은 Muse 앱에서 봐.
+  보낼 때 뮤즈가 아직 쓰고 있던 메시지는 완결된 뒤에 세. 그래서 한 작업에 이 알림이 여러 번 남을 수 있고, 매번 새로 확인한 개수만 적어.
+  이력은 한 번에 30개까지만 읽어. 그 앞에 놓친 이벤트가 있을 수 있으면 "적어도 N건"으로 적어.
+  뮤즈가 먼저 보낸 글의 정지 단어 검사는 그대로 해. 걸리면 경로를 끄고, 사유에는 찾은 단어만 남겨. 이때는 개수를 남기지 않아.
 - 파일: 답에 딸린 `sandbox://workspace/…` 주소는 답 끝에 목록으로만 적어. 내려받기(`/media/raw/workspace/…`)는 이번 범위가 아니야. 그래서 `files=false`야.
 - 응답 본문은 신뢰할 수 없는 데이터야. 제어문자를 지우고 토큰을 가린 뒤 원장에 써. MCP로 내보낼 때는 기존 울타리(fence)를 거쳐.
 - 최종 답을 포함해 이벤트 하나의 텍스트는 256 KiB까지야. 진행 알림과 승인 요청·해제는 한 작업에서 합계 8 MiB, 2,048건까지야.
@@ -130,8 +134,8 @@ oheasy가 분류하는 오류는 `login_required`(401), `forbidden`(403), `unaut
 | CAPTCHA나 추가 인증 요구(체크포인트 페이지) | 로그인 차단 | 경로를 끄고 사람이 확인 |
 | 와이어 형식 깨짐(protobuf 해석 실패, `chat_events` 없음) | 프로토콜 깨짐 | 작업 실패. 1일 안에 복구하지 못하면 사람이 전환 결정(`docs/plan.md` 규칙 3) |
 
-- 로그인 차단은 범용 `disable_route` IPC로 데몬에 알려. 데몬은 작업 차단과 같은 원장 연결을 쓰고, 기록 실패 시 메모리에서 막아.
-  데몬이 없을 때만 CLI가 `daemon.lock`을 잡고 기록해. `disable_route`는 차단만 할 수 있어.
+- 로그인 차단은 범용 `disable_route` IPC로 데몬에 알려. 데몬은 작업 차단과 같은 원장 연결을 써.
+  데몬이 없을 때만 CLI가 `daemon.lock`을 잡고 기록해. 어느 쪽이든 원장에 쓰지 못하면 표식 파일에 써(`pickle.md` 5절). 표식 파일도 쓰지 못하면 데몬은 메모리에서만 막아서 재시작하면 사라질 수 있고, CLI는 `block was not recorded` 오류로 끝나. `disable_route`는 차단만 할 수 있어.
   다시 켜려면 데몬 실행 중에 사람이 `nunchi route enable muse`로 사유를 확인하고 TTY에서 `yes`를 입력해.
 - JSON 키의 값이 false, null, 0, 빈 문자열·배열·객체면 그 키만으로 차단하지 않아. 문자열 값의 정지 단어는 검사해.
 - 403을 fail-closed로 두면 UA나 헤더 불일치 같은 오탐이 있을 수 있어. 그래도 놓치면 계정이 위험하니 끄는 쪽을 택해.
@@ -166,7 +170,7 @@ transport = "private"
   `nunchi ask --wait muse`가 약 65초 만에 completed, 답 `확인`을 받았고, OMO MCP `send_task` → `get_result`도 약 63초 만에 completed였어.
   원장에는 두 작업 모두 submitted → delivered → reply가 남았고, 경로는 계속 enabled였어. 증거는 `.omo/evidence/p3-muse-live.txt`야.
 - **재확인(2026-12-22, `f83e8f6`):** CodeAnt 반영으로 응답 분류가 엄격해진 뒤 `nunchi ask --wait muse`를 1회 다시 돌려 약 69초 만에 completed, 답 `확인`을 받았어.
-  VM이 깨어나며 서버 키가 바뀌어 회전 Progress(옛·새 지문 16자)가 한 번 남았고, 뮤즈가 먼저 보낸 글은 `[이전 작업의 늦은 답]` Progress로 기록돼 이번 답과 섞이지 않았어.
+  VM이 깨어나며 서버 키가 바뀌어 회전 Progress(옛·새 지문 16자)가 한 번 남았고, 뮤즈가 먼저 보낸 글은 Progress로 기록돼 이번 답과 섞이지 않았어(그때는 내용까지 저장했고, #67부터는 개수만 남겨).
   같은 문장을 CLI·MCP로 두 번 보낸 1차 검증에서 뮤즈가 두 번 실행한 점은 중복 방지 후속 이슈 #34로 남겼어.
   아직 확인하지 못한 것: 정지·경고 응답의 실제 모양, `reply_to_message_id` 짝짓기, hatch 토큰 실제 수명, wake 응답 모양, 승인 목록 모양,
   열린 승인 중 채팅 해석. 이 항목들이 확인되기 전까지 6절의 fail-closed 분류와 5절의 "열린 승인이 있으면 보내지 않음" 규칙을 유지해.

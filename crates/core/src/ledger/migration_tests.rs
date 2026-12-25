@@ -15,6 +15,56 @@ fn refuses_a_future_ledger_version() {
     ));
 }
 
+/// A ledger as the first release left it: a finished task with its events.
+const V1_ROWS: &str = "
+INSERT INTO tasks VALUES ('t-1', 'alpha', '맛집 찾아줘', 'completed', '식당 세 곳', NULL, 10, 20);
+INSERT INTO events (task_id, kind, text, ts_ms) VALUES
+    ('t-1', 'submitted', '맛집 찾아줘', 10), ('t-1', 'reply', '식당 세 곳', 20);
+PRAGMA user_version=1;
+";
+
+#[test]
+fn v1_ledger_upgrades_with_its_tasks_and_searchable_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!("{SCHEMA_V1}{V1_ROWS}"))
+        .unwrap();
+
+    let ledger = Ledger::open(&path).unwrap();
+    let version: u32 = ledger
+        .lock()
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version as usize, MIGRATIONS.len());
+    let task = ledger.task("t-1").unwrap().unwrap();
+    assert_eq!(
+        (task.agent.as_str(), task.state, task.result.as_deref()),
+        ("alpha", TaskState::Completed, Some("식당 세 곳"))
+    );
+    assert_eq!((task.created_ms, task.updated_ms), (10, 20));
+    let found = ledger
+        .history(&HistoryQuery {
+            search: Some("식당 세".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (found[0].seq, found[0].kind, found[0].ts_ms),
+        (2, EventKind::Reply, 20)
+    );
+    // The tables later versions added work on the upgraded file.
+    assert!(ledger.approvals(false).unwrap().is_empty());
+    ledger.set_provider_state("alpha", "cursor", "5").unwrap();
+    let next = ledger
+        .create_task_on("alpha", Transport::Local, "next")
+        .unwrap();
+    assert_eq!(ledger.task(&next.id).unwrap(), Some(next));
+}
+
 #[test]
 fn v3_index_collision_rolls_back_schema_and_preserves_v2_tasks() {
     let dir = tempfile::tempdir().unwrap();

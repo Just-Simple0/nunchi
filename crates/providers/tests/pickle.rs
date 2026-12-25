@@ -139,7 +139,7 @@ async fn unanswered_card_expires_and_fails_the_task() {
     assert_eq!(done.state, TaskState::Failed);
     assert_eq!(
         done.error.as_deref(),
-        Some("approval 11 was not answered within 20s")
+        Some("an approval was not answered within 20s")
     );
     assert_eq!(
         rig.hub.approvals(false).await.unwrap()[0].state,

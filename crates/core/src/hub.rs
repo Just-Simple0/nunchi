@@ -28,11 +28,12 @@ pub struct Hub {
     changed: Arc<watch::Sender<u64>>,
     shutdown: watch::Sender<()>,
     drivers: Mutex<JoinSet<()>>,
-    unrecorded_blocks: UnrecordedBlocks,
+    pub(crate) unrecorded_blocks: UnrecordedBlocks,
 }
 
-/// Blocks by agent and transport whose `disable_route` the ledger refused. Their submissions are rejected
-/// until a confirmed `enable_route` clears them or the daemon restarts.
+/// Blocks by agent and transport that the ledger refused to record. Their submissions are rejected
+/// until a confirmed `enable_route` clears them. A restart keeps the ones a marker file holds.
+/// Lock order: this map, then the ledger connection.
 pub(crate) type UnrecordedBlocks = Arc<Mutex<block::MemoryRoutes>>;
 
 impl Hub {
@@ -55,6 +56,13 @@ impl Hub {
             .collect();
         let ledger = ledger.with_pickup_limits(pickup_limits)?;
         ledger.sweep()?;
+        let mut blocks = block::MemoryRoutes::default();
+        for (id, provider) in &by_id {
+            let transport = provider.capabilities().transport;
+            if blocks.adopt(&ledger, id, transport) {
+                blocks.save(&ledger, id, transport, None);
+            }
+        }
         let (changed, _) = watch::channel(0);
         Ok(Self {
             ledger: Arc::new(ledger),
@@ -63,7 +71,7 @@ impl Hub {
             changed: Arc::new(changed),
             shutdown: watch::Sender::new(()),
             drivers: Mutex::new(JoinSet::new()),
-            unrecorded_blocks: UnrecordedBlocks::default(),
+            unrecorded_blocks: Arc::new(Mutex::new(blocks)),
         })
     }
 
@@ -93,11 +101,15 @@ impl Hub {
             .blocking(move |ledger| {
                 // Shutdown waits for this guard, so it must live until the insert finishes.
                 let _admission = admission;
-                if let Some(pending) = lock(&blocks).active.get(&(id.clone(), transport.as_str())) {
+                // Held until the insert finishes, so no block can land after this check.
+                let mut blocks = lock(&blocks);
+                if let Some(pending) = blocks.active.get(&(id.clone(), transport.as_str())) {
+                    let reason = pending.reason();
+                    blocks.save(ledger, &id, transport, None);
                     return Err(Error::RouteDisabled {
                         agent: id,
                         transport,
-                        reason: pending.reason(),
+                        reason,
                     });
                 }
                 ledger.submit(&id, (transport, inbox), &text)
@@ -255,6 +267,7 @@ impl Hub {
 
     /// A restart can reuse a lost memory block's timestamp. Check the identity
     /// returned before the person confirmed, never one fetched on their behalf.
+    /// The route stays blocked when its marker file cannot be removed.
     pub async fn enable_route(
         &self,
         agent: &str,
@@ -269,7 +282,7 @@ impl Hub {
         self.ledger
             .blocking(move |ledger| {
                 let mut blocks = lock(&blocks);
-                if let Some(pending) = blocks.active.get(&key) {
+                if let Some(pending) = blocks.active.get_mut(&key) {
                     if !pending.matches(transport, changed_ms, &confirm) {
                         return Err(Error::RouteNotConfirmed(key.0));
                     }
@@ -277,12 +290,25 @@ impl Hub {
                         if !ledger.enable_confirmed(&key.0, transport, (version, changed_ms))? {
                             return Err(Error::RouteNotConfirmed(key.0));
                         }
-                    } else {
-                        blocks.cleared.insert(key.clone(), changed_ms);
+                        // The row is enabled now, so a retry has only the marker left to clear.
+                        pending.covered = None;
                     }
+                    ledger.markers.remove(&key.0, transport)?;
+                    blocks.cleared.insert(key.clone(), changed_ms);
                     blocks.active.remove(&key);
-                } else if !ledger.enable_reviewed(&key.0, transport, (changed_ms, &confirm))? {
-                    return Err(Error::RouteNotConfirmed(key.0));
+                } else {
+                    let confirmed = ledger
+                        .pending_block(&key.0, transport)?
+                        .is_some_and(|block| block.matches(transport, changed_ms, &confirm));
+                    if !confirmed {
+                        return Err(Error::RouteNotConfirmed(key.0));
+                    }
+                    // A marker that outlived its recording would block the route again at the
+                    // next start. The row keeps the route blocked if this fails.
+                    ledger.markers.remove(&key.0, transport)?;
+                    if !ledger.enable_reviewed(&key.0, transport, (changed_ms, &confirm))? {
+                        return Err(Error::RouteNotConfirmed(key.0));
+                    }
                 }
                 Ok(())
             })
@@ -298,7 +324,7 @@ impl Hub {
         Ok(route)
     }
 
-    /// An in-memory block wins over the ledger; a ledger that cannot be read counts as blocked.
+    /// An unrecorded block wins over the ledger; a ledger that cannot be read counts as blocked.
     async fn effective_routes(&self, current: Vec<(String, Transport)>) -> Result<Vec<Route>> {
         let blocks = Arc::clone(&self.unrecorded_blocks);
         self.ledger
@@ -310,7 +336,7 @@ impl Hub {
                         let disabled = unrecorded
                             .active
                             .get(&(agent.clone(), transport.as_str()))
-                            .map(|pending| pending.render(BlockSource::Memory, transport))
+                            .map(|pending| pending.unrecorded(transport))
                             .or_else(|| stored_block(ledger, &agent, transport));
                         Route {
                             agent,

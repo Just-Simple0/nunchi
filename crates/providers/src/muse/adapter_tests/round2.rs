@@ -41,7 +41,7 @@ async fn login_block_uses_live_daemon_and_survives_refused_write() {
             assert_eq!(
                 block.map(|b| b.source),
                 Some(if refuse {
-                    BlockSource::Memory
+                    BlockSource::Marker
                 } else {
                     BlockSource::Ledger
                 }),
@@ -221,11 +221,13 @@ async fn each_vm_resumes_its_own_cursor_after_switch() {
         _=>normal(path,b)
     }).await;
     assert_eq!(returned.result.as_deref(), Some("back"));
+    let events = rig.events().await;
+    let notes = unstored(&events);
     assert!(
-        rig.events()
-            .await
-            .contains(&(EventKind::Progress, "[이전 작업의 늦은 답] late".into()))
+        notes.len() == 1 && notes[0].contains("비서 메시지 1건"),
+        "{events:?}"
     );
+    assert!(!events.iter().any(|(_, text)| text.contains("late")));
 }
 
 #[tokio::test]

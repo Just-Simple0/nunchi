@@ -1,6 +1,6 @@
 use super::{Client, Error, File, Path, Result, TryLockError};
 use crate::{
-    ledger::Ledger,
+    ledger::{Ledger, Markers},
     ledger_path,
     model::{BlockSource, Transport},
     prepare_home, socket_path,
@@ -53,6 +53,7 @@ pub async fn block_login(home: &Path, agent: &str, reason: &str) -> Result<Block
                     Error::Remote(_)
                     | Error::Protocol(_)
                     | Error::VersionMismatch { .. }
+                    | Error::DaemonOutdated
                     | Error::Io(_)
                     | Error::Connect(_),
                 ) => {
@@ -62,22 +63,25 @@ pub async fn block_login(home: &Path, agent: &str, reason: &str) -> Result<Block
                 Err(err) => return Err(err),
             }
             let (home, agent, reason) = (home.to_owned(), agent.to_owned(), reason.to_owned());
-            let recorded = tokio::task::spawn_blocking(move || -> Result<bool> {
+            let recorded = tokio::task::spawn_blocking(move || -> Result<Option<BlockSource>> {
                 prepare_home(&home)?;
                 let Some(_lock) = daemon_lock(&socket_path(&home))? else {
-                    return Ok(false);
+                    return Ok(None);
                 };
-                Ledger::open(&ledger_path(&home))?.disable_route(
-                    &agent,
-                    Transport::Private,
-                    &reason,
-                )?;
-                Ok(true)
+                let path = ledger_path(&home);
+                let recorded = Ledger::open(&path)
+                    .and_then(|ledger| ledger.disable_route(&agent, Transport::Private, &reason));
+                if let Err(err) = recorded {
+                    tracing::error!(agent, %err, "the ledger refused the route block; keeping it in a marker file");
+                    Markers::beside(&path).add(&agent, Transport::Private, &reason)?;
+                    return Ok(Some(BlockSource::Marker));
+                }
+                Ok(Some(BlockSource::Ledger))
             })
             .await
             .map_err(|_| Error::ShuttingDown)??;
-            if recorded {
-                return Ok(BlockSource::Ledger);
+            if let Some(source) = recorded {
+                return Ok(source);
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

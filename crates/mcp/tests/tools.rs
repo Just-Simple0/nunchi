@@ -26,6 +26,9 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+#[path = "tools/limits.rs"]
+mod limits;
+
 /// Only ends a test that hangs.
 const LIMIT: Duration = Duration::from_secs(60);
 /// The longest wait a tool allows; every wait here ends when the task does.
@@ -63,16 +66,17 @@ impl Provider for Payer {
         local(true)
     }
 
-    async fn send(&self, _task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+    async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        let key = format!("{} {}", SECRETS[0], task.id);
         sink.emit(ProviderEvent::Progress("receipt 987654".into()))?;
         sink.emit(ProviderEvent::Approval(ApprovalRequest {
-            key: SECRETS[0].into(),
+            key: key.clone(),
             kind: ApprovalKind::Card,
             question: format!("Pay with {} ({})?", SECRETS[1], SECRETS[2]),
             options: vec![SECRETS[3].into(), "decline".into()],
         }))?;
         sink.emit(ProviderEvent::ApprovalResolved {
-            key: SECRETS[0].into(),
+            key,
             outcome: ApprovalOutcome::Answered,
         })?;
         sink.emit(ProviderEvent::Reply("paid".into()))

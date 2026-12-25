@@ -1,4 +1,5 @@
-//! Runs the real CLI against a scripted daemon socket that drops, cuts or refuses replies.
+//! Runs the real CLI against a scripted daemon socket: lost, cut and refused replies, and the
+//! exit code for each task state.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -8,6 +9,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use nunchi_core::ledger::Ledger;
+use nunchi_core::model::{Task, TaskState};
 
 const BOUND: Duration = Duration::from_secs(60);
 const MAYBE_SUBMITTED: &str = "may have been submitted";
@@ -27,8 +29,7 @@ fn daemon(home: &Path, replies: Vec<String>) {
     });
 }
 
-/// Runs the CLI, expects it to fail with nothing on stdout, and returns its stderr.
-fn failure(home: &Path, args: &[&str]) -> String {
+fn run(home: &Path, args: &[&str]) -> Output {
     let child = Command::new(env!("CARGO_BIN_EXE_nunchi"))
         .args(args)
         .env("NUNCHI_HOME", home)
@@ -39,17 +40,25 @@ fn failure(home: &Path, args: &[&str]) -> String {
         .unwrap();
     let (done, output) = mpsc::channel::<std::io::Result<Output>>();
     std::thread::spawn(move || done.send(child.wait_with_output()));
-    let output = output.recv_timeout(BOUND).expect("nunchi hung").unwrap();
+    output.recv_timeout(BOUND).expect("nunchi hung").unwrap()
+}
+
+/// Runs the CLI, expects it to fail with nothing on stdout, and returns its stderr.
+fn failure(home: &Path, args: &[&str]) -> String {
+    let output = run(home, args);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
     String::from_utf8(output.stderr).unwrap()
 }
 
-fn task_reply() -> (String, String) {
+fn task() -> Task {
     let ledger = Ledger::open(Path::new(":memory:")).unwrap();
-    let task = ledger.create_task("echo", "hello").unwrap();
+    ledger.create_task("echo", "hello").unwrap()
+}
+
+fn reply(task: &Task) -> String {
     let reply = serde_json::json!({"v": 3, "body": {"type": "task", "data": task}});
-    (task.id, format!("{reply}\n"))
+    format!("{reply}\n")
 }
 
 fn refusal() -> String {
@@ -107,16 +116,60 @@ fn ask_does_not_warn_when_a_daemon_of_another_version_refuses() {
     let stderr = failure(home.path(), &["ask", "echo", "hello"]);
     assert_eq!(
         stderr,
-        "nunchi: protocol: daemon speaks protocol 2, this client speaks 3\n"
+        "nunchi: protocol: daemon speaks protocol 2, this client speaks 3; \
+         restart the daemon with the same build as this client\n"
     );
+}
+
+#[test]
+fn waiting_exits_zero_only_for_a_completed_task() {
+    for (state, code) in [
+        (TaskState::Completed, 0),
+        (TaskState::Failed, 1),
+        (TaskState::Submitted, 3),
+        (TaskState::Working, 3),
+        (TaskState::InputRequired, 3),
+        (TaskState::AwaitingApproval, 3),
+    ] {
+        let accepted = task();
+        let mut ended = accepted.clone();
+        ended.state = state;
+        let printed = format!("{}\techo\t{}\n", ended.id, state.as_str());
+        let replies = vec![
+            reply(&accepted),
+            reply(&ended),
+            reply(&ended),
+            reply(&ended),
+        ];
+        let home = tempfile::tempdir().unwrap();
+        daemon(home.path(), replies);
+        for (args, code) in [
+            (
+                vec!["ask", "--wait", "--timeout", "0", "echo", "hello"],
+                code,
+            ),
+            (vec!["wait", "--timeout", "0", &ended.id], code),
+            // Neither of these waits, so the state is only reported.
+            (vec!["status", &ended.id], 0),
+        ] {
+            let output = run(home.path(), &args);
+            assert_eq!(output.status.code(), Some(code), "{args:?} {state:?}");
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), printed);
+            assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+        }
+    }
+    // A usage error keeps a code of its own.
+    let home = tempfile::tempdir().unwrap();
+    assert_eq!(run(home.path(), &["wait"]).status.code(), Some(2));
 }
 
 #[test]
 fn ask_wait_names_the_submitted_task_when_only_waiting_fails() {
     for wait_reply in [String::new(), refusal()] {
         let home = tempfile::tempdir().unwrap();
-        let (id, accepted) = task_reply();
-        daemon(home.path(), vec![accepted, wait_reply]);
+        let accepted = task();
+        let id = &accepted.id;
+        daemon(home.path(), vec![reply(&accepted), wait_reply]);
         let stderr = failure(home.path(), &["ask", "--wait", "echo", "hello"]);
         assert!(
             stderr.contains(&format!("task {id} was submitted")),

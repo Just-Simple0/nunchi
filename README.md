@@ -9,7 +9,7 @@
 ## 먼저 알아 둘 것
 - **약관 위험:** Muse의 비공개 경로는 Meta 약관이 금지하는 자동 접근에 해당해서 계정이 제한되거나 정지될 수 있어. Pickle의 비공개 경로도 약관이 금지하고, 2026-12-19부터 새 로그인이 막혀 있어. 본인 계정의 위험을 감수할 때만 써.
 - **공개 주소:** Pickle, Duet, Dots의 공식 경로는 이 Mac의 일부 주소를 인터넷에 열어야 해. 열고 닫는 건 네가 직접 해.
-- **기록:** 맡긴 글과 답은 암호화하지 않고 저장해. 파일은 너만 읽을 수 있지만, nunchi를 MCP로 연결한 에이전트는 기록을 읽고 비서에게 일을 맡길 수 있어. Slack 경로를 쓰면 맡긴 글과 답이 Slack에도 남아서 채널 구성원이 볼 수 있어. Muse 앱에서 따로 나눈 대화의 답이 함께 저장될 수도 있어([#67](https://github.com/Just-Simple0/nunchi/issues/67)).
+- **기록:** 맡긴 글과 답은 암호화하지 않고 저장해. 파일은 너만 읽을 수 있지만, nunchi를 MCP로 연결한 에이전트는 기록을 읽고 비서에게 일을 맡길 수 있어. Slack 경로를 쓰면 맡긴 글과 답이 Slack에도 남아서 채널 구성원이 볼 수 있어. Muse와 Pickle의 비공개 경로에서는 작업을 보내기 전에 앱에 쌓인 비서 메시지는 개수만 저장해. 작업을 보내는 순간부터 답을 기다리는 동안 앱에서 나눈 대화는 함께 저장될 수 있고, nunchi가 확인할 때 열려 있는 승인 카드의 질문과 선택지도 저장돼([#67](https://github.com/Just-Simple0/nunchi/issues/67)).
 - **범위:** 혼자 쓰는 macOS만 생각하고 만들었어. 미리 빌드한 파일은 배포하지 않고, 직접 빌드한 파일은 정식 서명이 없어.
 
 ## 빌드
@@ -42,20 +42,31 @@ kill %1
 unset NUNCHI_HOME
 ```
 
+스크립트에서는 종료 코드로 결과를 구분해. `nunchi ask --wait`와 `nunchi wait`에 똑같이 적용돼.
+
+| 종료 코드 | 뜻 |
+|---|---|
+| 0 | 작업이 완료됐어 |
+| 1 | 작업이 실패했거나, 데몬이 꺼진 것 같은 오류가 났어 |
+| 2 | 명령을 잘못 썼어 |
+| 3 | 기다리는 시간(`--timeout`, 기본 60초) 안에 작업이 끝나지 않았어. 비서 앱에서 네 답을 기다리는 작업도 여기에 들어가 |
+
+1이나 3이 나오면 작업이 이미 접수됐을 수 있으니, 스크립트에서 다시 맡기기 전에 `nunchi status <작업 id>`로(id가 없으면 `nunchi history`로) 꼭 확인해.
+
 ## 비서 연결하기
 설정은 `~/.nunchi/config.toml`에 써. 파일이 없으면 `echo`만 떠. 비서마다 경로를 하나 고르고, 설정을 바꾸면 데몬을 다시 시작해. 공식 경로는 그 비서의 서버(`serve`)도 함께 다시 시작해야 해. `nunchi service`로 켰다면 같은 `install` 명령을 다시 실행하면 돼. 포트를 바꿀 때는 [pickle-inbox.md](docs/providers/pickle-inbox.md)를, Slack으로 옮길 때는 [slack.md](docs/providers/slack.md)를 먼저 봐.
 
 | 비서 | 경로 | 준비할 것 | 답이 오는 때 | 문서 |
 |---|---|---|---|---|
 | Pickle | 공식(inbox) | 공개 주소, 예약 작업 | 예약 작업이 가져갈 때(가장 짧게 5분마다). 하루 사용량을 다 쓰면 다음 날까지 늦어질 수 있어 | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
-| Duet | 공식(inbox) | 공개 주소, 커넥터 | Duet의 예약에 맞춰(지금은 매시 한 번). 더 늦어질 수도 있어 | [duet.md](docs/providers/duet.md) |
+| Duet | 공식(inbox) | 공개 주소, 커넥터 | Duet에게 주기적으로 확인해 달라고 부탁해 뒀으면 그 예약에 맞춰(더 늦어질 수도 있어). 아니면 확인하라고 말할 때 | [duet.md](docs/providers/duet.md) |
 | Dots | 공식(브리지) | 공개 주소, Python 3.11 이상, 플러그인 | 보내면 바로 알려 줘. 구독이 만료되면 다시 부탁해야 해 | [dots.md](docs/providers/dots.md) |
 | Muse | 비공개 | 브라우저 쿠키로 로그인 | 보내면 바로 시작해. 짧은 답도 1분쯤 걸려 | [muse.md](docs/providers/muse.md) |
 | 네 비서 모두 | Slack | Slack 봇, 비서마다 전용 채널 | 멘션이면 바로, 아니면 비서가 채널을 확인할 때 | [slack.md](docs/providers/slack.md) |
 
 Pickle의 비공개 경로는 [pickle.md](docs/providers/pickle.md)에 있지만 지금은 새로 로그인할 수 없어.
 
-Muse와 Pickle의 비공개 경로에서는 계정 정지나 경고로 보이는 신호를 받으면 nunchi가 그 경로를 꺼. 다시 켜려면 네가 터미널에서 확인해야 해. 다만 차단을 파일에 저장하지 못했으면(`not persisted`로 표시돼) 데몬이 다시 시작되면 저절로 풀리니, 이 표시를 보면 바로 계정부터 확인해([#28](https://github.com/Just-Simple0/nunchi/issues/28)). 공식 경로와 Slack에는 이런 자동 차단이 없으니 비서 앱의 알림을 직접 확인해. 경로 상태는 데몬이 떠 있을 때 `nunchi route list`로 봐.
+Muse와 Pickle의 비공개 경로에서는 계정 정지나 경고로 보이는 신호를 받으면 nunchi가 그 경로를 꺼. 다시 켜려면 네가 터미널에서 확인해야 해. 원장에 차단을 쓰지 못하면 홈에 표식 파일로 남겨서 데몬이 다시 시작돼도 이어져. 표식 파일까지 쓰지 못했을 때만(`not persisted`로 표시돼) 다시 시작하면 차단이 사라질 수 있으니, 이 표시를 보면 바로 계정부터 확인해. 공식 경로와 Slack에는 이런 자동 차단이 없으니 비서 앱의 알림을 직접 확인해. 경로 상태는 데몬이 떠 있을 때 `nunchi route list`로 봐.
 
 ## MCP로 쓰기
 Claude Code에는 이렇게 등록해. 경로는 네 실행 파일의 절대 경로로 바꿔.
@@ -71,6 +82,10 @@ JSON 설정을 쓰는 클라이언트에는 이렇게 넣어.
 ```
 
 도구는 `list_agents`, `send_task`, `get_status`, `get_result`, `get_history`, `list_approvals` 6개야. 승인에 답하는 도구는 일부러 넣지 않았어. 도구를 부를 때 데몬이 떠 있어야 해.
+
+긴 글은 앞부분만 줘. 작업의 지시, 답, 실패 이유는 각각 2만 자까지, `get_history`의 기록은 하나에 2천 자까지야. 자른 글 뒤에는 `[truncated]` 줄이 붙어. 답과 실패 이유의 전체 글은 터미널에서 `nunchi status <작업 id>`로, 지시까지 보려면 웹 대시보드의 작업 상세에서 봐. `list_approvals`는 기본 20개, 최대 100개를 주고, 답을 기다리는 것부터 보여 줘.
+
+데몬이 요청한 대기 시간보다 8초 넘게 늦으면 도구 호출은 오류로 끝나. 다만 `send_task`가 작업을 접수시킨 뒤에 늦어지면 오류만 주지 않고, 작업 id와 다시 보내지 말라는 안내를 함께 줘. 새로 빌드한 뒤 `restart the daemon`이라는 오류가 나오면 데몬도 같은 빌드로 다시 시작해.
 
 ## 웹 대시보드
 데몬이 떠 있을 때 터미널에서 실행해.
@@ -98,6 +113,8 @@ nunchi service status
 | 작업과 답 | `~/.nunchi/ledger.db`. Dots의 메시지와 연결 정보는 `~/.nunchi/dots/data`에도 남아 |
 | 자동 실행 로그 | `~/.nunchi/logs` |
 | 로그인 값과 토큰 | macOS Keychain의 `nunchi` 항목 |
+
+Keychain 항목은 macOS의 `/usr/bin/security`로 만들고 읽어. Keychain이 잠겨 있지 않으면, 같은 macOS 사용자로 실행된 다른 프로그램도 이 도구로 묻지 않고 읽을 수 있어. 믿지 않는 프로그램은 다른 사용자 계정에서 실행해.
 
 `NUNCHI_HOME`에 절대 경로를 넣으면 `~/.nunchi` 대신 그 폴더를 써.
 

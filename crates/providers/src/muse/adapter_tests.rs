@@ -30,6 +30,7 @@ mod guards;
 mod limits;
 mod migration;
 mod ordering;
+mod privacy;
 mod regressions;
 mod round2;
 mod round3;
@@ -251,6 +252,17 @@ async fn run(hub: &Hub) -> Task {
     let done = hub.wait(&task.id, super::tests::LIMIT).await.unwrap();
     assert!(done.state.is_terminal(), "{done:?}");
     done
+}
+
+/// The texts of the recorded progress events that report unstored messages.
+fn unstored(events: &[(EventKind, String)]) -> Vec<&str> {
+    events
+        .iter()
+        .filter(|(kind, text)| {
+            *kind == EventKind::Progress && text.starts_with("[저장하지 않은 메시지]")
+        })
+        .map(|(_, text)| text.as_str())
+        .collect()
 }
 
 fn history(events: Value) -> Value {

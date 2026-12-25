@@ -10,6 +10,7 @@ license.workspace = true
 [dependencies]
 async-trait.workspace = true
 rusqlite.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
