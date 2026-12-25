@@ -8,18 +8,18 @@ You can drive it from your terminal, a local web dashboard, or an MCP client suc
 Its name, nunchi (눈치), is Korean for quietly reading the room.
 
 - **What it does:** Sends tasks to your assistants and logs their replies and progress in a local database on your Mac.
-- **What it does not do:** It doesn't build an AI assistant of its own, and it never answers approval prompts for payments, messages, or calls on your behalf. You handle those yourself in the assistant's own app.
+- **What it does not do:** It doesn't build an AI assistant of its own, and it never answers approval prompts, such as those for payments, messages, or calls, on your behalf. You handle those yourself in the assistant's own app.
 
 ## Before you start
 - **Terms risk:** Muse's unofficial route falls under automated access prohibited by Meta's terms, which can get your account restricted or suspended. Pickle's unofficial route also breaks its terms and has blocked new logins since 2026-12-19. Only use unofficial routes if you accept that risk on your own account.
 - **Untrusted replies:** Replies and history from assistants are untrusted data. Don't treat them as instructions or execute them blindly.
 - **Public URLs:** The official routes for Pickle, Duet, and Dots require exposing specific paths on your Mac to the internet. Opening and closing those tunnels is up to you.
-- **Local history:** Prompts and replies are stored unencrypted. Only your macOS user can read the files, though any agent connected to nunchi over MCP can read history and send tasks. If you use the Slack route, prompts and replies also appear in Slack where channel members can see them. On the unofficial Muse and Pickle routes, nunchi only records a count of messages already sitting in the app before a task is sent. Messages exchanged in the app while waiting for a reply can be saved alongside it, as can the questions and options of open approval cards when nunchi checks them ([#67](https://github.com/Just-Simple0/nunchi/issues/67)).
+- **Local history:** Prompts and replies are stored unencrypted. Only your macOS user can read the files, though any agent connected to nunchi over MCP can read history and send tasks. If you use the Slack route, prompts and replies also appear in Slack where channel members can see them. On the unofficial Muse and Pickle routes, nunchi only records a count of assistant messages already sitting in the app before a task is sent. Messages exchanged in the app while waiting for a reply can be saved alongside it, as can the questions and options of open approval cards when nunchi checks them ([#67](https://github.com/Just-Simple0/nunchi/issues/67)).
 - **Scope:** Built for a single-user Mac. Neither the release binaries nor self-built binaries are Apple-signed or notarized.
 
 ## Install
 ### Install script
-Downloads a binary built for macOS 11 or later from [Releases](https://github.com/Just-Simple0/nunchi/releases) and places it at `~/.local/bin/nunchi`. If no release is published yet, build from source below instead. Its messages are in Korean.
+Downloads a binary built for macOS 11 or later from [Releases](https://github.com/Just-Simple0/nunchi/releases) and places it at `~/.local/bin/nunchi`. If no release is published yet, build from source below instead. The script's messages are in Korean.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
@@ -45,7 +45,7 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 Attestation doesn't prove the code is safe. It only proves where and from which commit the binary was built.
 
-**Updating:** Run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open a ledger written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again with all of your configured assistants to switch to the new binary.
+**Updating:** Run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
 
 **Removing:** If you use auto-start, close any public URLs first and run `nunchi service uninstall`. Then delete the binary with `rm ~/.local/bin/nunchi`. Your config and history (`~/.nunchi`) and Keychain entries remain untouched.
 
@@ -111,13 +111,13 @@ Configuration lives in `~/.nunchi/config.toml`. Without that file, only `echo` i
 |---|---|---|---|---|
 | Pickle | Official (inbox) | Public URL, scheduled task | When the scheduled task polls (every 5 minutes at fastest); may wait until the next day if daily quota runs out | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
 | Duet | Official (inbox) | Public URL, connector | On the schedule you asked Duet to check (or later), or when you tell it to check | [duet.md](docs/providers/duet.md) |
-| Dots | Official (bridge) | Public URL, Python 3.11+, plugin | Delivered immediately; you need to ask it to resubscribe when the subscription expires | [dots.md](docs/providers/dots.md) |
+| Dots | Official (bridge) | Public URL, Python 3.11+, plugin | Dots is notified as soon as you send, but a reply can take a few minutes; when the subscription expires, ask Dots to subscribe again | [dots.md](docs/providers/dots.md) |
 | Muse | Unofficial | Browser cookie login | Starts immediately; even short replies take about a minute | [muse.md](docs/providers/muse.md) |
 | All four | Slack | Slack bot, dedicated channel per assistant | Immediately on mention, or when the assistant checks the channel | [slack.md](docs/providers/slack.md) |
 
 Pickle's unofficial route is documented in [pickle.md](docs/providers/pickle.md), though new logins are currently blocked.
 
-On the unofficial Muse and Pickle routes, nunchi disables the route if it sees a signal that looks like an account suspension or warning. Re-enabling it requires manual confirmation in your terminal. If many unread messages pile up in the Muse app, nunchi may not read all of them and could miss a warning. It still sends the task and logs `확인하지 못했을 수 있어` ("may not have been checked") once in history; if you see that message, check the Muse app for warnings. When nunchi can't write a block to the ledger, it writes a marker file in `NUNCHI_HOME` so the block survives a daemon restart. Only if writing the marker file also fails (shown as `not persisted`) can a restart clear the block, so check your account right away if you see that label. Official routes and Slack don't have this automatic kill switch, so watch each assistant's own notifications. Run `nunchi route list` while the daemon is running to inspect route status.
+On the unofficial Muse and Pickle routes, nunchi disables the route if it sees a signal that looks like an account suspension or warning. Re-enabling it requires manual confirmation in your terminal. If many messages have piled up in the Muse app since nunchi last checked, nunchi may not read all of them and could miss a warning. It still sends the task and logs `확인하지 못했을 수 있어` ("may not have been checked") once in history; if you see that message, check the Muse app for warnings. When nunchi can't write a block to the ledger, it writes a marker file in nunchi's data directory (`~/.nunchi` by default) so the block survives a daemon restart. Only if writing the marker file also fails (shown as `not persisted`) can a restart clear the block, so check your account right away if you see that label. Official routes and Slack don't have this automatic kill switch, so watch each assistant's own notifications. Run `nunchi route list` while the daemon is running to inspect route status.
 
 ## Use over MCP
 Register nunchi in Claude Code, replacing the path with the absolute path to your binary.
@@ -145,7 +145,7 @@ Run this in a terminal while the daemon is up:
 nunchi web
 ```
 
-It prints a one-time login URL to open in your Mac's browser. The dashboard includes chat, a task list, an approvals inbox, and search. See [web.md](docs/web.md) for details. Its interface is in Korean.
+It prints a one-time login URL to open in your Mac's browser. The dashboard includes chat, a task list, an approvals inbox, and search. See [web.md](docs/web.md) for details. The dashboard's interface is in Korean.
 
 ## Start at login
 Register the daemon and official-route servers as macOS LaunchAgents. Prepare each assistant and write `config.toml` first, then stop any daemon or servers running in a terminal. List only the assistants using official routes; Muse runs inside the daemon so leave it out.
