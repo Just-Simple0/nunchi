@@ -10,9 +10,37 @@
 - **약관 위험:** Muse의 비공개 경로는 Meta 약관이 금지하는 자동 접근에 해당해서 계정이 제한되거나 정지될 수 있어. Pickle의 비공개 경로도 약관이 금지하고, 2026-12-19부터 새 로그인이 막혀 있어. 본인 계정의 위험을 감수할 때만 써.
 - **공개 주소:** Pickle, Duet, Dots의 공식 경로는 이 Mac의 일부 주소를 인터넷에 열어야 해. 열고 닫는 건 네가 직접 해.
 - **기록:** 맡긴 글과 답은 암호화하지 않고 저장해. 파일은 너만 읽을 수 있지만, nunchi를 MCP로 연결한 에이전트는 기록을 읽고 비서에게 일을 맡길 수 있어. Slack 경로를 쓰면 맡긴 글과 답이 Slack에도 남아서 채널 구성원이 볼 수 있어. Muse 앱에서 따로 나눈 대화의 답이 함께 저장될 수도 있어([#67](https://github.com/Just-Simple0/nunchi/issues/67)).
-- **범위:** 혼자 쓰는 macOS만 생각하고 만들었어. 미리 빌드한 파일은 배포하지 않고, 직접 빌드한 파일은 정식 서명이 없어.
+- **범위:** 혼자 쓰는 macOS만 생각하고 만들었어. 릴리스 파일에도, 직접 빌드한 파일에도 Apple 정식 서명과 공증은 없어.
 
-## 빌드
+## 설치
+### 설치 스크립트
+macOS 11 이상을 대상으로 빌드한 파일을 [릴리스](https://github.com/Just-Simple0/nunchi/releases)에서 받아 `~/.local/bin/nunchi`에 넣어. 릴리스 페이지에 공개된 버전이 없으면 받을 파일도 없으니 아래의 직접 빌드를 써.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
+```
+
+관리자 권한을 쓰지 않고, 셸 설정이나 `~/.nunchi`도 건드리지 않아. 버전이나 폴더를 고르려면 `sh` 앞에 적어.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+```
+
+**확인되는 것과 안 되는 것:** 스크립트는 받은 파일의 SHA-256이 릴리스의 `SHA256SUMS`와 다르면 설치하지 않아. 전송 중에 깨진 파일은 걸러 내지만, 체크섬도 같은 릴리스에서 받으니 누가 릴리스를 통째로 바꿔치기하면 막지 못해. 설치 스크립트 자체도 확인해 주지 않아. 파일이 이 저장소의 릴리스 워크플로에서 만들어졌는지까지 보려면 설치 스크립트 대신 [GitHub CLI](https://cli.github.com)로 받아 확인한 뒤 풀어서 써. 브라우저로 받으면 macOS가 서명 없는 파일이라며 실행을 막을 수 있어. Intel Mac이면 파일 이름의 `aarch64`를 `x86_64`로 바꿔.
+
+```bash
+gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
+gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
+  --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml
+```
+
+이 확인도 코드가 안전하다는 뜻은 아니야. 어디서 어떤 커밋으로 빌드했는지만 알려 줘.
+
+**업데이트:** 설치 명령을 다시 실행해. 그다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
+
+**삭제:** 자동 실행을 쓴다면 공개 주소를 닫고 `nunchi service uninstall`부터 실행해. 그다음 `rm ~/.local/bin/nunchi`로 지워. 설정과 기록(`~/.nunchi`), Keychain의 로그인 값은 그대로 남아.
+
+### 직접 빌드
 Rust 1.89 이상이 필요해. Apple Silicon Mac에서 확인했어.
 
 ```bash
@@ -24,7 +52,7 @@ cargo build --release --locked -p nunchi-cli
 실행 파일은 `target/release/nunchi`야. 아래 시험에 쓰는 터미널 말고 다른 곳에서는 `nunchi` 대신 이 파일의 전체 경로를 써.
 
 ## 5분 만에 써 보기
-계정 없이 내장 `echo`로 시험해. 임시 폴더를 쓰니 실제 설정에 영향이 없어. 저장소 루트에서 실행해.
+계정 없이 내장 `echo`로 시험해. 임시 폴더를 쓰니 실제 설정에 영향이 없어. 직접 빌드했으면 저장소 루트에서 실행하고, 설치 스크립트를 썼으면 첫 줄은 빼.
 
 ```bash
 export PATH="$PWD/target/release:$PATH"
