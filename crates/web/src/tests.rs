@@ -1,0 +1,10 @@
+//! The dashboard over real sockets: a real daemon on one side, a browser-like client on
+//! the other. Events are seeded through the ledger, so nothing here waits on timing.
+
+mod bounded;
+mod harness;
+mod limits;
+mod pages;
+mod requests;
+mod resend;
+mod security;

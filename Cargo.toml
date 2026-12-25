@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/providers", "crates/cli", "crates/mcp"]
+members = ["crates/core", "crates/providers", "crates/cli", "crates/mcp", "crates/web"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,7 @@ license = "MIT"
 nunchi-core = { path = "crates/core" }
 nunchi-providers = { path = "crates/providers" }
 nunchi-mcp = { path = "crates/mcp" }
+nunchi-web = { path = "crates/web" }
 anyhow = "1"
 async-trait = "0.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
@@ -22,6 +23,7 @@ getrandom = "0.3"
 html-escape = "0.2"
 hyper = { version = "1", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["http1", "server-graceful", "service", "tokio"] }
+maud = { version = "0.28", default-features = false, features = ["axum"] }
 prost = "0.14"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 regex = "1"

@@ -261,6 +261,59 @@ pub struct HistoryQuery {
     /// event can neither match a search nor take a slot in the result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_kinds: Vec<EventKind>,
+    /// Only this task's events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+/// Which approvals to list, oldest first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalQuery {
+    /// Include the ones that are no longer pending.
+    pub all: bool,
+    /// Only this task's approvals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// Keep at most this many, pending ones first and then the newest; clamped to 1..=1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// Which tasks to list, newest first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskQuery {
+    pub agent: Option<String>,
+    /// Keep tasks in any of these states; empty keeps every state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub states: Vec<TaskState>,
+    /// Clamped to 1..=200.
+    pub limit: u32,
+    /// The `next` cursor of the previous page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
+}
+
+/// A task without its full prompt, result and error, so a page of rows stays small.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSummary {
+    pub id: String,
+    pub agent: String,
+    /// The first characters of the prompt.
+    pub preview: String,
+    pub state: TaskState,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+    /// Same meaning as [`Task::maybe_handled`].
+    pub maybe_handled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPage {
+    pub tasks: Vec<TaskSummary>,
+    /// Pass as `before` to get older tasks; `None` on the last page.
+    pub next: Option<String>,
 }
 
 /// How an agent's replies reach the hub.
