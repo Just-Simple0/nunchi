@@ -135,7 +135,7 @@ oheasy가 분류하는 오류는 `login_required`(401), `forbidden`(403), `unaut
 | 와이어 형식 깨짐(protobuf 해석 실패, `chat_events` 없음) | 프로토콜 깨짐 | 작업 실패. 1일 안에 복구하지 못하면 사람이 전환 결정(`docs/plan.md` 규칙 3) |
 
 - 로그인 차단은 범용 `disable_route` IPC로 데몬에 알려. 데몬은 작업 차단과 같은 원장 연결을 써.
-  데몬이 없을 때만 CLI가 `daemon.lock`을 잡고 기록해. 어느 쪽이든 원장에 쓰지 못하면 표식 파일로 남겨(`pickle.md` 5절). `disable_route`는 차단만 할 수 있어.
+  데몬이 없을 때만 CLI가 `daemon.lock`을 잡고 기록해. 어느 쪽이든 원장에 쓰지 못하면 표식 파일에 써(`pickle.md` 5절). 표식 파일도 쓰지 못하면 데몬은 메모리에서만 막아서 재시작하면 사라질 수 있고, CLI는 `block was not recorded` 오류로 끝나. `disable_route`는 차단만 할 수 있어.
   다시 켜려면 데몬 실행 중에 사람이 `nunchi route enable muse`로 사유를 확인하고 TTY에서 `yes`를 입력해.
 - JSON 키의 값이 false, null, 0, 빈 문자열·배열·객체면 그 키만으로 차단하지 않아. 문자열 값의 정지 단어는 검사해.
 - 403을 fail-closed로 두면 UA나 헤더 불일치 같은 오탐이 있을 수 있어. 그래도 놓치면 계정이 위험하니 끄는 쪽을 택해.
