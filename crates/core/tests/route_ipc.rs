@@ -88,7 +88,7 @@ async fn distinct_signals_invalidate_confirmation_in_ledger_and_memory() {
             assert_eq!(
                 first.source,
                 if memory {
-                    BlockSource::Memory
+                    BlockSource::Marker
                 } else {
                     BlockSource::Ledger
                 }

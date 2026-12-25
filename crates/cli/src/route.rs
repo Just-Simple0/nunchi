@@ -15,7 +15,7 @@ pub async fn list(client: &Client) -> anyhow::Result<()> {
             None => println!("{agent}\t{}\tenabled", route.transport),
             Some(block) => {
                 let state = match block.source {
-                    BlockSource::Ledger | BlockSource::Memory => "disabled",
+                    BlockSource::Ledger | BlockSource::Marker | BlockSource::Memory => "disabled",
                     BlockSource::Unreadable => "unknown",
                 };
                 println!(
@@ -34,9 +34,13 @@ fn describe(block: &RouteBlock) -> String {
     let reason = terminal_text(&block.reason);
     match block.source {
         BlockSource::Ledger => reason,
-        BlockSource::Memory => {
-            format!("{reason} (not persisted: the ledger refused it; cleared by a daemon restart)")
+        BlockSource::Marker => {
+            format!("{reason} (the ledger refused it; a marker file keeps it across restarts)")
         }
+        BlockSource::Memory => format!(
+            "{reason} (not persisted: the ledger and the marker file both failed; \
+             cleared by a daemon restart)"
+        ),
         BlockSource::Unreadable => format!("{reason} (treated as disabled)"),
     }
 }

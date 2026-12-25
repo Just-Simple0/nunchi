@@ -26,12 +26,50 @@ pub(crate) struct MemoryRoutes {
 }
 
 impl MemoryRoutes {
-    fn signal<'a>(&'a self, key: &RouteKey, reason: &'a str) -> BlockSignal<'a> {
-        BlockSignal {
-            memory: self.active.get(key),
-            cleared_ms: self.cleared.get(key).copied().unwrap_or_default(),
-            reason,
+    /// Takes over the block a marker file holds and reports whether the route has an
+    /// unrecorded block.
+    pub(super) fn adopt(&mut self, ledger: &Ledger, agent: &str, transport: Transport) -> bool {
+        let key = (agent.to_owned(), transport.as_str());
+        if !self.active.contains_key(&key)
+            && let Some(block) = ledger.markers.load(agent, transport)
+        {
+            self.active.insert(key.clone(), block);
         }
+        self.active.contains_key(&key)
+    }
+
+    /// Records the route's block, joined by `reason`, in the ledger and reports whether that
+    /// worked. A refused block stays in force here and in a marker file for the next start.
+    pub(super) fn save(
+        &mut self,
+        ledger: &Ledger,
+        agent: &str,
+        transport: Transport,
+        reason: Option<&str>,
+    ) -> bool {
+        let key = (agent.to_owned(), transport.as_str());
+        let signal = BlockSignal {
+            memory: self.active.get(&key),
+            cleared_ms: self.cleared.get(&key).copied().unwrap_or_default(),
+            reason,
+        };
+        if let Err(err) = ledger.persist_block(agent, transport, &signal) {
+            tracing::error!(agent, %transport, %err, "the ledger refused the route block; keeping it in a marker file");
+            let mut pending = signal.fallback(ledger, agent, transport);
+            let written = ledger.markers.write(agent, transport, &pending);
+            if let Err(err) = &written {
+                tracing::error!(agent, %transport, %err, "could not write the marker file either; a restart loses this route block");
+            }
+            pending.marked = written.is_ok();
+            self.active.insert(key, pending);
+            return false;
+        }
+        self.active.remove(&key);
+        self.cleared.remove(&key);
+        if let Err(err) = ledger.markers.remove(agent, transport) {
+            tracing::warn!(agent, %transport, %err, "the route block is recorded but its marker file remains");
+        }
+        true
     }
 }
 
@@ -77,45 +115,33 @@ impl StateStore {
     }
 
     pub(super) async fn disable_route(&self, reason: String) {
-        let (agent, transport) = (self.agent.clone(), self.transport);
-        tracing::warn!(agent = %self.agent, %transport, reason = %crate::ledger::display_text(&reason), "kill switch disabled the route");
-        let blocks = Arc::clone(&self.unrecorded_blocks);
-        let key = (agent.to_string(), transport.as_str());
-        let recorded = reason.clone();
-        let cursor = Arc::clone(&self.block_cursor);
+        tracing::warn!(agent = %self.agent, transport = %self.transport, reason = %crate::ledger::display_text(&reason), "kill switch disabled the route");
+        let (state, recorded) = (self.clone(), reason.clone());
         let result = self
             .ledger
-            .blocking(move |ledger| {
-                // Serialize the fallback decision with other reports for this daemon.
-                let mut blocks = lock(&blocks);
-                let signal = blocks.signal(&key, &recorded);
-                if let Err(err) = ledger.persist_block(&agent, transport, &signal) {
-                    tracing::error!(agent = %agent, %err, "could not persist route block; blocking in memory");
-                    let pending = signal.fallback(Some(ledger), &agent, transport);
-                    blocks.active.insert(key, pending);
-                } else {
-                    blocks.active.remove(&key);
-                    blocks.cleared.remove(&key);
-                    if let Some((name, value)) = cursor.get()
-                        && ledger.set_provider_state(&agent, name, value).is_err()
-                    {
-                        tracing::warn!(%agent, "block cursor was not persisted");
-                    }
-                }
+            .blocking(move |_| {
+                state.record_block(&recorded);
                 Ok(())
             })
             .await;
         if let Err(err) = result {
-            tracing::error!(
-                agent = %self.agent, %err,
-                "could not record the route block; rejecting this agent's tasks until restart"
-            );
-            let mut blocks = lock(&self.unrecorded_blocks);
-            let key = (self.agent.to_string(), transport.as_str());
-            let pending = blocks
-                .signal(&key, &reason)
-                .fallback(None, &self.agent, transport);
-            blocks.active.insert(key, pending);
+            // The runtime is stopping and dropped the call, but the next start needs the block.
+            tracing::error!(agent = %self.agent, %err, "recording the route block on the stopping runtime");
+            self.record_block(&reason);
+        }
+    }
+
+    fn record_block(&self, reason: &str) {
+        let mut blocks = lock(&self.unrecorded_blocks);
+        blocks.adopt(&self.ledger, &self.agent, self.transport);
+        if blocks.save(&self.ledger, &self.agent, self.transport, Some(reason))
+            && let Some((name, value)) = self.block_cursor.get()
+            && self
+                .ledger
+                .set_provider_state(&self.agent, name, value)
+                .is_err()
+        {
+            tracing::warn!(agent = %self.agent, "block cursor was not persisted");
         }
     }
 }
