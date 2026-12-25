@@ -56,6 +56,31 @@ impl Cache {
     }
 }
 
+/// Runs one token store job and logs why it gave no answer, which the 503 does not say.
+/// The errors name an exit code or a cause, never a value; a panic message might, so it is left out.
+async fn stored<T: Send + 'static>(
+    deadline: Instant,
+    job: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, StatusCode> {
+    // A task of its own, so that a client that disconnects does not take the reason with it.
+    tokio::spawn(async move {
+        match timeout_at(deadline, spawn_blocking(job)).await {
+            Ok(Ok(Ok(value))) => return Ok(value),
+            Ok(Ok(Err(error))) => {
+                tracing::warn!(
+                    error = format_args!("{error:#}"),
+                    "inbox token store failed"
+                );
+            }
+            Ok(Err(_)) => tracing::warn!("inbox token store panicked"),
+            Err(_) => tracing::warn!("inbox token store did not answer in time"),
+        }
+        Err(UNAVAILABLE)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
+}
+
 impl Auth {
     pub async fn new(token: Token) -> anyhow::Result<Self> {
         let loaded = Instant::now();
@@ -91,21 +116,16 @@ impl Auth {
         if cache.loaded.elapsed() >= TTL {
             // The blocking job owns the lock even if its HTTP client disconnects.
             let loaded = Instant::now();
-            cache = timeout_at(
-                deadline,
-                spawn_blocking(move || {
-                    // A failed read also spends this TTL's lookup. Drop the stale credentials first,
-                    // so that not even a panicking read can leave them behind.
-                    cache.loaded = loaded;
-                    cache.credentials = None;
-                    let credentials = cache.token.credentials().map_err(|_| UNAVAILABLE)?;
-                    cache.replace(credentials);
-                    Ok::<_, StatusCode>(cache)
-                }),
-            )
-            .await
-            .map_err(|_| UNAVAILABLE)?
-            .map_err(|_| UNAVAILABLE)??;
+            cache = stored(deadline, move || {
+                // A failed read also spends this TTL's lookup. Drop the stale credentials first,
+                // so that not even a panicking read can leave them behind.
+                cache.loaded = loaded;
+                cache.credentials = None;
+                let credentials = cache.token.credentials()?;
+                cache.replace(credentials);
+                Ok(cache)
+            })
+            .await?;
         }
         if cache.loaded.elapsed() >= TTL {
             return Err(UNAVAILABLE);
@@ -142,23 +162,19 @@ impl Auth {
         // Even a stale match gets only one locked recheck per refresh.
         credentials.bootstrap = None;
         let code = code.to_owned();
-        timeout_at(
-            deadline,
-            spawn_blocking(move || match cache.token.consume(&code) {
-                Ok(Some(value)) => {
+        stored(deadline, move || {
+            Ok(match cache.token.consume(&code)? {
+                Some(value) => {
                     cache.replace(Credentials {
                         bearer: value.clone(),
                         bootstrap: None,
                     });
                     Ok(value)
                 }
-                Ok(None) => Err(cache.reject(StatusCode::NOT_FOUND)),
-                Err(_) => Err(UNAVAILABLE),
-            }),
-        )
-        .await
-        .map_err(|_| UNAVAILABLE)?
-        .map_err(|_| UNAVAILABLE)?
+                None => Err(cache.reject(StatusCode::NOT_FOUND)),
+            })
+        })
+        .await?
     }
 }
 

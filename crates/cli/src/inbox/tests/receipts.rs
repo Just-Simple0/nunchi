@@ -18,7 +18,8 @@ async fn a_task_back_in_the_queue_is_read_with_a_warning_before_it_is_claimed_ag
                 (&read["state"], &read["claims"]),
                 (&json!("submitted"), &json!(claims))
             );
-            assert_eq!(read["text"].as_str().unwrap().contains("반복하지"), warns);
+            assert_eq!(read["task"], "do it");
+            assert_eq!(read["notice"].as_str().unwrap().contains("반복하지"), warns);
             let claim = p.http.post(format!("{}{path}/claim", p.base));
             let claim = claim.bearer_auth(&p.value).json(&json!({}));
             assert_eq!(claim.send().await.unwrap().status(), 200);

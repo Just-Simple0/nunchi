@@ -27,7 +27,7 @@ struct Profile {
 
 const PICKLE: Profile = Profile {
     front_end: FrontEnd::Rest,
-    approval: "결제·메시지 발송·통화는 반드시 피클 승인 카드로 사용자에게 확인받으세요.",
+    approval: "결제·메시지 발송·통화·예약 확정은 반드시 피클 승인 카드로 사용자에게 확인받으세요.",
     listen_port: 8787,
     lease_secs: 600,
     expire_secs: DEFAULT_EXPIRE_SECS,
@@ -65,7 +65,7 @@ pub struct Settings {
     pub listen_port: u16,
     pub policy: Policy,
     pub front_end: FrontEnd,
-    /// Tells the agent how to get the user's approval; put ahead of every delegated task.
+    /// Tells the agent how to get the user's approval; part of the notice with every delegated task.
     pub approval: &'static str,
 }
 

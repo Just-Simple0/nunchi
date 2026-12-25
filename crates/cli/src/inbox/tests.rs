@@ -10,6 +10,7 @@ use tokio::sync::oneshot;
 
 mod connections;
 mod limits;
+pub(super) mod logs;
 mod mcp;
 mod processes;
 mod receipts;

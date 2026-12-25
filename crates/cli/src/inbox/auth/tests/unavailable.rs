@@ -1,4 +1,5 @@
 use super::*;
+use crate::inbox::tests::logs::Logs;
 use tokio::sync::oneshot;
 use tokio::task::{JoinHandle, yield_now};
 
@@ -83,6 +84,103 @@ async fn callers_beyond_32_waiters_are_refused_at_once() {
         }
         assert_eq!(auth.bearer(Some(&value)).await, Ok(()));
     }
+}
+
+fn issue_code(store: &Arc<CountingStore>) -> String {
+    let issuer = Token::new("alpha".into(), store.clone()).unwrap();
+    let path = issuer.issue(false, true).unwrap();
+    path.strip_prefix("/v1/bootstrap/").unwrap().to_owned()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_code_refused_for_too_many_waiters_can_still_be_exchanged() {
+    let (store, auth, value) = fixture().await;
+    let code = issue_code(&store);
+    let (waiting, release) = hold_next_read(&store);
+    tokio::time::advance(Duration::from_secs(30)).await;
+    let first = call(&auth, &value).await;
+    waiting.await.unwrap();
+    let waiters = queue(&auth, &value, 32).await;
+    assert_eq!(auth.bootstrap(Some(&code)).await, Err(UNAVAILABLE));
+    release.send(()).unwrap();
+    for caller in waiters.into_iter().chain([first]) {
+        assert_eq!(caller.await.unwrap(), Ok(()));
+    }
+    assert!(auth.bootstrap(Some(&code)).await == Ok(value));
+}
+
+#[tokio::test(start_paused = true)]
+async fn exchanges_the_store_fails_or_delays_do_not_spend_the_failure_budget() {
+    let (store, auth, value) = fixture().await;
+    let code = issue_code(&store);
+    tokio::time::advance(Duration::from_secs(30)).await;
+    assert_eq!(auth.bearer(Some(&value)).await, Ok(()));
+    *store.next_error.lock().unwrap() = Some(store.create("inbox-alpha", "").unwrap_err());
+    assert_eq!(auth.bootstrap(Some(&code)).await, Err(UNAVAILABLE));
+
+    // The failed exchange left the code in the store, so the next refresh offers it again.
+    tokio::time::advance(Duration::from_secs(30)).await;
+    assert_eq!(auth.bearer(Some(&value)).await, Ok(()));
+    let (waiting, release) = hold_next_read(&store);
+    let exchange = tokio::spawn({
+        let auth = auth.clone();
+        async move { auth.bootstrap(Some(&code)).await }
+    });
+    waiting.await.unwrap();
+    tokio::time::advance(AUTH_WAIT).await;
+    assert_eq!(exchange.await.unwrap(), Err(UNAVAILABLE));
+    release.send(()).unwrap();
+
+    // Both 503s are less than 60 seconds old, so a counted one would still take a place here.
+    for _ in 0..30 {
+        let rejected = auth.bootstrap(None).await;
+        assert_eq!(rejected, Err(StatusCode::NOT_FOUND));
+    }
+    let rejected = auth.bootstrap(None).await;
+    assert_eq!(rejected, Err(StatusCode::TOO_MANY_REQUESTS));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_reason_a_token_cannot_be_read_is_logged_once_without_values() {
+    let logs = Logs::capture();
+    let (store, auth, value) = fixture().await;
+    let code = issue_code(&store);
+    let failed = "WARN inbox token store failed error=secret store: item exists";
+    let late = "WARN inbox token store did not answer in time";
+    let fail_next = || {
+        *store.next_error.lock().unwrap() = Some(store.create("inbox-alpha", "").unwrap_err());
+    };
+
+    tokio::time::advance(Duration::from_secs(30)).await;
+    fail_next();
+    for _ in 0..3 {
+        assert_eq!(auth.bearer(Some(&value)).await, Err(UNAVAILABLE));
+    }
+    assert_eq!(logs.take(), [failed]);
+
+    tokio::time::advance(Duration::from_secs(30)).await;
+    store.next_panics.store(true, Ordering::SeqCst);
+    assert_eq!(auth.bearer(Some(&value)).await, Err(UNAVAILABLE));
+    assert_eq!(logs.take(), ["WARN inbox token store panicked"]);
+
+    // The client that started the read leaves before it is late.
+    let (waiting, release) = hold_next_read(&store);
+    tokio::time::advance(Duration::from_secs(30)).await;
+    let first = call(&auth, &value).await;
+    waiting.await.unwrap();
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    let waiter = call(&auth, &value).await;
+    tokio::time::advance(AUTH_WAIT).await;
+    assert_eq!(waiter.await.unwrap(), Err(UNAVAILABLE));
+    yield_now().await;
+    assert_eq!(logs.take(), [late]);
+    release.send(()).unwrap();
+
+    assert_eq!(auth.bearer(Some(&value)).await, Ok(()));
+    fail_next();
+    assert_eq!(auth.bootstrap(Some(&code)).await, Err(UNAVAILABLE));
+    assert_eq!(logs.take(), [failed]);
 }
 
 #[tokio::test(start_paused = true)]
