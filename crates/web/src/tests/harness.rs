@@ -295,7 +295,9 @@ impl Web {
             .header(header::COOKIE, self.cookie())
     }
 
+    /// The clock stands still meanwhile, so a slow machine never meets `ANSWER_WITHIN`.
     pub async fn page(&self, path: &str) -> String {
+        let _still = freeze();
         let response = self.get(path).send().await.unwrap();
         assert_eq!(response.status(), 200, "{path}");
         response.text().await.unwrap()

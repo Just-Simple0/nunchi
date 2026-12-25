@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::freeze;
 use nunchi_core::hub::Hub;
 use nunchi_core::inbox::Policy;
 use nunchi_core::ipc::Server;
@@ -68,7 +69,9 @@ async fn exercise(client: Client, policy: Policy, scenario: impl AsyncFnOnce(Pro
     exercise_with(client, rest(policy), scenario).await;
 }
 
+/// The clock stands still, so a slow machine never meets the server's deadlines.
 async fn exercise_with(client: Client, settings: Settings, scenario: impl AsyncFnOnce(Probe)) {
+    let _still = freeze();
     let (app, issuer, value) = test_router(client, settings).await;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let probe = Probe {
@@ -121,9 +124,7 @@ async fn ping_accepts_only_the_current_token_and_allowed_hosts() {
         let new = p.issuer.issue(true, false).unwrap();
         let cached = p.get(PING).bearer_auth(&p.value).send().await.unwrap();
         assert_eq!(cached.status(), 200);
-        tokio::time::pause();
         tokio::time::advance(Duration::from_secs(30)).await;
-        tokio::time::resume();
         for path in [PING, COUNT] {
             for request in [p.get(path), p.get(path).bearer_auth(&p.value)] {
                 assert_eq!(request.send().await.unwrap().status(), 401);
@@ -272,9 +273,7 @@ async fn duplicate_headers_methods_and_auth_limits() {
 async fn only_one_bootstrap_request_can_receive_the_token() {
     exercise(Client::new("/missing".into()), POLICY, async |p| {
         let path = p.issuer.issue(false, true).unwrap();
-        tokio::time::pause();
         tokio::time::advance(Duration::from_secs(30)).await;
-        tokio::time::resume();
         let fetch = || p.get(&path).header("x-nunchi-bootstrap", "1").send();
         assert_eq!(p.get(&path).send().await.unwrap().status(), 404);
         assert_eq!(

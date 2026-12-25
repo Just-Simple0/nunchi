@@ -274,6 +274,7 @@ async fn a_request_too_large_for_the_daemon_is_reported_as_too_long() {
     let (daemon, web) = start().await;
     // Fits the form, but each control character takes six bytes on the way to the daemon.
     let agent = "\u{1}".repeat(200_000);
+    let _still = freeze();
     for _ in 0..2 {
         let refused = elsewhere(&web, &agent, "once").await;
         assert!(!refused.sent && !refused.asks(), "{}", refused.body);

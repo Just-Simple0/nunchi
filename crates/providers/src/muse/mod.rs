@@ -34,15 +34,14 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use wire::ServiceType;
 
-/// Waits before asking again for a VM that is still waking up. Tests check what is asked
-/// again, not when, so they do not sit the wait out.
+/// Waits before asking again for a VM that is still waking up. Tests move the clock instead
+/// of sitting the wait out, so it still counts against the caller's deadline.
 async fn wait_to_retry(secs: u64) {
-    let wait = if cfg!(test) {
-        Duration::from_millis(1)
-    } else {
-        Duration::from_secs(secs)
-    };
-    tokio::time::sleep(wait).await;
+    let wait = Duration::from_secs(secs);
+    let over = tokio::time::Instant::now() + wait;
+    #[cfg(test)]
+    crate::testing::leap(wait);
+    tokio::time::sleep_until(over).await;
 }
 
 pub(super) struct Muse {
