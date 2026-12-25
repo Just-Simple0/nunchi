@@ -1,7 +1,10 @@
 //! Events after the stored cursor that nunchi may not have read.
 use super::*;
-use nunchi_core::{ledger_path, model::RouteBlock};
+use crate::muse::tests::LIMIT;
+use nunchi_core::{Error, ipc::Server, ledger_path, model::RouteBlock, socket_path};
 use rusqlite::Connection;
+use std::pin::pin;
+use tokio::{sync::Notify, time::timeout};
 
 const MAY_MISS: &str = "확인하지 못했을 수 있어";
 
@@ -392,41 +395,69 @@ async fn refused_notice_before_sending_leaves_the_span_for_the_next_task() {
 }
 
 #[tokio::test]
-async fn refused_notice_or_cursor_before_a_warning_still_blocks_and_stores_neither() {
-    for refuse_cursor in [false, true] {
-        let rig = Rig::new("").await;
-        start_at(&rig, "1");
-        let mut log: Vec<_> = (1..=200).map(typed).collect();
-        log[189] = push(190, "warning secret-notice");
-        let db = if refuse_cursor {
-            let db = Connection::open(ledger_path(rig.home.path())).unwrap();
-            db.execute_batch(
-                "CREATE TRIGGER refuse BEFORE INSERT ON provider_state WHEN NEW.value='189'
-                 BEGIN SELECT RAISE(ABORT,'cursor refused'); END;",
-            )
-            .unwrap();
-            db
-        } else {
-            refuse_notices(&rig)
-        };
-        let block = blocks(&rig, &mut log, REFUSED).await;
-        assert_eq!(
-            (block.reason.as_str(), cursor(&rig).as_str()),
-            ("warning", "1")
-        );
-        assert!(notices(&rig).await.is_empty());
-        db.execute_batch("DROP TRIGGER refuse").unwrap();
-        enable(&rig, block).await;
-        // The warning was never passed, so it blocks once more, now with the notice.
-        let block = blocks(&rig, &mut log, REFUSED).await;
-        assert_eq!(
-            (block.reason.as_str(), cursor(&rig).as_str()),
-            ("warning", "190")
-        );
-        enable(&rig, block).await;
-        sends(&rig, &mut log, REFUSED).await;
-        assert_eq!(notices(&rig).await.len(), 1);
+async fn refused_notice_before_a_warning_still_blocks_once() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "1");
+    let mut log: Vec<_> = (1..=200).map(typed).collect();
+    log[189] = push(190, "warning secret-notice");
+    let db = refuse_notices(&rig);
+    let block = blocks(&rig, &mut log, REFUSED).await;
+    assert_eq!(
+        (block.reason.as_str(), cursor(&rig).as_str()),
+        ("warning", "190")
+    );
+    db.execute_batch("DROP TRIGGER refuse").unwrap();
+    enable(&rig, block).await;
+    sends(&rig, &mut log, REFUSED).await;
+    // The block passed the span, so its notice is lost.
+    assert!(notices(&rig).await.is_empty());
+}
+
+#[tokio::test]
+async fn warning_after_an_unread_span_blocks_even_if_the_daemon_stops_during_a_ledger_write() {
+    let mut rig = Rig::new("").await;
+    start_at(&rig, "1");
+    let mut log: Vec<_> = (1..=200).map(typed).collect();
+    log[189] = push(190, "warning secret-notice");
+    let path = ledger_path(rig.home.path());
+    let db = Connection::open(&path).unwrap();
+    let server = Server::bind(&socket_path(rig.home.path())).await.unwrap();
+    let reading = Notify::new();
+    let found = async {
+        reading.notified().await;
+        // Free again once the task has found the warning.
+        drop(rig.muse.queue.lock().await);
+    };
+    tokio::select! {
+        done = rig.run(|path, b| match path {
+            "/chat/history?limit=1" => newest(&log, 1),
+            "/chat/history?limit=30" => newest(&log, 30),
+            "/chat/history?limit=100" => {
+                db.execute_batch("BEGIN IMMEDIATE").unwrap();
+                reading.notify_one();
+                (400, json!({}))
+            }
+            "/chat/stream" => panic!("sent after a warning"),
+            _ => normal(path, b),
+        }) => panic!("ended while the ledger was held: {done:?}"),
+        () = found => {}
     }
+    let mut stopping = pin!(server.run(rig.hub.clone(), async {}));
+    tokio::select! {
+        biased;
+        done = &mut stopping => panic!("stopped while the ledger was held: {done:?}"),
+        () = std::future::ready(()) => {}
+    }
+    db.execute_batch("COMMIT").unwrap();
+    timeout(LIMIT, stopping).await.unwrap().unwrap();
+
+    let settings = rig.muse.queue.lock().await.settings.clone();
+    rig.muse = Arc::new(Muse::new(settings, rig.store.clone(), rig.home.path()));
+    rig.hub = Arc::new(Hub::new(Ledger::open(&path).unwrap(), vec![rig.muse.clone()]).unwrap());
+    let block = rig.hub.routes().await.unwrap().remove(0).disabled;
+    assert_eq!(block.expect("the block was lost").reason, "warning");
+    let next = rig.hub.submit("muse", "question").await;
+    assert!(matches!(next, Err(Error::RouteDisabled { .. })), "{next:?}");
 }
 
 #[tokio::test]

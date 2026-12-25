@@ -1,4 +1,3 @@
-use super::chat::WarningAfterGap;
 use crate::pickle::{Seen, still_working};
 use nunchi_core::provider::{EventSink, ProviderError, ProviderEvent};
 
@@ -9,8 +8,6 @@ const MAX_ITEMS: usize = 1024;
 pub struct TaskEvents<'a> {
     pub hub: &'a EventSink,
     budget: EventBudget,
-    /// Settled once the turn is over.
-    pub gap: Option<WarningAfterGap>,
 }
 
 impl<'a> TaskEvents<'a> {
@@ -18,7 +15,6 @@ impl<'a> TaskEvents<'a> {
         Self {
             hub,
             budget: EventBudget::default(),
-            gap: None,
         }
     }
 

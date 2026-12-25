@@ -208,7 +208,8 @@ impl Ledger {
         write: Option<(&str, &str, &str)>,
     ) -> Result<Task> {
         let mut conn = self.lock();
-        // A read that turns into a write is refused at once while another connection writes.
+        // Taking the write lock first waits for another connection's write. Only a read that
+        // turned into a write would be refused instead.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current =
             load_task(&tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
@@ -683,6 +684,21 @@ mod tests {
                 ..Default::default()
             })
             .unwrap()
+    }
+
+    #[test]
+    fn event_is_recorded_after_another_connection_finishes_writing() {
+        let (ledger, dir) = ledger();
+        let id = ledger.create_task("pickle", "x").unwrap().id;
+        let other = Connection::open(dir.path().join("ledger.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        // The other writer commits only once the event is blocked on its lock.
+        ledger
+            .lock()
+            .busy_handler(Some(move |_| other.execute_batch("COMMIT").is_ok()))
+            .unwrap();
+        let task = ledger.record(&id, &ProviderEvent::Reply("ok".into()));
+        assert_eq!(task.unwrap().result.as_deref(), Some("ok"));
     }
 
     #[test]
