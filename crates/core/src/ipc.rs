@@ -20,7 +20,8 @@ use tokio::task::JoinSet;
 use crate::hub::Hub;
 use crate::inbox::{Action, Outcome};
 use crate::model::{
-    AgentInfo, Approval, ApprovalQuery, Event, HistoryQuery, Route, Task, TaskPage, TaskQuery,
+    AgentInfo, Approval, ApprovalQuery, ApprovalState, Event, HistoryQuery, Route, Task, TaskPage,
+    TaskQuery,
 };
 use crate::{Error, MAX_REPLY_BYTES, Result};
 
@@ -28,11 +29,12 @@ pub const PROTOCOL_VERSION: u32 = 3;
 /// Longest single `wait`, so a client cannot hold a connection open forever.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
 pub(crate) const MAX_REQUEST_BYTES: usize = 1 << 20;
-/// Start of the error a daemon answers when it does not know the request, as an older
-/// build does for a newer one.
-pub const UNKNOWN_REQUEST_PREFIX: &str = "malformed request: unknown variant";
-/// The same for a field it does not know in a request it does.
-pub const UNKNOWN_FIELD_PREFIX: &str = "malformed request: unknown field";
+/// Starts of the errors a daemon answers when it does not know the request, or a field of
+/// one it does, as an older build does for a newer one.
+const UNKNOWN_PREFIXES: [&str; 2] = [
+    "malformed request: unknown variant",
+    "malformed request: unknown field",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -50,8 +52,8 @@ pub enum Request {
         timeout_ms: u64,
     },
     History(HistoryQuery),
-    /// Added after protocol 3 shipped: an older daemon answers it with an
-    /// [`UNKNOWN_REQUEST_PREFIX`] error and keeps serving the other requests.
+    /// Added after protocol 3 shipped: an older daemon refuses it, which the client reports
+    /// as [`Error::DaemonOutdated`], and keeps serving the other requests.
     Tasks(TaskQuery),
     Inbox {
         agent: String,
@@ -86,6 +88,29 @@ pub enum Reply {
     Routes(Vec<Route>),
     Route(Route),
     Error(String),
+}
+
+impl Reply {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Agents(_) => "agents",
+            Self::Task(_) => "task",
+            Self::History(_) => "history",
+            Self::Tasks(_) => "tasks",
+            Self::Inbox(_) => "inbox",
+            Self::Approvals(_) => "approvals",
+            Self::Routes(_) => "routes",
+            Self::Route(_) => "route",
+            Self::Error(_) => "error",
+        }
+    }
+}
+
+pub struct ApprovalPage {
+    /// Pending ones first, the newest of each first.
+    pub list: Vec<Approval>,
+    /// Some were left out: pending ones are kept first, then the newest.
+    pub partial: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -356,7 +381,36 @@ impl Client {
         .await
     }
 
-    /// A daemon older than a field of `query` refuses it with [`UNKNOWN_FIELD_PREFIX`].
+    /// At most `shown` approvals. Every approval ever asked for is kept, so a page of them is
+    /// asked for again with fewer when very long ones do not fit in one reply.
+    pub async fn approval_page(
+        &self,
+        all: bool,
+        task_id: Option<&str>,
+        mut shown: u32,
+    ) -> Result<ApprovalPage> {
+        let too_large = Error::ReplyTooLarge.to_string();
+        loop {
+            // One more than is shown tells whether any were left out.
+            let query = ApprovalQuery {
+                all,
+                task_id: task_id.map(str::to_owned),
+                limit: Some(shown + 1),
+            };
+            match self.approvals_matching(query).await {
+                Err(Error::Remote(message)) if message == too_large && shown > 1 => shown /= 2,
+                result => {
+                    let mut list = result?;
+                    list.reverse();
+                    list.sort_by_key(|approval| approval.state != ApprovalState::Pending);
+                    let partial = list.len() > shown as usize;
+                    list.truncate(shown as usize);
+                    return Ok(ApprovalPage { list, partial });
+                }
+            }
+        }
+    }
+
     pub async fn approvals_matching(&self, query: ApprovalQuery) -> Result<Vec<Approval>> {
         match self.call(&Request::Approvals(query)).await? {
             Reply::Approvals(approvals) => Ok(approvals),
@@ -446,6 +500,13 @@ impl Client {
             });
         }
         match serde_json::from_str(envelope.body.get()).map_err(protocol_error)? {
+            Reply::Error(message)
+                if UNKNOWN_PREFIXES
+                    .iter()
+                    .any(|prefix| message.starts_with(prefix)) =>
+            {
+                Err(Error::DaemonOutdated)
+            }
             Reply::Error(message) => Err(Error::Remote(message)),
             reply => Ok(reply),
         }
@@ -467,5 +528,6 @@ fn protocol_error(err: serde_json::Error) -> Error {
 }
 
 fn unexpected(reply: &Reply) -> Error {
-    Error::Protocol(format!("unexpected reply: {reply:?}"))
+    // Only the name: a reply can hold approval keys and one-time codes.
+    Error::Protocol(format!("unexpected reply: {}", reply.name()))
 }

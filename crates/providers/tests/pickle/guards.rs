@@ -8,7 +8,7 @@ use nunchi_core::model::{ApprovalKind, ApprovalState, EventKind, TaskState};
 use nunchi_providers::pickle::keychain::SecretStore;
 use serde_json::json;
 
-use crate::fake::{Backend, Failure, HEAD_SEQ, Step, assistant};
+use crate::fake::{Backend, Failure, Fault, HEAD_SEQ, Step, assistant};
 use crate::rig::{Rig, failing_post, history, hub, items, rig, rig_with, run, scripted};
 
 #[tokio::test]
@@ -37,6 +37,55 @@ async fn unrecognised_refusals_block_the_route_instead_of_asking_for_login() {
             "{error}"
         );
     }
+}
+
+fn unavailable() -> Fault {
+    Fault::Refused(Failure::json(StatusCode::SERVICE_UNAVAILABLE, "{}"))
+}
+
+#[tokio::test]
+async fn polling_outlives_a_few_transient_failures_in_a_row() {
+    let mut backend = scripted(vec![items(vec![assistant("답")])]);
+    backend.delta_faults = [unavailable(), Fault::Cut, unavailable()].into();
+    let rig = rig(backend, "").await;
+    let done = run(&rig.hub, "질문").await;
+    assert_eq!(done.result.as_deref(), Some("답"), "{:?}", done.error);
+    let backend = rig.backend.lock().unwrap();
+    assert_eq!(
+        (backend.post_attempts, backend.refresh_tokens.len()),
+        (1, 1)
+    );
+}
+
+#[tokio::test]
+async fn polling_gives_up_after_the_retries_and_keeps_the_route() {
+    let mut backend = scripted(vec![items(vec![assistant("답")])]);
+    backend.delta_faults = (0..5).map(|_| unavailable()).collect();
+    let rig = rig(backend, "").await;
+    let done = run(&rig.hub, "질문").await;
+    assert_eq!(done.error.as_deref(), Some("Pickle returned HTTP 503 `-`"));
+    assert_eq!(rig.backend.lock().unwrap().delta_faults.len(), 1);
+    assert_eq!(rig.hub.routes().await.unwrap()[0].disabled, None);
+}
+
+#[tokio::test]
+async fn a_prompt_is_never_posted_twice() {
+    let failure = Failure::json(StatusCode::SERVICE_UNAVAILABLE, "{}");
+    let rig = rig(failing_post(failure), "").await;
+    let done = run(&rig.hub, "질문").await;
+    assert_eq!(done.error.as_deref(), Some("Pickle returned HTTP 503 `-`"));
+    assert_eq!(rig.backend.lock().unwrap().post_attempts, 1);
+}
+
+#[tokio::test]
+async fn an_oversized_body_fails_the_task_without_a_retry() {
+    let mut backend = scripted(vec![items(vec![assistant("답")])]);
+    backend.delta_faults = [Fault::Huge((16 << 20) + 1), unavailable()].into();
+    let rig = rig(backend, "").await;
+    let done = run(&rig.hub, "질문").await;
+    let error = done.error.unwrap();
+    assert!(error.contains("larger than 16 MiB"), "{error}");
+    assert_eq!(rig.backend.lock().unwrap().delta_faults.len(), 1);
 }
 
 #[tokio::test]

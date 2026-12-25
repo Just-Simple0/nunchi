@@ -53,6 +53,7 @@ pub async fn block_login(home: &Path, agent: &str, reason: &str) -> Result<Block
                     Error::Remote(_)
                     | Error::Protocol(_)
                     | Error::VersionMismatch { .. }
+                    | Error::DaemonOutdated
                     | Error::Io(_)
                     | Error::Connect(_),
                 ) => {

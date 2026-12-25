@@ -47,6 +47,20 @@ pub enum ApiError {
     Session(String),
 }
 
+impl ApiError {
+    /// A failure that says nothing about the account or the request, so a read may be repeated.
+    pub(crate) fn is_transient(&self) -> bool {
+        matches!(
+            self,
+            Self::Transport(_)
+                | Self::Status {
+                    status: 502..=504,
+                    ..
+                }
+        )
+    }
+}
+
 impl From<ApiError> for ProviderError {
     fn from(err: ApiError) -> Self {
         match err {
@@ -58,12 +72,15 @@ impl From<ApiError> for ProviderError {
     }
 }
 
+const MAX_BODY: usize = 16 << 20;
+
 pub(crate) struct Api {
     http: reqwest::Client,
     base: Url,
     version: String,
     build: String,
     launch_id: String,
+    retry_pause: Duration,
 }
 
 impl Api {
@@ -80,7 +97,12 @@ impl Api {
             version: settings.app_version.clone(),
             build: settings.app_build.clone(),
             launch_id: uuid::Uuid::now_v7().to_string(),
+            retry_pause: settings.poll_interval,
         })
+    }
+
+    pub(crate) fn retry_pause(&self) -> Duration {
+        self.retry_pause
     }
 
     pub(crate) fn http(&self) -> &reqwest::Client {
@@ -128,7 +150,7 @@ impl Api {
             .build()
             .map_err(|err| ApiError::Transport(err.without_url().to_string()))?;
         let (method, path) = (request.method().clone(), request.url().path().to_owned());
-        let response = match self.http.execute(request).await {
+        let mut response = match self.http.execute(request).await {
             Ok(response) => response,
             Err(err) => {
                 tracing::warn!(%method, path, "pickle request failed to send");
@@ -141,8 +163,27 @@ impl Api {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.contains("text/html"));
-        let body = response.text().await.unwrap_or_default();
-        let json = serde_json::from_str::<Value>(&body).ok();
+        let mut body = Vec::new();
+        loop {
+            match response.chunk().await {
+                Ok(Some(chunk)) if chunk.len() <= MAX_BODY - body.len() => {
+                    body.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Ok(Some(_)) if status < 400 => {
+                    return Err(ApiError::Malformed("the body is larger than 16 MiB"));
+                }
+                Err(err) if status < 400 => {
+                    return Err(ApiError::Transport(scrub(&err.without_url().to_string())));
+                }
+                // A refusal is still classified, by its status alone.
+                Ok(Some(_)) | Err(_) => {
+                    body.clear();
+                    break;
+                }
+            }
+        }
+        let json = serde_json::from_str::<Value>(&String::from_utf8_lossy(&body)).ok();
         if status < 400 {
             tracing::debug!(%method, path, status, "pickle http");
         } else {

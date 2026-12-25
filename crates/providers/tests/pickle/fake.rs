@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -38,6 +39,15 @@ impl Failure {
     }
 }
 
+/// What a delta request gets instead of a delta.
+pub enum Fault {
+    Refused(Failure),
+    /// The connection closes in the middle of the body.
+    Cut,
+    /// A JSON body of this many bytes.
+    Huge(usize),
+}
+
 #[derive(Default)]
 pub struct Backend {
     pub script: VecDeque<Step>,
@@ -48,6 +58,8 @@ pub struct Backend {
     pub unauthorised: usize,
     pub fail_refresh: Option<Failure>,
     pub fail_post: Option<Failure>,
+    /// Used up one by one by the delta requests after a posted prompt.
+    pub delta_faults: VecDeque<Fault>,
     pub messages: Vec<Value>,
     pub card_states: Vec<Value>,
     /// Replaces the rooms `/api/sync` lists (a DM and the character room).
@@ -103,6 +115,11 @@ fn fail(failure: &Failure) -> Response {
         .into_response()
 }
 
+fn cut_body() -> Body {
+    let chunks = [Ok("{\"items\""), Err(std::io::Error::other("cut"))];
+    Body::from_stream(futures_util::stream::iter(chunks))
+}
+
 fn authorised(backend: &mut Backend, headers: &HeaderMap) -> bool {
     let expected = format!("Bearer fake-jwt-{}", backend.refresh_tokens.len());
     let ok = headers
@@ -153,6 +170,15 @@ async fn delta(
     authorised(&mut backend, &headers);
     if query.limit == Some(1) && query.after_seq == 0 {
         return Json(json!({"head_seq": HEAD_SEQ, "items": []})).into_response();
+    }
+    if backend.posted
+        && let Some(fault) = backend.delta_faults.pop_front()
+    {
+        return match fault {
+            Fault::Refused(failure) => fail(&failure),
+            Fault::Cut => ([(header::CONTENT_LENGTH, "100")], cut_body()).into_response(),
+            Fault::Huge(size) => format!("\"{}\"", "x".repeat(size - 2)).into_response(),
+        };
     }
     if backend.posted {
         match backend.script.pop_front() {

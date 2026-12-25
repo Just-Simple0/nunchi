@@ -1,10 +1,8 @@
 //! What the pages read from the daemon.
 
 use nunchi_core::Error;
-use nunchi_core::ipc::{Client, UNKNOWN_FIELD_PREFIX, UNKNOWN_REQUEST_PREFIX};
-use nunchi_core::model::{
-    Approval, ApprovalQuery, ApprovalState, Event, HistoryQuery, TaskPage, TaskQuery,
-};
+use nunchi_core::ipc::{ApprovalPage, Client};
+use nunchi_core::model::{Event, HistoryQuery, TaskPage, TaskQuery};
 
 /// Why the daemon could not answer.
 #[derive(Debug)]
@@ -21,13 +19,7 @@ impl From<Error> for Unavailable {
     fn from(err: Error) -> Self {
         match err {
             Error::DaemonUnavailable(_) => Self::NotRunning,
-            Error::Remote(message)
-                if [UNKNOWN_REQUEST_PREFIX, UNKNOWN_FIELD_PREFIX]
-                    .iter()
-                    .any(|prefix| message.starts_with(prefix)) =>
-            {
-                Self::Outdated
-            }
+            Error::DaemonOutdated => Self::Outdated,
             err @ (Error::Protocol(_) | Error::VersionMismatch { .. }) => {
                 Self::Mismatch(err.to_string())
             }
@@ -56,41 +48,12 @@ pub(crate) async fn history(
 /// Approvals shown at once.
 const MAX_APPROVALS: u32 = 200;
 
-pub(crate) struct Approvals {
-    /// Pending ones first, the newest of each first.
-    pub list: Vec<Approval>,
-    /// Some were left out: pending ones are kept first, then the newest.
-    pub partial: bool,
-}
-
-/// Every approval ever asked for is kept, so a page of them is bounded, and asked for again
-/// with fewer when very long ones do not fit in one reply.
 pub(crate) async fn approvals(
     client: &Client,
     all: bool,
     task_id: Option<&str>,
-) -> Result<Approvals, Unavailable> {
-    let too_large = Error::ReplyTooLarge.to_string();
-    let mut shown = MAX_APPROVALS;
-    loop {
-        // One more than is shown tells whether any were left out.
-        let query = ApprovalQuery {
-            all,
-            task_id: task_id.map(str::to_owned),
-            limit: Some(shown + 1),
-        };
-        match client.approvals_matching(query).await {
-            Err(Error::Remote(message)) if message == too_large && shown > 1 => shown /= 2,
-            result => {
-                let mut list = result?;
-                list.reverse();
-                list.sort_by_key(|approval| approval.state != ApprovalState::Pending);
-                let partial = list.len() > shown as usize;
-                list.truncate(shown as usize);
-                return Ok(Approvals { list, partial });
-            }
-        }
-    }
+) -> Result<ApprovalPage, Unavailable> {
+    Ok(client.approval_page(all, task_id, MAX_APPROVALS).await?)
 }
 
 pub(crate) async fn tasks(client: &Client, query: TaskQuery) -> Result<TaskPage, Unavailable> {
