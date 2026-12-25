@@ -18,11 +18,14 @@ use clap::{Parser, Subcommand};
 use launchd::{Instance, Job, Log};
 use nunchi_core::config::Config;
 use nunchi_core::hub::Hub;
-use nunchi_core::ipc::{Client, MAX_WAIT, Server};
+use nunchi_core::ipc::{Client, MAX_WAIT, STOP_LIMIT, Server};
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{HistoryQuery, Task, TaskState};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
+
+/// What a stopped daemon still gets to finish a ledger or Keychain write that already began.
+const LEFTOVER_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Parser)]
 #[command(
@@ -399,11 +402,40 @@ async fn daemon(home: &Path, log: Option<Log>) -> anyhow::Result<()> {
     let providers = nunchi_providers::build(&Config::load(home)?, home)?;
     let ledger = Ledger::open(&nunchi_core::ledger_path(home))?;
     let hub = Arc::new(Hub::new(ledger, providers)?);
-    let shutdown = shutdown_signal()?;
+    let shutdown = daemon_shutdown_signal(STOP_LIMIT + LEFTOVER_LIMIT)?;
     tracing::info!(socket = %socket.display(), "nunchi daemon listening");
     server.run(hub, shutdown).await?;
     tracing::info!("nunchi daemon stopped");
     Ok(())
+}
+
+/// [`shutdown_signal`] for the daemon; `limit` later the process ends even if it is not done. Runs
+/// on a thread of its own, because an adapter that never awaits can hold every thread of the
+/// runtime, and dropping the runtime waits for it.
+fn daemon_shutdown_signal(limit: Duration) -> anyhow::Result<impl Future<Output = ()>> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let signalled = {
+        let _runtime = runtime.enter();
+        shutdown_signal()?
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        runtime.block_on(async {
+            signalled.await;
+            // Nobody listens once the daemon has failed on its own.
+            let _ = stop.send(());
+            tokio::time::sleep(limit).await;
+        });
+        tracing::error!("something in the daemon did not stop in time; ending the process");
+        std::process::exit(1);
+    });
+    Ok(async move {
+        if stopped.await.is_err() {
+            tracing::error!("the signal listener is gone; stopping");
+        }
+    })
 }
 
 fn shutdown_signal() -> anyhow::Result<impl Future<Output = ()>> {
@@ -491,6 +523,47 @@ mod tests {
         };
         assert_eq!(port(&["nunchi", "web"]), 0);
         assert_eq!(port(&["nunchi", "web", "--port", "4321"]), 4321);
+    }
+
+    /// The child can only leave through the signal thread: its one runtime thread is never free.
+    #[test]
+    fn a_stop_signal_ends_a_daemon_whose_runtime_is_stuck() {
+        const STUCK: &str = "NUNCHI_TEST_STUCK";
+        if std::env::var_os(STUCK).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(STUCK, "1")
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(1));
+            return;
+        }
+        // Only ends a test that hangs.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(60));
+            std::process::exit(3);
+        });
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let stopped = {
+            let _runtime = runtime.enter();
+            daemon_shutdown_signal(Duration::ZERO).unwrap()
+        };
+        let (held, hold) = std::sync::mpsc::channel();
+        runtime.spawn(async move {
+            held.send(()).unwrap();
+            loop {
+                std::hint::spin_loop();
+            }
+        });
+        hold.recv().unwrap();
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
+            .unwrap();
+        runtime.block_on(stopped);
+        drop(runtime);
     }
 
     #[tokio::test(start_paused = true)]
