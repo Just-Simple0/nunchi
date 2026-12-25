@@ -164,6 +164,7 @@ nunchi service status                # 브리지는 인증 없이 열려 있는 
 - 401(키 불일치) → `Failed("dots-bridge rejected the API key: restart nunchi dots serve")`. 연결 거부 → `Failed("dots-bridge is not running")`.
 - 프롬프트는 16,000자까지만 받아. 넘으면 보내지 않고 실패해(브리지 본문 상한 300 KiB 안쪽).
 - 답 텍스트는 최대 64,000자(브리지 도구 상한)야. 비서 응답이라 신뢰할 수 없는 데이터로 다뤄. MCP 울타리는 기존 그대로 적용돼.
+  MCP의 작업 조회는 답을 20,000자까지만 보여 줘. 나머지는 터미널의 `nunchi status <작업 id>`나 웹 대시보드의 작업 상세에서 봐.
 - 데몬 재시작: 허브가 끝나지 않은 작업을 실패로 기록해. 그 뒤 dot이 보낸 답은 브리지 DB에만 남아.
   이를 원장에 늦게 붙이는 기능은 후속 이슈로 남겨(`state`에 `request_id`를 저장해 두면 나중에 붙일 수 있어).
 

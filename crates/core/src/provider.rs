@@ -183,6 +183,12 @@ pub trait Provider: Send + Sync + 'static {
     }
 
     /// Delivers the task and reports what happens through `sink`.
+    ///
+    /// An adapter that can see approvals must not send while one is still open in the agent's
+    /// app, also one from an earlier task: the agent could read the prompt as its answer. It
+    /// emits that approval and fails the task unsent. The hub does not check this: it closes a
+    /// task's approvals when the task ends, although the app may still hold them open.
+    ///
     /// An error or panic adds a failed event after queued events. The first
     /// recorded reply or failure determines the task; later events are logged.
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError>;

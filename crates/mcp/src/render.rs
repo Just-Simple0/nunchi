@@ -5,7 +5,8 @@
 
 use std::fmt::Write;
 
-use nunchi_core::model::{AgentInfo, Approval, Delivery, Event, EventKind, Task, TaskState};
+use nunchi_core::ipc::ApprovalPage;
+use nunchi_core::model::{AgentInfo, Delivery, Event, EventKind, Task, TaskState};
 
 use crate::fence::Fence;
 
@@ -105,6 +106,9 @@ const APPROVAL_DETAILS_HIDDEN: &str = "(approval details are shown only in the a
 /// Event kinds whose ledger text is approval detail: the question, or the agent's key.
 pub(crate) const HIDDEN_KINDS: [EventKind; 2] = [EventKind::Approval, EventKind::ApprovalResolved];
 
+/// Shorter than a task's own fields, because one call can return a hundred events.
+const MAX_EVENT_CHARS: usize = 2_000;
+
 fn hides_text(kind: EventKind) -> bool {
     HIDDEN_KINDS.contains(&kind)
 }
@@ -126,19 +130,19 @@ pub(crate) fn events(events: &[Event], fence: &Fence) -> String {
             if hides_text(event.kind) {
                 APPROVAL_DETAILS_HIDDEN.to_owned()
             } else {
-                fence.wrap(&event.text)
+                fence.wrap_up_to(MAX_EVENT_CHARS, &event.text)
             }
         );
     }
     out
 }
 
-pub(crate) fn approvals(approvals: &[Approval]) -> String {
-    if approvals.is_empty() {
+pub(crate) fn approvals(page: &ApprovalPage) -> String {
+    if page.list.is_empty() {
         return "no approvals".into();
     }
     let mut out = String::new();
-    for approval in approvals {
+    for approval in &page.list {
         let _ = writeln!(
             out,
             "approval {}\ntask: {}\nagent: {}\nkind: {}\nstate: {}\noptions: {}\n\
@@ -151,6 +155,14 @@ pub(crate) fn approvals(approvals: &[Approval]) -> String {
             approval.options.len(),
             approval.created_ms,
             approval.updated_ms
+        );
+    }
+    if page.partial {
+        let _ = writeln!(
+            out,
+            "[truncated] {} approvals are shown, pending ones first and then the newest; there \
+             are more.",
+            page.list.len()
         );
     }
     out.push_str(

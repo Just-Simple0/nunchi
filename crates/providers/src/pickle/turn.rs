@@ -189,7 +189,7 @@ impl<'s> Watch<'s> {
                     outcome: ApprovalOutcome::Expired,
                 },
                 ProviderEvent::Failed(format!(
-                    "approval {key} was not answered within {:?}",
+                    "an approval was not answered within {:?}",
                     self.settings.card_ttl
                 )),
             ]);
