@@ -4,11 +4,14 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use nunchi_core::Error;
+use nunchi_core::hub::Hub;
+use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{ApprovalKind, ApprovalState, EventKind, TaskState};
+use nunchi_core::provider::Provider;
 use nunchi_providers::pickle::keychain::SecretStore;
 use serde_json::json;
 
-use crate::fake::{Backend, Failure, HEAD_SEQ, Step, assistant};
+use crate::fake::{Backend, Failure, Fault, HEAD_SEQ, Step, assistant};
 use crate::rig::{Rig, failing_post, history, hub, items, rig, rig_with, run, scripted};
 
 #[tokio::test]
@@ -36,6 +39,71 @@ async fn unrecognised_refusals_block_the_route_instead_of_asking_for_login() {
             rig.hub.routes().await.unwrap()[0].disabled.is_some(),
             "{error}"
         );
+    }
+}
+
+fn unavailable() -> Fault {
+    Fault::Refused(Failure::json(StatusCode::SERVICE_UNAVAILABLE, "{}"))
+}
+
+#[tokio::test]
+async fn polling_outlives_a_few_transient_failures_in_a_row() {
+    let mut backend = scripted(vec![items(vec![assistant("답")])]);
+    backend.delta_faults = [unavailable(), Fault::Cut(StatusCode::OK), unavailable()].into();
+    let rig = rig(backend, "").await;
+    let done = run(&rig.hub, "질문").await;
+    assert_eq!(done.result.as_deref(), Some("답"), "{:?}", done.error);
+    let backend = rig.backend.lock().unwrap();
+    assert_eq!(
+        (backend.post_attempts, backend.refresh_tokens.len()),
+        (1, 1)
+    );
+}
+
+#[tokio::test]
+async fn polling_gives_up_after_the_retries_and_keeps_the_route() {
+    let mut backend = scripted(vec![items(vec![assistant("답")])]);
+    backend.delta_faults = (0..5).map(|_| unavailable()).collect();
+    let rig = rig(backend, "").await;
+    let done = run(&rig.hub, "질문").await;
+    assert_eq!(done.error.as_deref(), Some("Pickle returned HTTP 503 `-`"));
+    assert_eq!(rig.backend.lock().unwrap().delta_faults.len(), 1);
+    assert_eq!(rig.hub.routes().await.unwrap()[0].disabled, None);
+}
+
+#[tokio::test]
+async fn a_prompt_is_never_posted_twice() {
+    let failure = Failure::json(StatusCode::SERVICE_UNAVAILABLE, "{}");
+    let rig = rig(failing_post(failure), "").await;
+    let done = run(&rig.hub, "질문").await;
+    assert_eq!(done.error.as_deref(), Some("Pickle returned HTTP 503 `-`"));
+    assert_eq!(rig.backend.lock().unwrap().post_attempts, 1);
+}
+
+#[tokio::test]
+async fn an_oversized_body_fails_the_task_without_a_retry() {
+    let mut backend = scripted(vec![items(vec![assistant("답")])]);
+    backend.delta_faults = [Fault::Huge(StatusCode::OK), unavailable()].into();
+    let rig = rig(backend, "").await;
+    let done = run(&rig.hub, "질문").await;
+    let error = done.error.unwrap();
+    assert!(error.contains("larger than 16 MiB"), "{error}");
+    assert_eq!(rig.backend.lock().unwrap().delta_faults.len(), 1);
+}
+
+#[tokio::test]
+async fn a_refusal_with_an_oversized_or_cut_body_turns_the_route_off_by_its_status() {
+    for fault in [
+        Fault::Huge(StatusCode::UNAUTHORIZED),
+        Fault::Cut(StatusCode::UNAUTHORIZED),
+    ] {
+        let mut backend = scripted(vec![items(vec![assistant("답")])]);
+        backend.delta_faults = [fault, unavailable()].into();
+        let rig = rig(backend, "").await;
+        let error = run(&rig.hub, "질문").await.error.unwrap();
+        assert!(error.contains("(HTTP 401, `non-JSON body`)"), "{error}");
+        assert!(rig.hub.routes().await.unwrap()[0].disabled.is_some());
+        assert_eq!(rig.backend.lock().unwrap().delta_faults.len(), 1);
     }
 }
 
@@ -261,7 +329,7 @@ async fn sync_without_a_character_room_never_falls_back_to_another_room() {
 
 #[tokio::test]
 async fn suspension_notice_in_the_room_disables_the_route_once() {
-    let late = json!({"seq": HEAD_SEQ + 1, "role": "assistant", "text": "늦은 답"});
+    let late = json!({"seq": HEAD_SEQ + 1, "role": "assistant", "text": "app-only"});
     let notice = json!({"seq": HEAD_SEQ + 2, "role": "system", "notice": "계정이 정지되었습니다"});
     let rig = rig(
         Backend {
@@ -287,10 +355,16 @@ async fn suspension_notice_in_the_room_disables_the_route_once() {
     assert_eq!(rig.backend.lock().unwrap().post_attempts, 0);
     let events = history(&rig.hub).await;
     assert!(
-        events.contains(&(EventKind::Progress, "[이전 작업의 늦은 답] 늦은 답".into())),
+        events
+            .iter()
+            .any(|(kind, text)| *kind == EventKind::Progress && text.contains("비서 메시지 1건")),
         "{events:?}"
     );
-    assert!(!events.iter().any(|(_, text)| text.contains("계정이")));
+    assert!(
+        !events
+            .iter()
+            .any(|(_, text)| text.contains("app-only") || text.contains("계정이"))
+    );
 
     // The notice is behind the stored cursor, so it does not block the route again.
     rig.hub
@@ -309,6 +383,61 @@ async fn suspension_notice_in_the_room_disables_the_route_once() {
         done.error
     );
     assert_eq!(rig.backend.lock().unwrap().posts, ["after".to_owned()]);
+}
+
+#[tokio::test]
+async fn messages_before_the_prompt_are_counted_but_never_stored() {
+    let rig = rig(
+        Backend {
+            messages: vec![
+                json!({"seq": HEAD_SEQ + 1, "role": "user", "text": "secret-user"}),
+                json!({"seq": HEAD_SEQ + 2, "role": "subagent", "title": "secret-job"}),
+                json!({"seq": HEAD_SEQ + 3, "role": "assistant", "text": "secret-answer"}),
+                json!({"seq": HEAD_SEQ + 4, "role": "system", "notice": "secret-notice"}),
+                json!({"seq": HEAD_SEQ + 5, "role": "agent_request", "state": "pending",
+                    "request": {"kind": "card", "question": "결제할까요?"}}),
+            ],
+            ..Backend::default()
+        },
+        "",
+    )
+    .await;
+    let home = tempfile::tempdir().unwrap();
+    let ledger = Ledger::open(&nunchi_core::ledger_path(home.path())).unwrap();
+    let hub = Hub::new(ledger, vec![Arc::clone(&rig.pickle) as Arc<dyn Provider>]).unwrap();
+
+    // The card among them is still recorded and still holds the prompt back.
+    let held = run(&hub, "hello").await;
+    assert_eq!(held.state, TaskState::Failed);
+    assert_eq!(hub.approvals(false).await.unwrap()[0].key, "15");
+    {
+        let mut backend = rig.backend.lock().unwrap();
+        assert_eq!(backend.post_attempts, 0);
+        backend.card_states = vec![json!({"seq": HEAD_SEQ + 5, "state": "answered"})];
+        backend.answer_next_prompt(items(vec![assistant("current")]));
+    }
+    let done = run(&hub, "after").await;
+    assert_eq!(done.result.as_deref(), Some("current"), "{:?}", done.error);
+
+    let events = history(&hub).await;
+    let progress: Vec<_> = events
+        .iter()
+        .filter(|(kind, _)| *kind == EventKind::Progress)
+        .collect();
+    assert!(
+        progress.len() == 1 && progress[0].1.contains("비서 메시지 3건"),
+        "{events:?}"
+    );
+    assert!(!format!("{events:?} {held:?} {done:?}").contains("secret-"));
+    for file in std::fs::read_dir(home.path()).unwrap() {
+        let path = file.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(7).any(|part| part == b"secret-"),
+            "{}",
+            path.display()
+        );
+    }
 }
 
 #[tokio::test]

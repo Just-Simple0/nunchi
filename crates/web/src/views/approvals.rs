@@ -5,6 +5,7 @@ use std::sync::Arc;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use maud::{Html, html};
+use nunchi_core::ipc::ApprovalPage;
 use nunchi_core::model::{Approval, ApprovalState};
 use serde::Deserialize;
 
@@ -64,7 +65,7 @@ pub(super) fn partial_approvals() -> Html {
 }
 
 async fn list(app: &App, all: bool) -> Result<Html, Unavailable> {
-    let data::Approvals {
+    let ApprovalPage {
         list: approvals,
         partial,
     } = data::approvals(&app.client, all, None).await?;

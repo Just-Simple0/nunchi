@@ -30,6 +30,8 @@ use super::settings::PRODUCTION;
 const ACCOUNT: &str = "pickle-session";
 const JWT_LIFETIME: Duration = Duration::from_secs(300);
 const REFRESH_MARGIN: Duration = Duration::from_secs(60);
+/// Further tries of a read after transient failures.
+const RETRIES: u32 = 3;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
 struct StoredSession {
@@ -118,23 +120,33 @@ impl Session {
         Ok(jwt)
     }
 
-    /// An authenticated call; a 401 drops the cached JWT so the next call refreshes.
+    /// An authenticated call; a 401 drops the cached JWT so the next call refreshes. Only a
+    /// GET is tried again: a POST whose answer was lost may have been carried out.
     pub(crate) async fn call(
         &self,
         method: Method,
         path: &str,
         body: Option<&Value>,
     ) -> Result<Value, ApiError> {
-        let jwt = self.jwt().await?;
-        let mut request = self.api.request(method, path, Some(&jwt));
-        if let Some(body) = body {
-            request = request.json(body);
+        let mut retries = if method == Method::GET { RETRIES } else { 0 };
+        loop {
+            let jwt = self.jwt().await?;
+            let mut request = self.api.request(method.clone(), path, Some(&jwt));
+            if let Some(body) = body {
+                request = request.json(body);
+            }
+            match self.api.send(request).await {
+                Err(err) if retries > 0 && err.is_transient() => {
+                    retries -= 1;
+                    tokio::time::sleep(self.api.retry_pause()).await;
+                }
+                Err(ApiError::LoginRequired) => {
+                    *self.jwt.lock().await = None;
+                    return Err(ApiError::LoginRequired);
+                }
+                result => return result,
+            }
         }
-        let result = self.api.send(request).await;
-        if matches!(result, Err(ApiError::LoginRequired)) {
-            *self.jwt.lock().await = None;
-        }
-        result
     }
 
     pub(crate) async fn issue(&self, response: &Value) -> Result<(), ApiError> {
