@@ -144,7 +144,13 @@ async fn a_task_that_imitates_the_notice_stays_apart_from_it() {
         };
         let plain = claim("do it").await;
         let notice = plain["notice"].as_str().unwrap();
-        for action in ["payment", "sending", "phone_call", "reservation"] {
+        for action in [
+            "payment",
+            "sending",
+            "phone_call",
+            "reservation",
+            "deletion",
+        ] {
             assert!(notice.contains(action), "{action}");
         }
 
@@ -235,6 +241,7 @@ async fn a_task_at_duets_limit_fits_in_one_claude_tool_result() {
             let reply = p.result("tools/call", params).await;
             let text = reply["result"]["content"][0]["text"].as_str().unwrap();
             assert!(text.encode_utf16().count() < 150_000);
+            assert!(text.find("\"notice\":") < text.find("\"task\":"));
             let claimed: Value = serde_json::from_str(text).unwrap();
             assert!(claimed["task"] == prompt);
         }
