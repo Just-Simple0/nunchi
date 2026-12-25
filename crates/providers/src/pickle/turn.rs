@@ -25,18 +25,18 @@ pub(crate) async fn run(
     sink: &EventSink,
 ) -> Result<(), ProviderError> {
     let room = Room::open(session, sink.state()).await?;
-    // Pickle pairs replies with prompts only by order, so anything that arrived since
-    // the last task belongs to it; keep it in history without counting it here.
-    // A suspension notice stops the task only after the rest of its delta is recorded.
+    // Pickle pairs replies with prompts only by order, so what arrived since the last task
+    // may be its late answer or a conversation the person had in the app. Only the count
+    // is recorded. A suspension notice stops the task after its delta is handled.
     let backlog = room.fetch().await?;
     let block = backlog.block();
-    for entry in backlog.entries {
-        match entry {
-            Entry::Progress(text) | Entry::Reply(text) => sink.emit(ProviderEvent::Progress(
-                format!("[이전 작업의 늦은 답] {text}"),
-            ))?,
-            Entry::Card(_) | Entry::Sent(_) => {}
-        }
+    let messages = backlog
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry, Entry::Progress(_) | Entry::Reply(_)))
+        .count();
+    if let Some(event) = unstored(messages, false) {
+        sink.emit(event)?;
     }
     // Earlier tasks' approvals were closed when those tasks ended, so these stay history
     // unless this task re-recorded the card itself.
@@ -94,6 +94,20 @@ pub(crate) async fn run(
             return Ok(());
         }
     }
+}
+
+/// Reports assistant messages that began before the prompt was sent, without their content.
+/// One task may report several times, each for messages not reported before. `missed` means
+/// the fetch may have skipped some, so the count is only a lower bound.
+pub(crate) fn unstored(count: usize, missed: bool) -> Option<ProviderEvent> {
+    let at_least = if missed { "적어도 " } else { "" };
+    (count > 0).then(|| {
+        ProviderEvent::Progress(format!(
+            "[저장하지 않은 메시지] 이 작업을 보내기 전에 시작된 비서 메시지 {at_least}{count}건을 새로 확인했어. \
+             이전 작업의 늦은 답인지 앱에서 나눈 대화인지 구분할 수 없어서 내용은 저장하지 않았어. \
+             비서 앱에서 볼 수 있어."
+        ))
+    })
 }
 
 pub(crate) enum Seen {
