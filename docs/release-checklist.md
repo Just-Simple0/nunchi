@@ -8,8 +8,19 @@
 |---|---|---|
 | 네 게이트 통과 | `cargo fmt --all --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings`, `cargo build --workspace --locked`, `cargo test --workspace --locked` | 2026-12-25 `e03cf98`: 통과(테스트 471건) |
 | `main`의 CI 통과 | GitHub Actions `rust` | 2026-12-25 `e03cf98`: 통과 |
-| 외부 라이브러리의 알려진 취약점 | `Cargo.lock`과 Dots 브리지의 `installed.txt`를 OSV에 조회. 취약점이 있는 옛 버전도 넣어 검사가 동작하는지 함께 확인 | 2026-12-25 `e03cf98`: Rust 351개, Python 63개에서 0건. `dots-bridge` 자체는 이 방법으로 확인하지 못함 |
+| 외부 라이브러리의 알려진 취약점 | Rust는 CI `Audit`(job `dependencies`)가 `Cargo.lock`을 검사(로컬은 표 아래 명령). Dots 브리지의 `installed.txt`는 OSV에 조회하고, 취약점이 있는 옛 버전도 넣어 검사가 동작하는지 함께 확인 | 2026-12-25 `e03cf98`: Rust 351개, Python 63개에서 0건. `dots-bridge` 자체는 이 방법으로 확인하지 못함. 2026-12-25 `47278b1`: cargo-deny 0.22.2 통과(로컬) |
 | 옮긴 코드의 출처와 고지 | `THIRD_PARTY_NOTICES.md` | 2026-12-25 `e03cf98`: oheasy, openpickle, dots-bridge, htmx 항목이 있음 |
+
+의존성 검사를 로컬에서 돌릴 때는 저장소 루트에서 아래를 실행해(Apple Silicon, `cargo`가 PATH에 있어야 해). 도구, 권고 목록, 크레이트를 모두 임시 폴더에 받아서 600MB쯤 잠시 써. 취약점, `deny.toml`에서 허용하지 않은 라이선스, crates.io가 아닌 출처가 있으면 실패해. 관리 중단(unmaintained), unsound, yanked는 경고만 떠. 설정은 `deny.toml`이야.
+
+```bash
+d=$(mktemp -d)
+curl -fsSL -o "$d/cargo-deny.tar.gz" https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.2/cargo-deny-0.22.2-aarch64-apple-darwin.tar.gz
+echo "901e729e66a544985d85762b75d6e109e06a67372c8176a4faf7ef30ec2468cd  $d/cargo-deny.tar.gz" | shasum -a 256 -c - &&
+  tar -xzf "$d/cargo-deny.tar.gz" -C "$d" &&
+  CARGO_HOME="$d/cargo-home" "$d/cargo-deny-0.22.2-aarch64-apple-darwin/cargo-deny" --all-features --locked check -W unmaintained -W unsound advisories licenses sources
+/usr/bin/trash "$d"
+```
 
 ## 2. 시크릿
 | 확인 | 방법 | 최근 결과 |
