@@ -8,15 +8,19 @@ use async_trait::async_trait;
 use nunchi_core::hub::Hub;
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{
-    Capabilities, Delivery, HistoryQuery, Submission, TaskQuery, TaskState, Transport,
+    ApprovalKind, Capabilities, Delivery, HistoryQuery, Submission, TaskQuery, TaskState, Transport,
 };
-use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
+use nunchi_core::provider::{
+    ApprovalRequest, EventSink, OutboundTask, Provider, ProviderError, ProviderEvent,
+};
 use nunchi_core::{Error, ledger_path};
 use rusqlite::Connection;
+use tokio::sync::Notify;
 
 struct Counting {
     id: &'static str,
     sends: Arc<AtomicUsize>,
+    asked: Arc<Notify>,
 }
 
 #[async_trait]
@@ -42,6 +46,18 @@ impl Provider for Counting {
             "block" => Err(ProviderError::Blocked {
                 reason: "suspended".into(),
             }),
+            "pay" => {
+                let request = ProviderEvent::Approval(ApprovalRequest {
+                    key: "card".into(),
+                    kind: ApprovalKind::Card,
+                    question: "pay?".into(),
+                    options: Vec::new(),
+                });
+                // Returns once the approval is recorded.
+                sink.emit_with_state(request, "seen", "card").await?;
+                self.asked.notify_one();
+                Ok(())
+            }
             text => sink.emit(ProviderEvent::Reply(format!("did {text}"))),
         }
     }
@@ -50,19 +66,22 @@ impl Provider for Counting {
 struct Rig {
     hub: Arc<Hub>,
     sends: Arc<AtomicUsize>,
+    asked: Arc<Notify>,
 }
 
 fn open(home: &Path) -> Rig {
     let sends = Arc::new(AtomicUsize::new(0));
+    let asked = Arc::new(Notify::new());
     let agent = |id| -> Arc<dyn Provider> {
         Arc::new(Counting {
             id,
             sends: Arc::clone(&sends),
+            asked: Arc::clone(&asked),
         })
     };
     let ledger = Ledger::open(&ledger_path(home)).unwrap();
     let hub = Arc::new(Hub::new(ledger, vec![agent("a"), agent("b")]).unwrap());
-    Rig { hub, sends }
+    Rig { hub, sends, asked }
 }
 
 impl Rig {
@@ -217,4 +236,38 @@ async fn a_key_outside_the_allowed_form_is_refused_before_anything_is_stored() {
     let longest = "k".repeat(128);
     let sent = rig.ask("a", "book", &longest).await.unwrap();
     assert!(!sent.existing);
+}
+
+#[tokio::test]
+async fn a_task_waiting_for_an_approval_is_returned_as_it_waits() {
+    let home = tempfile::tempdir().unwrap();
+    let rig = open(home.path());
+    let first = rig.ask("a", "pay", "k").await.unwrap();
+    rig.asked.notified().await;
+    let again = rig.ask("a", "pay", "k").await.unwrap();
+    assert!(again.existing);
+    assert_eq!(again.task.id, first.task.id);
+    assert_eq!(again.task.state, TaskState::AwaitingApproval);
+    assert_eq!(rig.sends(), 1);
+    assert_eq!(rig.hub.approvals(true).await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_key_stays_unused_when_storing_the_task_fails() {
+    for refused in ["INSERT ON tasks", "UPDATE OF idempotency_key ON tasks"] {
+        let home = tempfile::tempdir().unwrap();
+        let rig = open(home.path());
+        let db = Connection::open(ledger_path(home.path())).unwrap();
+        db.execute_batch(&format!(
+            "CREATE TRIGGER refuse BEFORE {refused} BEGIN SELECT RAISE(ABORT,'disk full'); END;"
+        ))
+        .unwrap();
+        let failed = rig.ask("a", "book", "k").await;
+        assert!(matches!(failed, Err(Error::Ledger(_))), "{refused}");
+        assert_eq!((rig.tasks().await, rig.sends()), (0, 0), "{refused}");
+        db.execute_batch("DROP TRIGGER refuse").unwrap();
+        let sent = rig.ask("a", "book", "k").await.unwrap();
+        assert!(!sent.existing, "{refused}");
+        assert_eq!(rig.finish(&sent).await, TaskState::Completed);
+    }
 }

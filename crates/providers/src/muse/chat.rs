@@ -42,11 +42,12 @@ async fn history(rpc: &mut Rpc<'_>, limit: u8) -> Result<Events, MuseError> {
     Ok(events)
 }
 
-/// Adds the events `other` has beyond those in `events`.
+/// Adds the events of another read. A message can differ between two reads, and a warning in
+/// either has to count.
 fn merge(events: &mut Events, mut other: Events) {
-    other.retain(|(seq, _)| !events.iter().any(|(known, _)| known == seq));
     events.append(&mut other);
-    events.sort_by_key(|(seq, _)| *seq);
+    events.sort_by_key(|(seq, event)| (*seq, warns(event).is_none()));
+    events.dedup_by_key(|(seq, _)| *seq);
 }
 
 /// Reads the events after `cursor`, of which `newest` are already known, and whether the read
@@ -58,21 +59,43 @@ async fn since(
     newest: Events,
     sink: &mut TaskEvents<'_>,
 ) -> Result<(Events, bool), ProviderError> {
-    let mut events = history(rpc, 30).await?;
+    let mut events = match history(rpc, 30).await {
+        Ok(events) => events,
+        Err(err) => return Err(or_warning(&newest, err.into())),
+    };
     merge(&mut events, newest);
-    if starts_after(&events, cursor) {
+    let mut reached = !starts_after(&events, cursor);
+    events.retain(|(seq, _)| *seq > cursor);
+    if !reached {
         match history(rpc, 100).await {
-            Ok(wide) => merge(&mut events, wide),
-            Err(err) if err.block_reason().is_some() => return Err(err.into()),
+            Ok(mut wide) => {
+                reached = !starts_after(&wide, cursor);
+                wide.retain(|(seq, _)| *seq > cursor);
+                merge(&mut events, wide);
+            }
+            Err(err) if err.block_reason().is_some() => {
+                return Err(or_warning(&events, err.into()));
+            }
             Err(err) => {
                 tracing::debug!(%err, "larger Muse history read failed");
-                rpc.reconnect(sink).await?;
+                if let Err(err) = rpc.reconnect(sink).await {
+                    return Err(or_warning(&events, err));
+                }
             }
         }
     }
-    let reached = !starts_after(&events, cursor);
-    events.retain(|(seq, _)| *seq > cursor);
     Ok((events, reached))
+}
+
+/// A warning already read outranks the failure to read more. The cursor stays, so the events
+/// before the warning are still checked later.
+fn or_warning(events: &Events, err: ProviderError) -> ProviderError {
+    match warning(events) {
+        Some((_, word)) => ProviderError::Blocked {
+            reason: word.into(),
+        },
+        None => err,
+    }
 }
 
 async fn node_id(state: &StateStore) -> Result<String, ProviderError> {
@@ -164,7 +187,7 @@ impl Chat {
         sink: &mut TaskEvents<'_>,
     ) -> Result<Self, ProviderError> {
         let state = sink.hub.state();
-        let (cursor_key, previous) = rpc.tokens.vm_state(state, "cursor").await?;
+        let (cursor_key, previous) = rpc.session.tokens()?.vm_state(state, "cursor").await?;
         let previous = previous
             .map(|s| s.parse::<u64>())
             .transpose()
@@ -181,23 +204,12 @@ impl Chat {
         if let Some(after) = previous
             && base > after.saturating_add(1)
         {
-            let known = warning(&events);
-            (events, reached) = match since(rpc, after, events, sink).await {
-                Ok(read) => read,
-                // The cursor stays, so the events before this warning are still checked later.
-                Err(err) => {
-                    return Err(match known {
-                        Some((_, word)) => ProviderError::Blocked {
-                            reason: word.into(),
-                        },
-                        None => err,
-                    });
-                }
-            };
+            (events, reached) = since(rpc, after, events, sink).await?;
             base = base.max(events.last().map_or(0, |e| e.0));
         }
         check_pushes(&events, sink, &cursor_key, !reached)?;
         let mut cursor = previous.unwrap_or(base);
+        let mut note = None;
         if previous.is_some() {
             if !reached {
                 cursor = before_first(&events, cursor);
@@ -211,11 +223,9 @@ impl Chat {
                 }
                 cursor = seq;
             }
-            if let Some(event) = notice(before, !reached, !reached) {
-                sink.emit(event)?;
-            }
+            note = notice(before, !reached, !reached);
         }
-        state.set(&cursor_key, &cursor.to_string()).await?;
+        advance(sink, &cursor_key, cursor, note).await?;
         let node = node_id(state).await?;
         let body =
             json!({"items":[{"type":"text","text":prompt}],"node_id":node,"capabilities":{}});
@@ -281,14 +291,10 @@ impl Chat {
             }
             self.cursor = seq;
         }
-        if let Some(event) = notice(before, !reached, missed) {
-            sink.emit(event)?;
-        }
+        // Whatever there is to note also moved the cursor.
         if self.cursor != start {
-            sink.hub
-                .state()
-                .set(&self.cursor_key, &self.cursor.to_string())
-                .await?;
+            let note = notice(before, !reached, missed);
+            advance(sink, &self.cursor_key, self.cursor, note).await?;
         }
         Ok(())
     }
@@ -308,12 +314,32 @@ fn starts_after(events: &Events, cursor: u64) -> bool {
         .is_some_and(|(seq, _)| *seq > cursor.saturating_add(1))
 }
 
-/// The oldest warning Muse pushed.
+/// Stores the cursor together with the note about what it moves past, so that a note that could
+/// not be recorded is due again.
+async fn advance(
+    sink: &mut TaskEvents<'_>,
+    key: &str,
+    cursor: u64,
+    note: Option<ProviderEvent>,
+) -> Result<(), ProviderError> {
+    let cursor = cursor.to_string();
+    match note {
+        Some(event) => sink.emit_with_state(event, key, &cursor).await,
+        None => sink.hub.state().set(key, &cursor).await,
+    }
+}
+
+/// The account warning in a message Muse pushed.
+fn warns(event: &Value) -> Option<&'static str> {
+    matches!(classify(event), Message::Push)
+        .then(|| refusal::signal(event))
+        .flatten()
+}
+
 fn warning(events: &Events) -> Option<(u64, &'static str)> {
     events
         .iter()
-        .filter(|(_, event)| matches!(classify(event), Message::Push))
-        .find_map(|(seq, event)| Some((*seq, refusal::signal(event)?)))
+        .find_map(|(seq, event)| Some((*seq, warns(event)?)))
 }
 
 /// The cursor that leaves the unread events before `events` behind.

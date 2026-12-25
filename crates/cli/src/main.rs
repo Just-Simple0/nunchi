@@ -237,7 +237,8 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
             let task = submission.task;
             if submission.existing {
                 eprintln!(
-                    "nunchi: task {} already has this idempotency key; nothing was sent",
+                    "nunchi: this call sent nothing new; an earlier one with this key made task {}, \
+                     whose current state follows",
                     terminal_text(&task.id)
                 );
             }

@@ -287,3 +287,141 @@ async fn warning_in_the_first_query_blocks_even_if_the_rest_cannot_be_read() {
     assert_eq!(block.reason, "warning");
     assert_eq!(cursor(&rig), "1", "the span is still to be checked");
 }
+
+#[tokio::test]
+async fn warning_in_only_one_of_two_reads_still_blocks() {
+    let log = |last: u64, warned: u64, text: &str| -> Vec<Value> {
+        let mut log: Vec<_> = (1..=last).map(typed).collect();
+        log[warned as usize - 1] = push(warned, text);
+        log
+    };
+    // The first two differ between limit=1 and limit=30, the others between 30 and 100.
+    for (last, warned, texts) in [
+        (4, 4, ["suspended", "", ""]),
+        (4, 4, ["", "suspended", ""]),
+        (60, 50, ["", "", "suspended"]),
+        (60, 50, ["", "suspended", ""]),
+    ] {
+        let rig = Rig::new("").await;
+        start_at(&rig, "1");
+        let [first, narrow, wide] = texts.map(|text| log(last, warned, text));
+        rig.run(|path, b| match path {
+            "/chat/history?limit=1" => newest(&first, 1),
+            "/chat/history?limit=30" => newest(&narrow, 30),
+            "/chat/history?limit=100" => newest(&wide, 100),
+            "/chat/stream" => panic!("sent after a warning: {texts:?}"),
+            _ => normal(path, b),
+        })
+        .await;
+        let block = rig.hub.routes().await.unwrap().remove(0).disabled.unwrap();
+        assert_eq!(block.reason, "suspend", "{texts:?}");
+        assert_eq!(cursor(&rig), warned.to_string(), "{texts:?}");
+    }
+}
+
+fn refuse_notices(rig: &Rig) -> Connection {
+    let db = Connection::open(ledger_path(rig.home.path())).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER refuse BEFORE INSERT ON events WHEN NEW.text LIKE '%{MAY_MISS}%'
+         BEGIN SELECT RAISE(ABORT,'notice refused'); END;"
+    ))
+    .unwrap();
+    db
+}
+
+#[tokio::test]
+async fn refused_notice_before_sending_leaves_the_span_for_the_next_task() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "1");
+    let mut log: Vec<_> = (1..=200).map(typed).collect();
+    let db = refuse_notices(&rig);
+    let (done, posts) = run_on(&rig, &mut log, REFUSED).await;
+    assert!(done.error.unwrap().contains("notice refused"));
+    assert_eq!((posts, cursor(&rig).as_str()), (0, "1"));
+    db.execute_batch("DROP TRIGGER refuse").unwrap();
+    sends(&rig, &mut log, REFUSED).await;
+    assert_eq!(notices(&rig).await.len(), 1);
+}
+
+#[tokio::test]
+async fn refused_notice_while_waiting_leaves_the_span_for_the_next_task() {
+    let rig = Rig::new("").await;
+    let db = refuse_notices(&rig);
+    let mut log = Vec::new();
+    let done = rig
+        .run(|path, b| match path {
+            "/chat/history?limit=30" => newest(&log, 30),
+            "/chat/stream" => {
+                log.extend((1..=150).map(|seq| json!({"seq":seq,"event_name":"tool"})));
+                normal(path, b)
+            }
+            _ => normal(path, b),
+        })
+        .await;
+    assert!(done.error.unwrap().contains("notice refused"));
+    assert_eq!(cursor(&rig), "0");
+    db.execute_batch("DROP TRIGGER refuse").unwrap();
+    sends(&rig, &mut log, REFUSED).await;
+    assert_eq!(notices(&rig).await.len(), 1);
+}
+
+#[tokio::test]
+async fn warning_already_read_blocks_even_if_the_connection_cannot_be_reopened() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "1");
+    let mut log: Vec<_> = (1..=60).map(typed).collect();
+    log[49] = push(50, "warning secret-notice");
+    rig.run(|path, b| match path {
+        "/chat/history?limit=1" => newest(&log, 1),
+        "/chat/history?limit=30" => newest(&log, 30),
+        "/chat/history?limit=100" => {
+            // Without a stored session the reconnect fails.
+            assert!(rig.store.delete(&rig.account).unwrap());
+            OVERSIZED(&log)
+        }
+        "/chat/stream" => panic!("sent after a warning"),
+        _ => normal(path, b),
+    })
+    .await;
+    let block = rig.hub.routes().await.unwrap().remove(0).disabled.unwrap();
+    assert_eq!(block.reason, "warning");
+    assert_eq!(cursor(&rig), "1", "the span is still to be checked");
+}
+
+#[tokio::test]
+async fn reconnect_renews_a_token_the_gateway_no_longer_accepts() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "1");
+    let mut log: Vec<_> = (1..=60).map(typed).collect();
+    let mut handle = |_: ServiceType, req: super::super::wire::ApplicationRequest| {
+        let (status, value) = match req.path.as_str() {
+            "/chat/history?limit=1" => newest(&log, 1),
+            "/chat/history?limit=30" => newest(&log, 30),
+            "/chat/history?limit=100" => OVERSIZED(&log),
+            "/chat/stream" => {
+                log.push(message(61, "ok"));
+                normal(&req.path, &req.body)
+            }
+            _ => normal(&req.path, &req.body),
+        };
+        vec![FrameKind::Response(ApplicationResponse {
+            status,
+            body: value.to_string().into_bytes(),
+            end_body: true,
+            ..Default::default()
+        })]
+    };
+    let server = async {
+        rig.fake.serve(0, &mut handle).await;
+        rig.fake.unauthorized().await;
+        loop {
+            rig.fake.serve(0, &mut handle).await;
+        }
+    };
+    let done = tokio::select! {
+        done = run(&rig.hub) => done,
+        () = server => unreachable!(),
+    };
+    assert_eq!(done.result.as_deref(), Some("ok"), "{:?}", done.error);
+    assert_eq!(rig.count("/api/hatch/token"), 2);
+}

@@ -66,7 +66,7 @@ pub struct Task {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Submission {
     pub task: Task,
-    /// The task was made by an earlier request with the same idempotency key; nothing was sent.
+    /// The task was made by an earlier request with the same idempotency key, so this one sent nothing.
     pub existing: bool,
 }
 

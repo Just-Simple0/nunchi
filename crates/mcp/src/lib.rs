@@ -230,8 +230,8 @@ impl NunchiMcp {
 )]
 impl ServerHandler for NunchiMcp {}
 
-const EXISTING_NOTE: &str = "this task already existed with this idempotency_key; it was \
-     returned as it is and nothing was sent.";
+const EXISTING_NOTE: &str = "this call sent nothing new: an earlier call with this \
+     idempotency_key already made this task, and this is its current state.";
 
 const MAYBE_SUBMITTED_NOTE: &str = "note: the task may have been submitted; check get_history before \
      sending it again, and set idempotency_key next time so a retry is safe.";

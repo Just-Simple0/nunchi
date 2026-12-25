@@ -134,8 +134,8 @@ fn upgrade_error(error: Error) -> MuseError {
 
 pub struct Gateway {
     connection: Option<Connection>,
-    /// Whether a whole request frame was handed to the socket since this was last cleared, so
-    /// the other side may have acted on it.
+    /// Whether writing the last frame of a request began since this was last cleared, so the
+    /// other side may have acted on it.
     pub written: bool,
 }
 

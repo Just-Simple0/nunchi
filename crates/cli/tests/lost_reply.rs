@@ -111,7 +111,7 @@ fn an_existing_task_is_announced_and_exits_like_its_state() {
             assert_eq!(String::from_utf8(output.stdout).unwrap(), row);
             let stderr = String::from_utf8(output.stderr).unwrap();
             assert!(stderr.contains(&known.id), "{stderr}");
-            assert!(stderr.contains("nothing was sent"), "{stderr}");
+            assert!(stderr.contains("sent nothing new"), "{stderr}");
         }
     }
 }

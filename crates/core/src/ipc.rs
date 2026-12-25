@@ -85,7 +85,7 @@ pub enum Request {
 pub enum Reply {
     Agents(Vec<AgentInfo>),
     Task(Task),
-    /// The task an `Ask` with an already used idempotency key returns; nothing was sent.
+    /// The task an `Ask` with an already used idempotency key returns; that request sent nothing.
     Existing(Task),
     History(Vec<Event>),
     Tasks(TaskPage),

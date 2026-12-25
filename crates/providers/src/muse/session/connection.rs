@@ -27,23 +27,29 @@ impl Session {
         events: &mut TaskEvents<'task>,
         credentials: &'a mut super::TurnCredentials,
     ) -> Result<Rpc<'a>, ProviderError> {
+        let gateway = self.connect(events, credentials).await?;
+        Ok(Rpc {
+            gateway,
+            credentials,
+            session: self,
+            sink: events.hub,
+        })
+    }
+
+    async fn connect(
+        &mut self,
+        events: &mut TaskEvents<'_>,
+        credentials: &mut super::TurnCredentials,
+    ) -> Result<Gateway, ProviderError> {
         let sink = events.hub;
         let mut refreshed = false;
         loop {
             check_route(sink).await?;
             self.begin_for(Some(sink)).await?;
-            let tokens = self.cached.as_ref().ok_or_else(MuseError::login)?;
+            let tokens = self.tokens()?;
             credentials.remember(tokens)?;
             match open(tokens, self, events).await? {
-                Ok(gateway) => {
-                    return Ok(Rpc {
-                        gateway,
-                        credentials,
-                        session: self,
-                        tokens: self.cached.as_ref().ok_or_else(MuseError::login)?,
-                        sink,
-                    });
-                }
+                Ok(gateway) => return Ok(gateway),
                 Err(e) if matches!(e.kind, "unauthorized" | "refused" | "session_changed") => {
                     self.cached = None;
                     if refreshed {
@@ -64,7 +70,7 @@ impl Rpc<'_> {
     /// Opens a new connection if a failed request closed the last one.
     pub async fn reconnect(&mut self, events: &mut TaskEvents<'_>) -> Result<(), ProviderError> {
         if !self.gateway.is_open() {
-            self.gateway = open(self.tokens, self.session, events).await??;
+            self.gateway = self.session.connect(events, self.credentials).await?;
         }
         Ok(())
     }

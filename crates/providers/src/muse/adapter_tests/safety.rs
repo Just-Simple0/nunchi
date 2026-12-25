@@ -229,6 +229,11 @@ async fn post_failure_after_the_frame_left_says_it_may_have_been_sent() {
         // The route's reason is about the account, not about this one task.
         let block = rig.hub.routes().await.unwrap().remove(0).disabled;
         assert_eq!(block.map(|b| b.reason).as_deref(), blocked);
+        if let Some(reason) = blocked {
+            // A task that passed the hub before the route went off must not be sent.
+            let racing = run(&hub(&rig.muse)).await.error.unwrap();
+            assert!(racing.ends_with(&format!("not sent: {reason}")), "{racing}");
+        }
     }
 }
 

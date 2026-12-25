@@ -37,7 +37,7 @@ pub enum Error {
     /// The key must keep naming one request, so this never falls back to a second task.
     #[error(
         "this idempotency key already belongs to task `{task_id}` of agent `{agent}`, which has \
-         another prompt; nothing was sent; use a new key for a new task"
+         another prompt; this call sent nothing; use a new key for a new task"
     )]
     IdempotencyKeyReused { agent: String, task_id: String },
     #[error(

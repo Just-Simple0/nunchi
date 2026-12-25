@@ -95,11 +95,13 @@ impl Connection {
             .checked_add(1)
             .ok_or_else(|| MuseError::new("closed", "stream ids exhausted"))?;
         let payload = wire::encode_request(service, id, request);
-        for frame in wire::split(&payload)? {
+        let mut frames = wire::split(&payload)?.peekable();
+        while let Some(frame) = frames.next() {
             let encrypted = self.noise.encrypt(&frame.encode_to_vec())?;
+            // A write that fails or is cancelled can still have delivered its bytes.
+            *written |= frames.peek().is_none();
             send(&mut self.ws, encrypted).await?;
         }
-        *written = true;
         let mut groups = Reassembler::default();
         let mut response = None;
         loop {

@@ -144,3 +144,32 @@ fn v3_ledger_gains_keys_without_touching_its_rows() {
     assert!(matches!(duplicate, Err(Error::Ledger(_))));
     assert_eq!(ledger.task(&first.task.id).unwrap(), Some(first.task));
 }
+
+#[test]
+fn failed_v4_migration_leaves_a_v3_ledger_that_upgrades_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let conn = Connection::open(&path).unwrap();
+    // The name is taken, so the migration fails after it added the column.
+    conn.execute_batch(&format!(
+        "{SCHEMA_V1}{SCHEMA_V2}{} PRAGMA user_version=3;
+         CREATE INDEX tasks_idempotency ON tasks(created_ms);",
+        inbox::SCHEMA
+    ))
+    .unwrap();
+    let old = insert_task(&conn, "alpha", "before upgrade").unwrap();
+    assert!(matches!(Ledger::open(&path), Err(Error::Ledger(_))));
+    let (version, columns): (u32, u32) = conn
+        .query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version),
+                (SELECT count(*) FROM pragma_table_info('tasks') WHERE name='idempotency_key')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((version, columns), (3, 0));
+
+    conn.execute_batch("DROP INDEX tasks_idempotency;").unwrap();
+    let upgraded = Ledger::open(&path).unwrap();
+    assert_eq!(upgraded.task(&old.id).unwrap(), Some(old));
+}

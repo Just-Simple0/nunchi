@@ -490,11 +490,10 @@ async fn a_retry_with_the_same_key_returns_the_existing_task() {
             let args = json!({"agent": agent, "prompt": prompt, "idempotency_key": "k",
                 "wait_secs": if state == "submitted" { 0 } else { 5 }});
             let (error, first) = call(&mcp, "send_task", args.clone()).await;
-            assert!(!error && !first.contains("already existed"), "{first}");
+            assert!(!error && !first.contains("sent nothing new"), "{first}");
             let (error, again) = call(&mcp, "send_task", args).await;
             let (ahead, _) = again.split_once("<untrusted-agent-data").unwrap();
-            assert!(!error && ahead.contains("already existed"), "{again}");
-            assert!(ahead.contains("nothing was sent"), "{again}");
+            assert!(!error && ahead.contains("sent nothing new"), "{again}");
             assert!(again.contains(&format!("state: {state}")), "{again}");
             assert_eq!(id(&first), id(&again));
         }
