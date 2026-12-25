@@ -225,6 +225,8 @@ impl Server {
             tracing::error!("no time left to end every ipc request");
         }
         let reconciled = hub.fail_interrupted_tasks(deadline).await;
+        // Before the lock is released: a new daemon puts its own socket there.
+        let removed = remove_same_socket(&self.path, &self.socket);
         // Whatever did not end above used up the time, so the reconciliation is done only after
         // a clean stop.
         if let Ok(true) = reconciled {
@@ -235,7 +237,7 @@ impl Server {
             );
             self.lock.keep_until_exit();
         }
-        match remove_same_socket(&self.path, &self.socket) {
+        match removed {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
             _ => {}
         }

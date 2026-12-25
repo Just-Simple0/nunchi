@@ -123,6 +123,40 @@ mod tests {
     use crate::{hub::Hub, ipc::Server};
     use std::sync::Arc;
 
+    /// The order inside the stop cannot be observed from outside, so this lets the two race. Without
+    /// the right order about every second round fails.
+    #[test]
+    fn a_daemon_that_starts_while_the_old_one_ends_gets_a_working_socket() {
+        let runtime = || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+        };
+        for _ in 0..200 {
+            let home = tempfile::tempdir().unwrap();
+            let socket = socket_path(home.path());
+            let old = runtime();
+            let server = old.block_on(Server::bind(&socket)).unwrap();
+            let ledger = Ledger::open(&ledger_path(home.path())).unwrap();
+            let hub = Arc::new(Hub::new(ledger, vec![]).unwrap());
+            std::thread::scope(|scope| {
+                let next = scope.spawn(|| {
+                    runtime().block_on(async {
+                        loop {
+                            match Server::bind(&socket).await {
+                                Err(Error::Config(text)) if text.contains("already running") => {}
+                                started => break started.map(|_server| socket.exists()),
+                            }
+                        }
+                    })
+                });
+                old.block_on(server.run(hub, async {})).unwrap();
+                assert!(next.join().unwrap().unwrap(), "the new socket is gone");
+            });
+        }
+    }
+
     #[tokio::test]
     async fn a_stopped_daemon_frees_its_lock_while_a_new_child_still_has_a_copy() {
         let home = tempfile::tempdir().unwrap();
