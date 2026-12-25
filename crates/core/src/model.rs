@@ -14,6 +14,16 @@ pub enum TaskState {
 }
 
 impl TaskState {
+    /// Every state. One missing here cannot be read back from the ledger either.
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Submitted,
+        Self::Working,
+        Self::InputRequired,
+        Self::AwaitingApproval,
+        Self::Completed,
+        Self::Failed,
+    ];
+
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Failed)
     }
@@ -34,15 +44,7 @@ impl TaskState {
     }
 
     pub(crate) fn parse(text: &str) -> Option<Self> {
-        match text {
-            "submitted" => Some(Self::Submitted),
-            "working" => Some(Self::Working),
-            "input_required" => Some(Self::InputRequired),
-            "awaiting_approval" => Some(Self::AwaitingApproval),
-            "completed" => Some(Self::Completed),
-            "failed" => Some(Self::Failed),
-            _ => None,
-        }
+        Self::ALL.into_iter().find(|state| state.as_str() == text)
     }
 }
 

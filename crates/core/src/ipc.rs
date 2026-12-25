@@ -424,20 +424,25 @@ impl Client {
         mut shown: u32,
     ) -> Result<ApprovalPage> {
         let too_large = Error::ReplyTooLarge.to_string();
+        // One more than is shown tells whether any were left out.
+        let mut asked = shown + 1;
         loop {
-            // One more than is shown tells whether any were left out.
             let query = ApprovalQuery {
                 all,
                 task_id: task_id.map(str::to_owned),
-                limit: Some(shown + 1),
+                limit: Some(asked),
             };
             match self.approvals_matching(query).await {
-                Err(Error::Remote(message)) if message == too_large && shown > 1 => shown /= 2,
+                Err(Error::Remote(message)) if message == too_large && asked > 1 => {
+                    // Two very long ones may not fit where one does; then there are more.
+                    shown = (shown / 2).max(1);
+                    asked = if asked > 2 { shown + 1 } else { 1 };
+                }
                 result => {
                     let mut list = result?;
                     list.reverse();
                     list.sort_by_key(|approval| approval.state != ApprovalState::Pending);
-                    let partial = list.len() > shown as usize;
+                    let partial = list.len() > shown as usize || asked == shown;
                     list.truncate(shown as usize);
                     return Ok(ApprovalPage { list, partial });
                 }

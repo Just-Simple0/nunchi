@@ -192,6 +192,13 @@ main a {
 .hint { color: var(--ink-soft); font-size: var(--text-s); }
 .hint.warn { color: var(--wait); }
 .error-text { color: var(--bad); }
+.warn-text { color: var(--wait); }
+[data-hasty], [data-no-agents] { display: block; }
+/* Each ignored press draws the line anew, so it shows again. */
+[data-hasty] { animation: arrive 0.3s ease-out; }
+@keyframes arrive { from { opacity: 0; } }
+/* A list item keeps the marker that says it opens. */
+summary { display: list-item; min-height: var(--control); padding-block: var(--s2); cursor: pointer; font-weight: 600; }
 .empty { padding: var(--s6) 0; color: var(--ink-soft); text-align: center; }
 .empty a { display: flex; align-items: center; justify-content: center; min-height: var(--control); }
 /* The same space above and below the text of a notice or a failure. */
@@ -343,6 +350,8 @@ body.login { display: flex; flex-direction: column; }
   main { flex: 1; padding: var(--s4) var(--s4) 0; min-height: 0; }
   .messages li { max-width: 92%; }
   .meta a { min-height: var(--control); }
+  /* Padding on an inline link makes it easy to press without spreading the lines apart. */
+  #send-result a, .hint a { padding-block: calc((var(--control) - 1em) / 2); }
   .open-tasks ul { grid-template-columns: max-content minmax(0, 1fr); }
   .open-tasks a { min-height: var(--control); align-content: center; }
   .open-tasks .hint { grid-column: 2; }

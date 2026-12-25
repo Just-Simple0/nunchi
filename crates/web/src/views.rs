@@ -23,10 +23,13 @@ use maud::{DOCTYPE, Html, html};
 use nunchi_core::model::{ApprovalKind, TaskState, Transport};
 
 use crate::data::Unavailable;
-use crate::send::{MAX_FORM_BYTES, acknowledge, send};
+use crate::send::{MAX_FORM_BYTES, acknowledge, forget, send};
 use crate::{App, guard};
 
-pub(crate) use composer::{full, question, seen, send_failed, send_refused, sent};
+pub(crate) use composer::{
+    check_the_list, full, question, said, seen, send_failed, send_refused, send_unconnected,
+    send_while_off, sent,
+};
 
 pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
     let private = Router::new()
@@ -49,6 +52,7 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
             post(send).layer(DefaultBodyLimit::max(MAX_FORM_BYTES)),
         )
         .route("/ack", post(acknowledge).layer(DefaultBodyLimit::max(256)))
+        .route("/forget", post(forget).layer(DefaultBodyLimit::max(256)))
         .route_layer(middleware::from_fn(guard::deadline))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard::session));
     Router::new()

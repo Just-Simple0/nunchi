@@ -13,7 +13,7 @@ use crate::App;
 use crate::auth::Secrets;
 use crate::send::Sent;
 
-use super::{UNREAD, bind, command, recorded};
+use super::{UNREAD, bind, recorded};
 
 /// The composer under a chat. It sits outside the polled log, so typing is never disturbed.
 /// Without `agents` they could not be read: then nothing can be sent until the page script
@@ -25,6 +25,8 @@ pub(super) fn form(
     agents: Option<&[AgentInfo]>,
 ) -> Html {
     let base = &secrets.base;
+    // Only the form that picks an agent can have none to pick.
+    let empty = agent.is_none() && agents.is_some_and(<[AgentInfo]>::is_empty);
     html! {
         form id="composer" method="post" action={ (base) "/send" }
             hx-post={ (base) "/send" } hx-target="#send-result" hx-swap="innerHTML"
@@ -49,10 +51,15 @@ pub(super) fn form(
                 div id="send-result" role="status" {
                     @if agents.is_none() {
                         span class="error-text" { (bind("지금은 못 보내.")) }
+                    } @else if empty {
+                        span class="warn-text" data-no-agents {
+                            (bind("맡길 비서가 없어. 데몬 설정을 확인해."))
+                        }
                     }
                 }
                 span class="shortcut" { "⌘/Ctrl + Enter" }
-                button type="submit" disabled[agents.is_none()] data-offline[agents.is_none()] { "맡기기" }
+                button type="submit" disabled[agents.is_none() || empty]
+                    data-offline[agents.is_none()] { "맡기기" }
             }
         }
     }
@@ -60,6 +67,9 @@ pub(super) fn form(
 
 fn options(agents: &[AgentInfo]) -> Html {
     html! {
+        @if agents.is_empty() {
+            option value="" disabled selected { "비서 없음" }
+        }
         @for agent in agents {
             option value=(agent.id) { (agent.id) }
         }
@@ -103,7 +113,7 @@ pub(crate) fn sent(
         )
             .into_response(),
         Sent::Unknown => html! {
-            span class="error-text" { (bind("보냈는지 확인하지 못했어. 작업 목록을 먼저 확인해.")) }
+            span class="error-text" { (check_the_list(&secrets.base, "보냈는지 확인하지 못했어. ")) }
             @if let Some(fresh) = fresh { (next_form(fresh)) }
         }
         .into_response(),
@@ -125,7 +135,7 @@ pub(crate) fn seen(secrets: &Secrets, form: &str) -> Html {
 /// them anyway.
 pub(crate) fn question(base: &str, confirm: Option<&str>) -> Html {
     html! {
-        span class="error-text" data-question {
+        span class="warn-text" data-question {
             (bind("이 글은 이미 맡겼을 수 있어. "))
             a href={ (base) "/tasks" } { (bind("작업 목록")) }
             (bind("을 먼저 확인해. 그래도 맡기려면 다시 눌러."))
@@ -134,11 +144,12 @@ pub(crate) fn question(base: &str, confirm: Option<&str>) -> Html {
     }
 }
 
-pub(crate) fn full() -> Html {
+pub(crate) fn full(base: &str) -> Html {
     html! {
         span class="error-text" data-full {
-            (bind("확인하지 못한 전송이 너무 많아서 지금은 더 맡길 수 없어. 작업 목록을 확인한 뒤 다시 누르거나, 계속 안 되면 "))
-            (command("nunchi web")) (bind("을 다시 켜."))
+            (bind("확인하지 못한 전송이 너무 많아서 지금은 더 맡길 수 없어. "))
+            a href={ (base) "/tasks" } { (bind("작업 목록")) }
+            (bind("에서 확인하고 그 전송들의 기억을 지워."))
         }
     }
 }
@@ -151,9 +162,39 @@ pub(crate) fn send_refused(reason: &str) -> Html {
     }
 }
 
-pub(crate) fn send_failed(why: &str, fresh: Option<&str>) -> Html {
+/// One of the dashboard's own sentences, kept readable across lines.
+pub(crate) fn said(sentence: &str) -> Html {
+    html! { (bind(sentence)) }
+}
+
+/// `before`, then the advice to look at the task list, as a link to it.
+pub(crate) fn check_the_list(base: &str, before: &str) -> Html {
     html! {
-        span class="error-text" { (bind(why)) }
+        (bind(before))
+        a href={ (base) "/tasks" } { (bind("작업 목록")) }
+        (bind("을 먼저 확인해."))
+    }
+}
+
+/// The daemon was off. The page script says so differently once it is back.
+pub(crate) fn send_while_off() -> Response {
+    html! {
+        span class="error-text" data-was-off { (bind("데몬이 꺼져 있어서 못 보냈어.")) }
+    }
+    .into_response()
+}
+
+/// The socket is there and could not be opened, so the daemon never saw the task.
+pub(crate) fn send_unconnected(reason: &str) -> Html {
+    html! {
+        span class="error-text" { (bind("데몬에 연결하지 못해서 못 보냈어.")) }
+        (recorded("오류 내용 (원문)", reason))
+    }
+}
+
+pub(crate) fn send_failed(why: Html, fresh: Option<&str>) -> Html {
+    html! {
+        span class="error-text" { (why) }
         @if let Some(fresh) = fresh { (next_form(fresh)) }
     }
 }

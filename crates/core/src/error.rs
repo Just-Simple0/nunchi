@@ -100,8 +100,19 @@ const ROUTE_DISABLED_PREFIX: &str = "route disabled: ";
 impl Error {
     /// Whether a request may have reached the daemon although no complete reply came back, so a
     /// submitted task has to be looked for before it is sent again.
+    ///
+    /// Only the errors that certainly recorded nothing are named, so a new kind of error
+    /// counts as unknown until someone shows otherwise.
     pub fn is_outcome_unknown(&self) -> bool {
-        matches!(self, Self::Io(_) | Self::Protocol(_))
+        !matches!(
+            self,
+            Self::DaemonUnavailable(_)
+                | Self::Connect(_)
+                | Self::RequestTooLarge(_)
+                | Self::VersionMismatch { .. }
+                | Self::DaemonOutdated
+                | Self::Remote(_)
+        )
     }
 
     /// Whether this is a disabled route, also when the daemon relayed it as text: IPC
@@ -123,6 +134,14 @@ mod tests {
         let err = ProviderError::State(std::io::Error::other("boom").into());
         assert_eq!(err.to_string().matches("boom").count(), 1);
         assert!(std::error::Error::source(&err).is_none());
+    }
+
+    #[test]
+    fn an_error_that_may_follow_a_send_is_unknown_unless_named() {
+        assert!(Error::ShuttingDown.is_outcome_unknown());
+        assert!(Error::Io(std::io::Error::other("cut")).is_outcome_unknown());
+        assert!(!Error::Connect(std::io::Error::other("denied")).is_outcome_unknown());
+        assert!(!Error::Remote("unknown agent `a`".into()).is_outcome_unknown());
     }
 
     #[test]
