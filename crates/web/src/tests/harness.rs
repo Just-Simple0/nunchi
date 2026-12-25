@@ -224,14 +224,15 @@ pub fn leap(by: Duration) {
     tokio::time::resume();
 }
 
-/// Keeps the clock still until dropped, while sockets go on working.
+/// Keeps the clock still until dropped, while sockets go on working. After a minute it moves
+/// again, so that a test nobody answers fails instead of hanging.
 pub struct Frozen(#[expect(dead_code)] std::sync::mpsc::Sender<()>);
 
 pub fn freeze() -> Frozen {
     tokio::time::pause();
     // Tokio moves a paused clock on by itself only while no blocking task runs.
     let (held, dropped) = std::sync::mpsc::channel();
-    tokio::task::spawn_blocking(move || dropped.recv());
+    tokio::task::spawn_blocking(move || dropped.recv_timeout(Duration::from_secs(60)));
     Frozen(held)
 }
 
