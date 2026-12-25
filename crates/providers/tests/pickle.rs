@@ -4,6 +4,8 @@ mod fake;
 mod guards;
 #[path = "pickle/rig.rs"]
 mod rig;
+#[path = "../src/testing.rs"]
+mod testing;
 
 use std::sync::Arc;
 
@@ -13,7 +15,7 @@ use nunchi_core::Error;
 use nunchi_core::ipc::Server;
 use nunchi_core::model::{ApprovalState, EventKind, TaskState};
 use nunchi_providers::pickle::keychain::SecretStore;
-use rig::{BOUND, failing_post, history, hub, items, rig, run, scripted};
+use rig::{BOUND, failing_post, history, hub, items, rig, run, scripted, unanswered};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
@@ -82,6 +84,7 @@ async fn card_approval_is_recorded_then_resolved_before_the_reply() {
             Step {
                 items: vec![assistant("결제를 마쳤어요")],
                 card_states: vec![json!({"seq": card_seq, "state": "answered"})],
+                ..Step::default()
             },
         ]),
         "",
@@ -131,12 +134,12 @@ async fn card_approval_is_recorded_then_resolved_before_the_reply() {
 async fn unanswered_card_expires_and_fails_the_task() {
     let card =
         json!({"role": "agent_request", "request": {"kind": "otp", "question": "인증번호?"}});
-    let rig = rig(scripted(vec![items(vec![card])]), "card_ttl_secs = 0.05").await;
+    let rig = rig(unanswered(card), "card_ttl_secs = 20").await;
     let done = run(&rig.hub, "로그인해 줘").await;
     assert_eq!(done.state, TaskState::Failed);
     assert_eq!(
         done.error.as_deref(),
-        Some("an approval was not answered within 50ms")
+        Some("an approval was not answered within 20s")
     );
     assert_eq!(
         rig.hub.approvals(false).await.unwrap()[0].state,

@@ -14,7 +14,8 @@ use serde_json::Value;
 
 use crate::fake::{self, Backend, Failure, Shared, Step};
 
-pub const BOUND: Duration = Duration::from_secs(10);
+/// Only ends a test that hangs.
+pub const BOUND: Duration = Duration::from_secs(60);
 
 pub struct Rig {
     pub hub: Hub,
@@ -46,9 +47,8 @@ pub async fn rig(backend: Backend, extra: &str) -> Rig {
 /// A rig over `store` as it is.
 pub async fn rig_with(backend: Backend, extra: &str, store: Arc<MemoryStore>) -> Rig {
     let (url, backend, posted) = fake::start(backend).await;
-    let settings = format!(
-        "base_url = \"{url}\"\npoll_interval_secs = 0.01\nquiet_secs = 0.05\nmax_wait_secs = 10\n{extra}"
-    );
+    let settings =
+        format!("base_url = \"{url}\"\npoll_interval_secs = 0.01\nquiet_secs = 0.05\n{extra}");
     let settings = Settings::parse(&settings.parse().unwrap()).unwrap();
     let home = tempfile::tempdir().unwrap();
     let secrets = Arc::clone(&store) as Arc<dyn SecretStore>;
@@ -90,6 +90,17 @@ pub fn items(items: Vec<Value>) -> Step {
         items,
         ..Step::default()
     }
+}
+
+/// A backend that shows `card`, then takes 20 seconds to say that nothing changed.
+pub fn unanswered(card: Value) -> Backend {
+    scripted(vec![
+        items(vec![card]),
+        Step {
+            takes: Duration::from_secs(20),
+            ..Step::default()
+        },
+    ])
 }
 
 pub async fn run(hub: &Hub, prompt: &str) -> Task {

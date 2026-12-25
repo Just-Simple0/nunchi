@@ -53,7 +53,7 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         )
         .route("/ack", post(acknowledge).layer(DefaultBodyLimit::max(256)))
         .route("/forget", post(forget).layer(DefaultBodyLimit::max(256)))
-        .route_layer(middleware::from_fn_with_state(app.clone(), guard::deadline))
+        .route_layer(middleware::from_fn(guard::deadline))
         .route_layer(middleware::from_fn_with_state(app.clone(), guard::session));
     Router::new()
         .route("/", get(layout::login_page))
