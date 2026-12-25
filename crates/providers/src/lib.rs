@@ -96,11 +96,12 @@ pub fn server(agent: &str) -> Option<Server> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoginError {
+    /// Does not name what was typed: it may be a pasted token.
     #[error(
-        "unsupported: agent `{0}` has no login command; for the slack transport run \
-         `nunchi login slack`"
+        "unsupported: only `pickle`, `muse` and `slack` have a login; `slack` is for every agent \
+         with the slack transport"
     )]
-    Unsupported(String),
+    Unsupported,
     #[error(transparent)]
     Usage(#[from] clap::Error),
     #[error("{0}")]
@@ -115,7 +116,7 @@ pub async fn login(agent: &str, args: &[String], home: &Path) -> Result<(), Logi
         "pickle" => pickle::login::login(args, home).await,
         "muse" => muse::login::login(args, home).await,
         "slack" => slack::login::login(args, home).await,
-        _ => Err(LoginError::Unsupported(agent.to_owned())),
+        _ => Err(LoginError::Unsupported),
     }
 }
 
@@ -133,7 +134,7 @@ async fn logout_with(
         "pickle" => pickle::login::logout(home).await,
         "muse" => muse::login::logout(home).await,
         "slack" => slack::login::logout_from(slack_store, home).await,
-        _ => Err(LoginError::Unsupported(agent.to_owned())),
+        _ => Err(LoginError::Unsupported),
     }
 }
 

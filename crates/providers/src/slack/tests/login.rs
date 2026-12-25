@@ -170,6 +170,15 @@ async fn login_slack_never_repeats_its_arguments_in_the_error() {
         let error = login(&args, home.path()).await.unwrap_err().to_string();
         assert!(!error.contains(TOKEN), "{error}");
     }
+    // Pasted where the agent belongs.
+    for result in [
+        crate::login(TOKEN, &[], home.path()).await,
+        crate::logout(TOKEN, home.path()).await,
+    ] {
+        let error = result.unwrap_err().to_string();
+        assert!(error.starts_with("unsupported"), "{error}");
+        assert!(!error.contains(TOKEN), "{error}");
+    }
 }
 
 #[tokio::test]
