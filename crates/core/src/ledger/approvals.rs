@@ -5,7 +5,7 @@ use rusqlite::{Connection, Row, params, params_from_iter};
 
 use super::Ledger;
 use crate::Result;
-use crate::model::{Approval, ApprovalOutcome, ApprovalQuery, ApprovalState, Task};
+use crate::model::{Approval, ApprovalOutcome, ApprovalQuery, ApprovalState, Task, TaskState};
 use crate::provider::ApprovalRequest;
 
 const COLUMNS: &str =
@@ -21,25 +21,7 @@ impl Ledger {
     }
 
     pub fn approvals_matching(&self, query: &ApprovalQuery) -> Result<Vec<Approval>> {
-        let mut sql = format!("SELECT {COLUMNS} FROM approvals WHERE 1 = 1");
-        let mut args: Vec<Value> = Vec::new();
-        let pending = || Value::from(ApprovalState::Pending.as_str().to_owned());
-        if !query.all {
-            sql.push_str(" AND state = ?");
-            args.push(pending());
-        }
-        if let Some(task_id) = &query.task_id {
-            sql.push_str(" AND task_id = ?");
-            args.push(task_id.clone().into());
-        }
-        if let Some(limit) = query.limit {
-            sql = format!(
-                "SELECT {COLUMNS} FROM ({sql} ORDER BY state = ? DESC, created_ms DESC, id DESC LIMIT ?)"
-            );
-            args.push(pending());
-            args.push(i64::from(limit.clamp(1, 1000)).into());
-        }
-        sql.push_str(" ORDER BY created_ms, id");
+        let (sql, args) = matching(query);
         let conn = self.lock();
         let mut stmt = conn.prepare(&sql)?;
         let approvals = stmt
@@ -47,6 +29,55 @@ impl Ledger {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(approvals)
     }
+}
+
+/// The tasks that have not ended, found through `tasks_queue(agent, state)` one agent at a
+/// time. Only they can have a pending approval, and the dashboard counts those every few
+/// seconds, so that must not read every approval or task there ever was.
+fn open_tasks() -> String {
+    let open = TaskState::ALL
+        .into_iter()
+        .filter(|state| !state.is_terminal())
+        .map(|state| format!("'{}'", state.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "
+    WITH RECURSIVE owners(agent) AS (
+        SELECT min(agent) FROM tasks
+        UNION ALL
+        SELECT (SELECT min(agent) FROM tasks WHERE agent > owners.agent)
+        FROM owners WHERE owners.agent IS NOT NULL
+    )
+    SELECT tasks.id FROM owners CROSS JOIN tasks ON tasks.agent = owners.agent
+    WHERE tasks.state IN ({open})"
+    )
+}
+
+fn matching(query: &ApprovalQuery) -> (String, Vec<Value>) {
+    let mut sql = format!("SELECT {COLUMNS} FROM approvals WHERE 1 = 1");
+    let mut args: Vec<Value> = Vec::new();
+    let pending = || Value::from(ApprovalState::Pending.as_str().to_owned());
+    if !query.all {
+        sql.push_str(" AND state = ?");
+        args.push(pending());
+        if query.task_id.is_none() {
+            sql.push_str(&format!(" AND task_id IN ({})", open_tasks()));
+        }
+    }
+    if let Some(task_id) = &query.task_id {
+        sql.push_str(" AND task_id = ?");
+        args.push(task_id.clone().into());
+    }
+    if let Some(limit) = query.limit {
+        sql = format!(
+            "SELECT {COLUMNS} FROM ({sql} ORDER BY state = ? DESC, created_ms DESC, id DESC LIMIT ?)"
+        );
+        args.push(pending());
+        args.push(i64::from(limit.clamp(1, 1000)).into());
+    }
+    sql.push_str(" ORDER BY created_ms, id");
+    (sql, args)
 }
 
 /// Records the request as pending for `task`, replacing an earlier one with the same key.
@@ -136,4 +167,68 @@ fn approval_from_row(row: &Row<'_>) -> rusqlite::Result<Approval> {
         created_ms: row.get(8)?,
         updated_ms: row.get(9)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The state after `state`. A new one does not compile until it is given its place.
+    fn next(state: TaskState) -> Option<TaskState> {
+        match state {
+            TaskState::Submitted => Some(TaskState::Working),
+            TaskState::Working => Some(TaskState::InputRequired),
+            TaskState::InputRequired => Some(TaskState::AwaitingApproval),
+            TaskState::AwaitingApproval => Some(TaskState::Completed),
+            TaskState::Completed => Some(TaskState::Failed),
+            TaskState::Failed => None,
+        }
+    }
+
+    #[test]
+    fn a_pending_approval_is_listed_in_every_state_that_has_not_ended() {
+        let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
+        let task = ledger.create_task("agent", "pay").unwrap();
+        let request = ApprovalRequest {
+            key: "card".into(),
+            kind: crate::model::ApprovalKind::Card,
+            question: "ok?".into(),
+            options: Vec::new(),
+        };
+        upsert(&ledger.lock(), &task, &request, 0).unwrap();
+        for state in std::iter::successors(Some(TaskState::Submitted), |state| next(*state)) {
+            ledger
+                .lock()
+                .execute(
+                    "UPDATE tasks SET state = ?2 WHERE id = ?1",
+                    params![task.id, state],
+                )
+                .unwrap();
+            let listed = ledger.approvals(true).unwrap().len();
+            assert_eq!(listed, usize::from(!state.is_terminal()), "{state:?}");
+        }
+    }
+
+    #[test]
+    fn counting_the_waiting_ones_reads_no_table_from_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(&dir.path().join("ledger.db")).unwrap();
+        let (sql, args) = matching(&ApprovalQuery {
+            limit: Some(201),
+            ..Default::default()
+        });
+        let conn = ledger.lock();
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let steps = stmt
+            .query_map(params_from_iter(args), |row| row.get::<_, String>(3))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let plan = steps.join("\n");
+        assert!(plan.contains("approvals_by_task"), "{plan}");
+        assert!(plan.contains("tasks_queue"), "{plan}");
+        for full in ["SCAN approvals", "SCAN tasks"] {
+            assert!(steps.iter().all(|step| step.trim() != full), "{plan}");
+        }
+    }
 }

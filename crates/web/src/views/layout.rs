@@ -109,7 +109,8 @@ async fn nav(app: &App, section: Section<'_>) -> (Html, Option<&'static str>) {
     let agents = Agents::read(app).await;
     let waiting = data::approvals(&app.client, false, None).await;
     let current = |here: bool| here.then_some("page");
-    let unread = agents.as_ref().err().map(|why| match why {
+    let failed = agents.as_ref().err().or(waiting.as_ref().err());
+    let unread = failed.map(|why| match why {
         Unavailable::NotRunning => "off",
         _ => "true",
     });

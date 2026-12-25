@@ -2,6 +2,7 @@
 //! the other. Events are seeded through the ledger, so nothing here waits on timing.
 
 mod bounded;
+mod followups;
 mod harness;
 mod limits;
 mod pages;
