@@ -10,6 +10,7 @@ use super::budget::{ReplyBudget, TaskEvents};
 use super::routes::{CHAT_HISTORY, CHAT_STREAM};
 use super::rpc::Rpc;
 use super::{MuseError, refusal};
+use crate::pickle::unstored;
 
 type Events = Vec<(u64, Value)>;
 
@@ -138,24 +139,29 @@ impl Chat {
             events.retain(|(seq, _)| *seq > after);
         }
         check_pushes(&events, state, &cursor_key)?;
+        let mut missed = false;
         if let Some(after) = previous
             && base > after.saturating_add(1)
         {
             events = history(rpc, 30).await?;
             base = base.max(events.last().map_or(0, |e| e.0));
+            missed = starts_after(&events, after);
             events.retain(|(seq, _)| *seq > after);
             check_pushes(&events, state, &cursor_key)?;
         }
         let mut cursor = previous.unwrap_or(base);
         if previous.is_some() {
+            let mut before = 0;
             for (seq, event) in events {
                 match classify(&event) {
-                    Message::Complete => late(rpc, &event, sink)?,
-                    Message::Push => sink.emit(ProviderEvent::Progress(text(rpc, &event)))?,
+                    Message::Complete | Message::Push => before += 1,
                     Message::Streaming => break,
                     Message::User | Message::Other => {}
                 }
                 cursor = seq;
+            }
+            if let Some(event) = unstored(before, missed) {
+                sink.emit(event)?;
             }
         }
         state.set(&cursor_key, &cursor.to_string()).await?;
@@ -185,9 +191,11 @@ impl Chat {
         sink: &mut TaskEvents<'_>,
     ) -> Result<(), ProviderError> {
         let mut events = history(rpc, 30).await?;
+        let missed = starts_after(&events, self.cursor);
         events.retain(|(seq, _)| *seq > self.cursor);
         check_pushes(&events, sink.hub.state(), &self.cursor_key)?;
         let start = self.cursor;
+        let mut before = 0;
         for (seq, event) in events {
             self.changed = Instant::now();
             self.streaming = false;
@@ -205,14 +213,17 @@ impl Chat {
                         )))?;
                     }
                 }
+                Message::Complete | Message::Push if seq <= self.baseline => before += 1,
                 Message::Push => sink.emit(ProviderEvent::Progress(text(rpc, &event)))?,
-                Message::Complete if seq <= self.baseline => late(rpc, &event, sink)?,
                 Message::Complete => {
                     self.budget.append(text(rpc, &event), files(rpc, &event))?;
                 }
                 Message::Other => {}
             }
             self.cursor = seq;
+        }
+        if let Some(event) = unstored(before, missed) {
+            sink.emit(event)?;
         }
         if self.cursor != start {
             sink.hub
@@ -231,13 +242,11 @@ impl Chat {
     }
 }
 
-fn late(rpc: &Rpc<'_>, event: &Value, sink: &mut TaskEvents<'_>) -> Result<(), ProviderError> {
-    let mut parts = vec![text(rpc, event)];
-    parts.extend(files(rpc, event));
-    sink.emit(ProviderEvent::Progress(format!(
-        "[이전 작업의 늦은 답] {}",
-        parts.join("\n")
-    )))
+/// Whether the fetched window begins past `cursor`, so events in between may be missing.
+fn starts_after(events: &Events, cursor: u64) -> bool {
+    events
+        .first()
+        .is_some_and(|(seq, _)| *seq > cursor.saturating_add(1))
 }
 
 fn check_pushes(events: &Events, state: &StateStore, key: &str) -> Result<(), ProviderError> {

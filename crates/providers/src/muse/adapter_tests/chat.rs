@@ -183,7 +183,7 @@ async fn open_card_pauses_max_wait_until_local_ttl() {
 }
 
 #[tokio::test]
-async fn timeout_preserves_late_answer_as_next_turn_progress() {
+async fn timeout_leaves_the_late_answer_out_of_the_next_turn() {
     let rig = Rig::new("max_wait_secs=0.5").await;
     let mut node = Value::Null;
     let first = rig
@@ -207,9 +207,11 @@ async fn timeout_preserves_late_answer_as_next_turn_progress() {
         _=>normal(path,b)
     }).await;
     assert_eq!(next.result.as_deref(), Some("new"));
+    let events = rig.events().await;
+    let notes = unstored(&events);
     assert!(
-        rig.events()
-            .await
-            .contains(&(EventKind::Progress, "[이전 작업의 늦은 답] answer".into()))
+        notes.len() == 1 && notes[0].contains("비서 메시지 1건"),
+        "{events:?}"
     );
+    assert!(!events.iter().any(|(_, text)| text.contains("answer")));
 }
