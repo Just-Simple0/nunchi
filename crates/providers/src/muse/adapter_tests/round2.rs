@@ -41,7 +41,7 @@ async fn login_block_uses_live_daemon_and_survives_refused_write() {
             assert_eq!(
                 block.map(|b| b.source),
                 Some(if refuse {
-                    BlockSource::Memory
+                    BlockSource::Marker
                 } else {
                     BlockSource::Ledger
                 }),

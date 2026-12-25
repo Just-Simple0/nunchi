@@ -7,6 +7,7 @@ pub(super) use connection::check_route;
 use std::sync::Arc;
 use std::time::Duration;
 
+use nunchi_core::model::BlockSource;
 use nunchi_core::provider::{ProviderError, StateStore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -139,7 +140,7 @@ impl Session {
                             &format!("{reason}; block was not recorded; stop the daemon"),
                         )
                     })?;
-                if source != nunchi_core::model::BlockSource::Ledger {
+                if !matches!(source, BlockSource::Ledger | BlockSource::Marker) {
                     return Err(MuseError::new(
                         "store",
                         &format!("{reason}; Muse blocked in daemon memory only; not persisted"),

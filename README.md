@@ -55,7 +55,7 @@ unset NUNCHI_HOME
 
 Pickle의 비공개 경로는 [pickle.md](docs/providers/pickle.md)에 있지만 지금은 새로 로그인할 수 없어.
 
-Muse와 Pickle의 비공개 경로에서는 계정 정지나 경고로 보이는 신호를 받으면 nunchi가 그 경로를 꺼. 다시 켜려면 네가 터미널에서 확인해야 해. 다만 차단을 파일에 저장하지 못했으면(`not persisted`로 표시돼) 데몬이 다시 시작되면 저절로 풀리니, 이 표시를 보면 바로 계정부터 확인해([#28](https://github.com/Just-Simple0/nunchi/issues/28)). 공식 경로와 Slack에는 이런 자동 차단이 없으니 비서 앱의 알림을 직접 확인해. 경로 상태는 데몬이 떠 있을 때 `nunchi route list`로 봐.
+Muse와 Pickle의 비공개 경로에서는 계정 정지나 경고로 보이는 신호를 받으면 nunchi가 그 경로를 꺼. 다시 켜려면 네가 터미널에서 확인해야 해. 원장에 차단을 쓰지 못하면 홈에 표식 파일로 남겨서 데몬이 다시 시작돼도 이어져. 표식 파일까지 쓰지 못했을 때만(`not persisted`로 표시돼) 다시 시작하면 차단이 사라질 수 있으니, 이 표시를 보면 바로 계정부터 확인해. 공식 경로와 Slack에는 이런 자동 차단이 없으니 비서 앱의 알림을 직접 확인해. 경로 상태는 데몬이 떠 있을 때 `nunchi route list`로 봐.
 
 ## MCP로 쓰기
 Claude Code에는 이렇게 등록해. 경로는 네 실행 파일의 절대 경로로 바꿔.
