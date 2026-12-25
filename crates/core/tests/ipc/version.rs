@@ -57,3 +57,42 @@ async fn client_rejects_v2_before_decoding_removed_reply() {
         })
     ));
 }
+
+/// A daemon built before the optional query fields refuses any it is sent.
+#[tokio::test]
+async fn an_unset_query_field_is_left_out_of_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = nunchi_core::socket_path(dir.path());
+    let listener = UnixListener::bind(&socket).unwrap();
+    let client = Client::new(socket);
+    let daemon = async {
+        let mut lines = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            lines.push(line);
+        }
+        lines
+    };
+    let query = HistoryQuery {
+        limit: 20,
+        ..Default::default()
+    };
+    let asking = async {
+        // Neither is answered; only the bytes sent matter here.
+        client.approvals(true).await.unwrap_err();
+        client.history(query).await.unwrap_err();
+    };
+    let (lines, ()) = tokio::join!(daemon, asking);
+    assert_eq!(
+        lines,
+        [
+            "{\"v\":3,\"body\":{\"op\":\"approvals\",\"all\":true}}\n",
+            "{\"v\":3,\"body\":{\"op\":\"history\",\"agent\":null,\"search\":null,\"limit\":20}}\n",
+        ]
+    );
+}

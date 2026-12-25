@@ -195,6 +195,7 @@ impl NunchiMcp {
             search: args.search,
             limit: args.limit.unwrap_or(DEFAULT_HISTORY).clamp(1, MAX_HISTORY),
             exclude_kinds,
+            task_id: None,
         };
         let outcome = self.client.history(query).await;
         respond_fenced(
@@ -279,7 +280,9 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         Error::DaemonUnavailable(_) => {
             "nunchi error: nunchi daemon is not running (start it with `nunchi daemon`)".into()
         }
-        Error::ShuttingDown | Error::HistoryTooLarge => format!("nunchi error: {err}"),
+        Error::ShuttingDown | Error::HistoryTooLarge | Error::ReplyTooLarge => {
+            format!("nunchi error: {err}")
+        }
         Error::RouteNotConfirmed(_)
         | Error::Remote(_)
         | Error::Protocol(_)

@@ -19,13 +19,20 @@ use tokio::task::JoinSet;
 
 use crate::hub::Hub;
 use crate::inbox::{Action, Outcome};
-use crate::model::{AgentInfo, Approval, Event, HistoryQuery, Route, Task};
+use crate::model::{
+    AgentInfo, Approval, ApprovalQuery, Event, HistoryQuery, Route, Task, TaskPage, TaskQuery,
+};
 use crate::{Error, MAX_REPLY_BYTES, Result};
 
 pub const PROTOCOL_VERSION: u32 = 3;
 /// Longest single `wait`, so a client cannot hold a connection open forever.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
 pub(crate) const MAX_REQUEST_BYTES: usize = 1 << 20;
+/// Start of the error a daemon answers when it does not know the request, as an older
+/// build does for a newer one.
+pub const UNKNOWN_REQUEST_PREFIX: &str = "malformed request: unknown variant";
+/// The same for a field it does not know in a request it does.
+pub const UNKNOWN_FIELD_PREFIX: &str = "malformed request: unknown field";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -43,14 +50,15 @@ pub enum Request {
         timeout_ms: u64,
     },
     History(HistoryQuery),
+    /// Added after protocol 3 shipped: an older daemon answers it with an
+    /// [`UNKNOWN_REQUEST_PREFIX`] error and keeps serving the other requests.
+    Tasks(TaskQuery),
     Inbox {
         agent: String,
         action: Action,
     },
     /// Lists approvals; there is deliberately no request that answers one.
-    Approvals {
-        all: bool,
-    },
+    Approvals(ApprovalQuery),
     Routes {},
     DisableRoute {
         agent: String,
@@ -72,6 +80,7 @@ pub enum Reply {
     Agents(Vec<AgentInfo>),
     Task(Task),
     History(Vec<Event>),
+    Tasks(TaskPage),
     Inbox(Outcome),
     Approvals(Vec<Approval>),
     Routes(Vec<Route>),
@@ -211,14 +220,13 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
         let message = match reply {
             Reply::History(_) => Error::HistoryTooLarge.to_string(),
             Reply::Task(_)
+            | Reply::Tasks(_)
             | Reply::Inbox(_)
             | Reply::Agents(_)
             | Reply::Approvals(_)
             | Reply::Routes(_)
             | Reply::Route(_)
-            | Reply::Error(_) => {
-                format!("reply exceeds {MAX_REPLY_BYTES} bytes")
-            }
+            | Reply::Error(_) => Error::ReplyTooLarge.to_string(),
         };
         bytes = encode_line(&Reply::Error(message))?;
     }
@@ -250,8 +258,9 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             hub.wait(&task_id, timeout).await.map(Reply::Task)
         }
         Request::History(query) => hub.history(&query).await.map(Reply::History),
+        Request::Tasks(query) => hub.tasks(query).await.map(Reply::Tasks),
         Request::Inbox { agent, action } => hub.inbox(agent, action).await.map(Reply::Inbox),
-        Request::Approvals { all } => hub.approvals(!all).await.map(Reply::Approvals),
+        Request::Approvals(query) => hub.approvals_matching(query).await.map(Reply::Approvals),
         Request::Routes {} => hub.routes().await.map(Reply::Routes),
         Request::DisableRoute { agent, reason } => {
             hub.disable_route(agent, reason).await.map(Reply::Route)
@@ -332,8 +341,24 @@ impl Client {
         }
     }
 
+    pub async fn tasks(&self, query: TaskQuery) -> Result<TaskPage> {
+        match self.call(&Request::Tasks(query)).await? {
+            Reply::Tasks(page) => Ok(page),
+            other => Err(unexpected(&other)),
+        }
+    }
+
     pub async fn approvals(&self, all: bool) -> Result<Vec<Approval>> {
-        match self.call(&Request::Approvals { all }).await? {
+        self.approvals_matching(ApprovalQuery {
+            all,
+            ..Default::default()
+        })
+        .await
+    }
+
+    /// A daemon older than a field of `query` refuses it with [`UNKNOWN_FIELD_PREFIX`].
+    pub async fn approvals_matching(&self, query: ApprovalQuery) -> Result<Vec<Approval>> {
+        match self.call(&Request::Approvals(query)).await? {
             Reply::Approvals(approvals) => Ok(approvals),
             other => Err(unexpected(&other)),
         }
@@ -404,6 +429,15 @@ impl Client {
         BufReader::new(read.take(const { MAX_REPLY_BYTES as u64 }))
             .read_line(&mut line)
             .await?;
+        // Every reply ends its line; without that the connection closed early, which says
+        // nothing about the protocol the daemon speaks.
+        if !line.ends_with('\n') {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "the daemon closed the connection before a complete reply",
+            )
+            .into());
+        }
         let envelope: Envelope<&RawValue> = serde_json::from_str(&line).map_err(protocol_error)?;
         if envelope.v != PROTOCOL_VERSION {
             return Err(Error::VersionMismatch {

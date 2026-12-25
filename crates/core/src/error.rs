@@ -6,6 +6,8 @@ pub enum Error {
     ShuttingDown,
     #[error("history reply exceeds {limit} bytes; narrow the history query: lower the limit or add a search term", limit = crate::MAX_REPLY_BYTES)]
     HistoryTooLarge,
+    #[error("reply exceeds {limit} bytes", limit = crate::MAX_REPLY_BYTES)]
+    ReplyTooLarge,
     #[error("unknown agent `{0}`")]
     UnknownProvider(String),
     // Keep the leading text equal to ROUTE_DISABLED_PREFIX.

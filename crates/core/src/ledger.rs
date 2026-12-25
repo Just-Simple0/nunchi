@@ -9,6 +9,7 @@ mod migration_tests;
 mod routes;
 pub(crate) use routes::{BlockSignal, PendingBlock, display_text};
 mod state;
+mod tasks;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -259,6 +260,10 @@ impl Ledger {
         if let Some(agent) = &query.agent {
             sql.push_str(" AND t.agent = ?");
             args.push(agent.clone().into());
+        }
+        if let Some(task_id) = &query.task_id {
+            sql.push_str(" AND e.task_id = ?");
+            args.push(task_id.clone().into());
         }
         for kind in &query.exclude_kinds {
             sql.push_str(" AND e.kind <> ?");

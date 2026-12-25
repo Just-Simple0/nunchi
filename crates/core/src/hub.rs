@@ -11,7 +11,8 @@ use tokio::time::Instant;
 use crate::inbox::{Action, Outcome};
 use crate::ledger::{BlockSignal, Ledger, PendingBlock, now_ms};
 use crate::model::{
-    AgentInfo, Approval, BlockSource, Event, HistoryQuery, Route, RouteBlock, Task, Transport,
+    AgentInfo, Approval, ApprovalQuery, BlockSource, Event, HistoryQuery, Route, RouteBlock, Task,
+    TaskPage, TaskQuery, Transport,
 };
 use crate::provider::{
     EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, StateStore,
@@ -220,9 +221,23 @@ impl Hub {
             .await
     }
 
-    pub async fn approvals(&self, pending_only: bool) -> Result<Vec<Approval>> {
+    pub async fn tasks(&self, query: TaskQuery) -> Result<TaskPage> {
         self.ledger
-            .blocking(move |ledger| ledger.approvals(pending_only))
+            .blocking(move |ledger| ledger.tasks(&query))
+            .await
+    }
+
+    pub async fn approvals(&self, pending_only: bool) -> Result<Vec<Approval>> {
+        self.approvals_matching(ApprovalQuery {
+            all: !pending_only,
+            ..Default::default()
+        })
+        .await
+    }
+
+    pub async fn approvals_matching(&self, query: ApprovalQuery) -> Result<Vec<Approval>> {
+        self.ledger
+            .blocking(move |ledger| ledger.approvals_matching(&query))
             .await
     }
 

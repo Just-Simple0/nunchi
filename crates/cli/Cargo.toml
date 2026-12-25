@@ -22,6 +22,7 @@ hyper-util.workspace = true
 nunchi-core.workspace = true
 nunchi-mcp.workspace = true
 nunchi-providers.workspace = true
+nunchi-web.workspace = true
 rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 rusqlite.workspace = true
 rustix = { workspace = true, features = ["fs"] }
