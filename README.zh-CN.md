@@ -19,7 +19,7 @@
 
 ## 安装
 ### 安装脚本
-从 [Releases](https://github.com/Just-Simple0/nunchi/releases) 下载面向 macOS 11 及以上版本构建的二进制文件，并安装到 `~/.local/bin/nunchi`。如果发布页还没有公开版本，请使用下方的源码编译方式。
+从 [Releases](https://github.com/Just-Simple0/nunchi/releases) 下载面向 macOS 11 及以上版本构建的二进制文件，并安装到 `~/.local/bin/nunchi`。如果发布页还没有公开版本，请使用下方的源码编译方式。脚本的提示信息为韩语。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
@@ -117,7 +117,7 @@ nunchi ask --wait --idempotency-key trip-0412 echo "你好"
 
 Pickle 的非官方通道记录在 [pickle.md](docs/providers/pickle.md)，但目前无法新建登录。
 
-在 Muse 和 Pickle 的非官方通道中，一旦收到疑似账号封禁或警告的信号，nunchi 会自动关闭该通道，需要你在终端手动确认后才能重新开启。如果 Muse 应用中积压了大量消息，nunchi 可能漏读其中包含的警告；此时仍会发送任务，并在历史中记录一次 `확인하지 못했을 수 있어`。看到这条提示时，请到 Muse 应用里检查是否有警告。若无法将封禁状态写入账本，nunchi 会在主目录写入标记文件，使关闭状态在守护进程重启后继续生效；只有连标记文件也写入失败（显示 `not persisted`）时，重启才可能清除关闭状态，看到该提示请立刻检查账号。官方通道和 Slack 没有自动熔断，请直接留意各助手应用内的通知。守护进程运行时，可用 `nunchi route list` 查看通道状态。
+在 Muse 和 Pickle 的非官方通道中，一旦收到疑似账号封禁或警告的信号，nunchi 会自动关闭该通道，需要你在终端手动确认后才能重新开启。如果 Muse 应用中积压了大量消息，nunchi 可能漏读其中包含的警告；此时仍会发送任务，并在历史中记录一次 `확인하지 못했을 수 있어`（意为“可能未能检查”）。看到这条提示时，请到 Muse 应用里检查是否有警告。若无法将封禁状态写入账本，nunchi 会在主目录写入标记文件，使关闭状态在守护进程重启后继续生效；只有连标记文件也写入失败（显示 `not persisted`）时，重启才可能清除关闭状态，看到该提示请立刻检查账号。官方通道和 Slack 没有自动熔断，请直接留意各助手应用内的通知。守护进程运行时，可用 `nunchi route list` 查看通道状态。
 
 ## 通过 MCP 使用
 在 Claude Code 中按如下方式注册，将路径替换为你本地可执行文件的绝对路径。
@@ -145,7 +145,7 @@ claude mcp add --scope user nunchi -- /path/to/nunchi mcp
 nunchi web
 ```
 
-命令会输出一个一次性登录地址，在这台 Mac 的浏览器中打开即可。控制台提供聊天、任务列表、审批箱和搜索功能。详见 [web.md](docs/web.md)。
+命令会输出一个一次性登录地址，在这台 Mac 的浏览器中打开即可。控制台提供聊天、任务列表、审批箱和搜索功能。详见 [web.md](docs/web.md)。界面为韩语。
 
 ## 登录时自动启动
 将守护进程和官方通道服务注册为 macOS LaunchAgent。请先按各文档准备好助手并写好 `config.toml`，再停掉终端里手动运行的守护进程与服务。命令中只写使用官方通道的助手名称；Muse 运行在守护进程内部，不需要列出。

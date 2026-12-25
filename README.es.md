@@ -19,7 +19,7 @@ Su nombre, nunchi (눈치), viene del coreano y significa leer el ambiente en si
 
 ## Instalación
 ### Script de instalación
-Descarga un binario compilado para macOS 11 o superior desde [Releases](https://github.com/Just-Simple0/nunchi/releases) y lo instala en `~/.local/bin/nunchi`. Si todavía no hay una versión publicada, compila desde el código fuente más abajo.
+Descarga un binario compilado para macOS 11 o superior desde [Releases](https://github.com/Just-Simple0/nunchi/releases) y lo instala en `~/.local/bin/nunchi`. Si todavía no hay una versión publicada, compila desde el código fuente más abajo. Sus mensajes están en coreano.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
@@ -117,7 +117,7 @@ La configuración va en `~/.nunchi/config.toml`. Si el archivo no existe, solo s
 
 La ruta no oficial de Pickle está documentada en [pickle.md](docs/providers/pickle.md), pero hoy no admite inicios de sesión nuevos.
 
-En las rutas no oficiales de Muse y Pickle, nunchi desactiva la ruta si detecta una señal parecida a una suspensión o advertencia de cuenta. Para reactivarla necesitas confirmarlo manualmente en la terminal. Si se acumulan muchos mensajes en la app de Muse, nunchi puede no leerlos todos y pasar por alto una advertencia. Aun así envía la tarea y registra una vez `확인하지 못했을 수 있어` en el historial; si ves ese texto, revisa la app de Muse en busca de avisos. Cuando nunchi no logra escribir el bloqueo en la base de datos, deja un archivo marcador en `NUNCHI_HOME` para que el bloqueo siga activo tras reiniciar el demonio. Solo si también falla ese archivo (se muestra como `not persisted`) un reinicio podría borrar el bloqueo, así que revisa tu cuenta de inmediato si aparece esa etiqueta. Las rutas oficiales y Slack no tienen este apagado automático; vigila directamente las notificaciones de cada app. Con el demonio en marcha, usa `nunchi route list` para ver el estado de las rutas.
+En las rutas no oficiales de Muse y Pickle, nunchi desactiva la ruta si detecta una señal parecida a una suspensión o advertencia de cuenta. Para reactivarla necesitas confirmarlo manualmente en la terminal. Si se acumulan muchos mensajes en la app de Muse, nunchi puede no leerlos todos y pasar por alto una advertencia. Aun así envía la tarea y registra una vez `확인하지 못했을 수 있어` ("puede que no se haya comprobado") en el historial; si ves ese texto, revisa la app de Muse en busca de avisos. Cuando nunchi no logra escribir el bloqueo en la base de datos, deja un archivo marcador en `NUNCHI_HOME` para que el bloqueo siga activo tras reiniciar el demonio. Solo si también falla ese archivo (se muestra como `not persisted`) un reinicio podría borrar el bloqueo, así que revisa tu cuenta de inmediato si aparece esa etiqueta. Las rutas oficiales y Slack no tienen este apagado automático; vigila directamente las notificaciones de cada app. Con el demonio en marcha, usa `nunchi route list` para ver el estado de las rutas.
 
 ## Usar por MCP
 Registra nunchi en Claude Code cambiando la ruta por la ruta absoluta de tu binario.
@@ -145,7 +145,7 @@ Ejecútalo en una terminal mientras el demonio está activo:
 nunchi web
 ```
 
-Muestra una URL de inicio de sesión de un solo uso para abrir en el navegador de tu Mac. Incluye chat, lista de tareas, bandeja de aprobaciones y búsqueda. Consulta [web.md](docs/web.md) para más detalles.
+Muestra una URL de inicio de sesión de un solo uso para abrir en el navegador de tu Mac. Incluye chat, lista de tareas, bandeja de aprobaciones y búsqueda. Consulta [web.md](docs/web.md) para más detalles. Su interfaz está en coreano.
 
 ## Iniciar al iniciar sesión
 Registra el demonio y los servidores de rutas oficiales como LaunchAgents de macOS. Prepara primero cada asistente y crea `config.toml`; luego detén cualquier demonio o servidor abierto en terminal. Incluye solo los asistentes con ruta oficial; Muse corre dentro del demonio y no hace falta listarlo.

@@ -19,7 +19,7 @@ Its name, nunchi (눈치), is Korean for quietly reading the room.
 
 ## Install
 ### Install script
-Downloads a binary built for macOS 11 or later from [Releases](https://github.com/Just-Simple0/nunchi/releases) and places it at `~/.local/bin/nunchi`. If no release is published yet, build from source below instead.
+Downloads a binary built for macOS 11 or later from [Releases](https://github.com/Just-Simple0/nunchi/releases) and places it at `~/.local/bin/nunchi`. If no release is published yet, build from source below instead. Its messages are in Korean.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
@@ -117,7 +117,7 @@ Configuration lives in `~/.nunchi/config.toml`. Without that file, only `echo` i
 
 Pickle's unofficial route is documented in [pickle.md](docs/providers/pickle.md), though new logins are currently blocked.
 
-On the unofficial Muse and Pickle routes, nunchi disables the route if it sees a signal that looks like an account suspension or warning. Re-enabling it requires manual confirmation in your terminal. If many unread messages pile up in the Muse app, nunchi may not read all of them and could miss a warning. It still sends the task and logs `확인하지 못했을 수 있어` once in history; if you see that message, check the Muse app for warnings. When nunchi can't write a block to the ledger, it writes a marker file in `NUNCHI_HOME` so the block survives a daemon restart. Only if writing the marker file also fails (shown as `not persisted`) can a restart clear the block, so check your account right away if you see that label. Official routes and Slack don't have this automatic kill switch, so watch each assistant's own notifications. Run `nunchi route list` while the daemon is running to inspect route status.
+On the unofficial Muse and Pickle routes, nunchi disables the route if it sees a signal that looks like an account suspension or warning. Re-enabling it requires manual confirmation in your terminal. If many unread messages pile up in the Muse app, nunchi may not read all of them and could miss a warning. It still sends the task and logs `확인하지 못했을 수 있어` ("may not have been checked") once in history; if you see that message, check the Muse app for warnings. When nunchi can't write a block to the ledger, it writes a marker file in `NUNCHI_HOME` so the block survives a daemon restart. Only if writing the marker file also fails (shown as `not persisted`) can a restart clear the block, so check your account right away if you see that label. Official routes and Slack don't have this automatic kill switch, so watch each assistant's own notifications. Run `nunchi route list` while the daemon is running to inspect route status.
 
 ## Use over MCP
 Register nunchi in Claude Code, replacing the path with the absolute path to your binary.
@@ -145,7 +145,7 @@ Run this in a terminal while the daemon is up:
 nunchi web
 ```
 
-It prints a one-time login URL to open in your Mac's browser. The dashboard includes chat, a task list, an approvals inbox, and search. See [web.md](docs/web.md) for details.
+It prints a one-time login URL to open in your Mac's browser. The dashboard includes chat, a task list, an approvals inbox, and search. See [web.md](docs/web.md) for details. Its interface is in Korean.
 
 ## Start at login
 Register the daemon and official-route servers as macOS LaunchAgents. Prepare each assistant and write `config.toml` first, then stop any daemon or servers running in a terminal. List only the assistants using official routes; Muse runs inside the daemon so leave it out.
