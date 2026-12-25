@@ -44,7 +44,7 @@ async fn recovery_unions_hidden_digests_and_retries_identical_signal() {
             .unwrap()
             .disabled
             .unwrap();
-        assert_eq!(memory.source, BlockSource::Memory);
+        assert_eq!(memory.source, BlockSource::Marker);
         assert!(memory.reason.ends_with("(+4 more)"));
         assert_eq!(
             client
@@ -142,7 +142,7 @@ async fn memory_overlay_rejects_disk_confirmation_and_clears_only_covered_reason
                 .unwrap()
                 .disabled
                 .unwrap();
-            assert_eq!(memory.source, BlockSource::Memory);
+            assert_eq!(memory.source, BlockSource::Marker);
             assert_eq!(memory.reason, "A; B");
             assert!(matches!(
                 hub.enable_route("private", first.changed_ms, first.confirm)
