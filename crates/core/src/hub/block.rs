@@ -81,11 +81,13 @@ impl Hub {
             ledger: Arc::clone(&self.ledger),
             unrecorded_blocks: Arc::clone(&self.unrecorded_blocks),
             block_cursor: Default::default(),
+            found_block: Default::default(),
+            stop: self.stop.subscribe(),
         }
     }
 
     pub(crate) async fn disable_route(&self, agent: String, reason: String) -> Result<Route> {
-        let _admission = enter(&self.accepting)?;
+        let _admission = self.enter()?;
         // Login can precede registration or target a different transport than the running daemon.
         let transport = Transport::Private;
         Self::validate_block(&agent, &reason)?;
@@ -114,6 +116,32 @@ impl StateStore {
             .await
     }
 
+    pub(super) fn found_block(&self) -> Option<String> {
+        lock(&self.found_block).clone()
+    }
+
+    /// Whether the task still runs, or ended without its block being stored.
+    pub(super) fn may_hold_block(&self) -> bool {
+        Arc::strong_count(&self.found_block) > 1 || self.found_block().is_some()
+    }
+
+    /// Keeps a block the ledger did not take before the stop ran out of time. The next start
+    /// reads the marker file.
+    pub(crate) fn mark_found_block(&self) {
+        // Held while writing: `record_block` also takes it before anyone can enable the route, so
+        // no marker appears for a block a person has cleared.
+        let mut found = lock(&self.found_block);
+        let Some(reason) = &*found else {
+            return;
+        };
+        match self.ledger.markers.add(&self.agent, self.transport, reason) {
+            Ok(()) => *found = None,
+            Err(err) => {
+                tracing::error!(agent = %self.agent, transport = %self.transport, %err, "could not write the marker file; a restart loses this route block")
+            }
+        }
+    }
+
     pub(super) async fn disable_route(&self, reason: String) {
         tracing::warn!(agent = %self.agent, transport = %self.transport, reason = %crate::ledger::display_text(&reason), "kill switch disabled the route");
         let (state, recorded) = (self.clone(), reason.clone());
@@ -131,10 +159,13 @@ impl StateStore {
         }
     }
 
-    fn record_block(&self, reason: &str) {
+    pub(super) fn record_block(&self, reason: &str) {
         let mut blocks = lock(&self.unrecorded_blocks);
         blocks.adopt(&self.ledger, &self.agent, self.transport);
-        if blocks.save(&self.ledger, &self.agent, self.transport, Some(reason))
+        let stored = blocks.save(&self.ledger, &self.agent, self.transport, Some(reason));
+        // From here on `blocks` or the ledger answers for it.
+        *lock(&self.found_block) = None;
+        if stored
             && let Some((name, value)) = self.block_cursor.get()
             && self
                 .ledger

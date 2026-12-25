@@ -18,6 +18,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use tokio::sync::RwLock;
+
 use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, Value, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter};
 
@@ -99,6 +101,8 @@ pub struct Ledger {
     conn: Mutex<Connection>,
     pickup_limits: BTreeMap<String, u32>,
     pub(crate) markers: Markers,
+    /// Read-locked by every [`Ledger::blocking`] call until it ends.
+    calls: Arc<RwLock<()>>,
 }
 
 impl Ledger {
@@ -114,6 +118,7 @@ impl Ledger {
             conn: Mutex::new(conn),
             pickup_limits: BTreeMap::new(),
             markers: Markers::beside(path),
+            calls: Arc::default(),
         })
     }
 
@@ -264,11 +269,22 @@ impl Ledger {
         F: FnOnce(&Ledger) -> Result<T> + Send + 'static,
     {
         let ledger = Arc::clone(self);
-        match tokio::task::spawn_blocking(move || call(&ledger)).await {
+        let running = Arc::clone(&self.calls).read_owned().await;
+        let call = move || {
+            // Cancelling the caller does not stop this, so the call itself says when it is over.
+            let _running = running;
+            call(&ledger)
+        };
+        match tokio::task::spawn_blocking(call).await {
             Ok(result) => result,
             Err(err) if err.is_panic() => std::panic::resume_unwind(err.into_panic()),
             Err(_) => Err(Error::ShuttingDown),
         }
+    }
+
+    /// Waits until no [`Ledger::blocking`] call runs, also one whose caller was cancelled.
+    pub(crate) async fn idle(&self) {
+        drop(self.calls.write().await);
     }
 
     pub(crate) fn fail_interrupted_tasks(&self) -> Result<()> {
@@ -669,6 +685,87 @@ mod tests {
             events
         );
         restarted.run(next, async {}).await.unwrap();
+    }
+
+    async fn assert_locked(socket: &Path) {
+        let refused = Server::bind(socket).await.err();
+        let refused = refused.expect("the lock was released").to_string();
+        assert!(refused.contains("a daemon is already running"), "{refused}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_that_leaves_the_reconciliation_running_keeps_the_daemon_lock() {
+        let (ledger, dir) = ledger();
+        let (socket, path) = (dir.path().join("nunchi.sock"), dir.path().join("ledger.db"));
+        let server = Server::bind(&socket).await.unwrap();
+        let (blocked, busy) = oneshot::channel();
+        let mut blocked = Some(blocked);
+        let (release, gate) = std::sync::mpsc::channel();
+        ledger
+            .lock()
+            .busy_handler(Some(move |_| {
+                blocked.take().is_some_and(|signal| signal.send(()).is_ok())
+                    // Only ends a test that hangs.
+                    && gate.recv_timeout(Duration::from_secs(60)).is_ok()
+            }))
+            .unwrap();
+        let hub = Arc::new(Hub::new(ledger, vec![]).unwrap());
+        Ledger::open(&path).unwrap().create_task("a", "x").unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let time_runs_out = async {
+            busy.await.unwrap();
+            tokio::time::advance(crate::ipc::STOP_LIMIT).await;
+        };
+        let (stopped, ()) = tokio::join!(server.run(hub, async {}), time_runs_out);
+        stopped.unwrap();
+        assert_locked(&socket).await;
+        other.execute_batch("COMMIT").unwrap();
+        release.send(()).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_waits_for_a_ledger_call_whose_caller_is_gone_or_keeps_the_daemon_lock() {
+        let (ledger, dir) = ledger();
+        let ledger = Arc::new(ledger);
+        let counted = ledger.blocking(|ledger| Ok(ledger.calls.try_write().is_err()));
+        assert!(counted.await.unwrap(), "the call does not show as running");
+        let ledger = Arc::into_inner(ledger).unwrap();
+        // Stands for such a call. One on a real thread would keep the paused clock from moving.
+        let _call = Arc::clone(&ledger.calls).read_owned().await;
+        let socket = dir.path().join("nunchi.sock");
+        let server = Server::bind(&socket).await.unwrap();
+        let hub = Arc::new(Hub::new(ledger, vec![]).unwrap());
+        server.run(hub, async {}).await.unwrap();
+        assert_locked(&socket).await;
+    }
+
+    #[test]
+    fn a_reconciliation_that_gets_its_thread_after_the_deadline_does_nothing() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (ledger, dir) = ledger();
+            let hub = Hub::new(ledger, vec![]).unwrap();
+            let other = Ledger::open(&dir.path().join("ledger.db")).unwrap();
+            let id = other.create_task("a", "x").unwrap().id;
+            let (release, gate) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || gate.recv_timeout(Duration::from_secs(60)));
+            let limit = Duration::from_secs(1);
+            let deadline = tokio::time::Instant::now() + limit;
+            let (failed, ()) = tokio::join!(
+                hub.fail_interrupted_tasks(deadline),
+                tokio::time::advance(limit)
+            );
+            assert!(!failed.unwrap());
+            release.send(()).unwrap();
+            // Uses the same thread, so the late call is over by then.
+            assert_eq!(hub.task(&id).await.unwrap().state, TaskState::Submitted);
+        });
     }
 
     fn ledger() -> (Ledger, tempfile::TempDir) {

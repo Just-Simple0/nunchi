@@ -10,7 +10,7 @@ use std::io::{BufRead, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::Context;
@@ -18,11 +18,14 @@ use clap::{Parser, Subcommand};
 use launchd::{Instance, Job, Log};
 use nunchi_core::config::Config;
 use nunchi_core::hub::Hub;
-use nunchi_core::ipc::{Client, MAX_WAIT, Server};
+use nunchi_core::ipc::{Client, MAX_WAIT, STOP_LIMIT, Server};
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{HistoryQuery, Task, TaskState};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
+
+/// What a stopped daemon still gets to finish a ledger or Keychain write that already began.
+const LEFTOVER_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Parser)]
 #[command(
@@ -399,11 +402,47 @@ async fn daemon(home: &Path, log: Option<Log>) -> anyhow::Result<()> {
     let providers = nunchi_providers::build(&Config::load(home)?, home)?;
     let ledger = Ledger::open(&nunchi_core::ledger_path(home))?;
     let hub = Arc::new(Hub::new(ledger, providers)?);
-    let shutdown = shutdown_signal()?;
+    let shutdown = daemon_shutdown_signal(STOP_LIMIT + LEFTOVER_LIMIT, Arc::downgrade(&hub))?;
     tracing::info!(socket = %socket.display(), "nunchi daemon listening");
     server.run(hub, shutdown).await?;
     tracing::info!("nunchi daemon stopped");
     Ok(())
+}
+
+/// [`shutdown_signal`] for the daemon; `limit` later the process ends even if it is not done. Runs
+/// on a thread of its own, because an adapter that never awaits can hold every thread of the
+/// runtime, and dropping the runtime waits for it.
+fn daemon_shutdown_signal(
+    limit: Duration,
+    hub: Weak<Hub>,
+) -> anyhow::Result<impl Future<Output = ()>> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let signalled = {
+        let _runtime = runtime.enter();
+        shutdown_signal()?
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        runtime.block_on(async {
+            signalled.await;
+            // Nobody listens once the daemon has failed on its own.
+            let _ = stop.send(());
+            tokio::time::sleep(limit).await;
+        });
+        tracing::error!("something in the daemon did not stop in time; ending the process");
+        // Gone once `Server::run` has returned; it has then done this itself.
+        if let Some(hub) = hub.upgrade() {
+            hub.mark_found_blocks();
+        }
+        std::process::exit(1);
+    });
+    Ok(async move {
+        if stopped.await.is_err() {
+            tracing::error!("the signal listener is gone; stopping");
+        }
+    })
 }
 
 fn shutdown_signal() -> anyhow::Result<impl Future<Output = ()>> {
@@ -482,6 +521,8 @@ fn terminal_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nunchi_core::model::{Capabilities, Delivery, Transport};
+    use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError};
 
     #[test]
     fn web_picks_a_free_port_unless_one_is_given() {
@@ -491,6 +532,85 @@ mod tests {
         };
         assert_eq!(port(&["nunchi", "web"]), 0);
         assert_eq!(port(&["nunchi", "web", "--port", "4321"]), 4321);
+    }
+
+    /// Reports a block and never lets its thread go; signals once it has.
+    struct Spins(std::sync::mpsc::Sender<()>);
+
+    #[async_trait::async_trait]
+    impl Provider for Spins {
+        fn id(&self) -> &str {
+            "spins"
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            Capabilities {
+                delivery: Delivery::Sync,
+                transport: Transport::Private,
+                wakeable: true,
+                files: false,
+                approvals: false,
+            }
+        }
+
+        async fn send(&self, _: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+            sink.state().block_found("account suspended");
+            self.0.send(()).unwrap();
+            loop {
+                std::hint::spin_loop();
+            }
+        }
+    }
+
+    fn spinning_hub(home: &Path) -> (Arc<Hub>, std::sync::mpsc::Receiver<()>) {
+        let (held, hold) = std::sync::mpsc::channel();
+        let ledger = Ledger::open(&nunchi_core::ledger_path(home)).unwrap();
+        let hub = Hub::new(ledger, vec![Arc::new(Spins(held))]).unwrap();
+        (Arc::new(hub), hold)
+    }
+
+    /// The child can only leave through the signal thread: its one runtime thread is never free.
+    #[test]
+    fn a_stop_signal_ends_a_daemon_whose_runtime_is_stuck_and_keeps_its_block() {
+        const STUCK: &str = "NUNCHI_TEST_STUCK";
+        let Some(home) = std::env::var_os(STUCK) else {
+            let home = tempfile::tempdir().unwrap();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .env(STUCK, home.path())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .status()
+                .unwrap();
+            assert_eq!(status.code(), Some(1));
+            let (hub, _) = spinning_hub(home.path());
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let block = runtime.block_on(hub.routes()).unwrap().remove(0).disabled;
+            assert_eq!(
+                block.expect("the block was lost").reason,
+                "account suspended"
+            );
+            return;
+        };
+        // Only ends a test that hangs.
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(60));
+            std::process::exit(3);
+        });
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (hub, hold) = spinning_hub(Path::new(&home));
+        let stopped = {
+            let _runtime = runtime.enter();
+            daemon_shutdown_signal(Duration::ZERO, Arc::downgrade(&hub)).unwrap()
+        };
+        runtime.block_on(hub.submit("spins", "x")).unwrap();
+        hold.recv().unwrap();
+        rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::TERM)
+            .unwrap();
+        runtime.block_on(stopped);
+        drop(runtime);
     }
 
     #[tokio::test(start_paused = true)]

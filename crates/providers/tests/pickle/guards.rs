@@ -520,3 +520,40 @@ async fn session_from_another_backend_is_never_sent() {
     let backend = b.backend.lock().unwrap();
     assert!(backend.refresh_tokens.is_empty() && backend.post_attempts == 0);
 }
+
+#[tokio::test]
+async fn suspension_notice_disables_the_route_even_if_the_cursor_cannot_be_stored() {
+    let notice = json!({"seq": HEAD_SEQ + 1, "role": "system", "notice": "계정이 정지되었습니다"});
+    let rig = rig(
+        Backend {
+            messages: vec![notice],
+            ..Backend::default()
+        },
+        "",
+    )
+    .await;
+    let home = tempfile::tempdir().unwrap();
+    let path = nunchi_core::ledger_path(home.path());
+    let pickle = Arc::clone(&rig.pickle) as Arc<dyn Provider>;
+    let hub = Hub::new(Ledger::open(&path).unwrap(), vec![pickle]).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse BEFORE UPDATE ON provider_state WHEN NEW.key = 'cursor'
+         BEGIN SELECT RAISE(ABORT,'refused'); END;",
+    )
+    .unwrap();
+    assert_eq!(run(&hub, "hello").await.state, TaskState::Failed);
+    let block = hub.routes().await.unwrap().remove(0).disabled;
+    assert!(block.expect("the block was lost").reason.contains("`정지`"));
+
+    // A hub with no recorded block stands in for a task that was already queued. The app no longer
+    // shows the notice, so only the latch can hold the task back.
+    {
+        let mut backend = rig.backend.lock().unwrap();
+        backend.messages.clear();
+        backend.answer_next_prompt(items(vec![assistant("sent")]));
+    }
+    let queued = run(&rig.hub, "queued").await;
+    assert!(queued.error.expect("it was sent").contains("not sent"));
+    assert_eq!(rig.backend.lock().unwrap().post_attempts, 0);
+}

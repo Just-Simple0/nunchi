@@ -86,7 +86,14 @@ impl Provider for Pickle {
                 reason: format!("not sent: an earlier Pickle task hit a block signal ({reason})"),
             });
         }
-        let outcome = turn::run(&self.session, &self.settings, &task.prompt, &sink).await;
+        let outcome = turn::run(
+            &self.session,
+            &self.latch,
+            &self.settings,
+            &task.prompt,
+            &sink,
+        )
+        .await;
         if let Err(ProviderError::Blocked { reason }) = &outcome {
             self.latch.raise(reason);
         }

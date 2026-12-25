@@ -3,22 +3,25 @@
 //! An adapter sees three hub-facing handles and nothing of the ledger behind them:
 //! - [`EventSink::emit`] reports task events. It returns [`ProviderError::SinkClosed`]
 //!   once the hub will no longer record events (the daemon is shutting down); a
-//!   background poll loop should stop on that error. Every emit that returned `Ok`
-//!   is recorded.
+//!   background poll loop should stop on that error. It returns [`ProviderError::Failed`]
+//!   while [`QUEUE`] events of the task already wait to be recorded. Every emit that
+//!   returned `Ok` is recorded, unless the stop runs out of time, which is logged.
 //! - [`EventSink::emit_with_state`] reports an event and changes a state value together:
-//!   either both are stored or neither is.
+//!   either both are stored or neither is. It waits for room in the queue.
 //! - [`EventSink::state`] is a per-agent key-value store that survives restarts,
 //!   e.g. for a polling cursor. Keys are scoped to the adapter's agent id.
 //! - Returning [`ProviderError::Blocked`] from `send` (even after emitting events)
 //!   tells the hub the agent signalled an account suspension or block: the hub turns
 //!   this agent's route off, fails the task with the reason, and rejects later
 //!   submissions until a person re-enables the route with `nunchi route enable`.
+//! - [`StateStore::block_found`] tells the hub about such a signal that `send` cannot return yet.
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, mpsc::error::TrySendError, oneshot, watch};
+use tokio::time::Instant;
 
 use crate::ledger::Ledger;
 use crate::model::{ApprovalKind, ApprovalOutcome, Capabilities, EventKind};
@@ -102,6 +105,10 @@ pub enum ProviderError {
     State(crate::Error),
 }
 
+/// Events of one task that can wait to be recorded. A whole Muse task may report about 2,000,
+/// and the ledger takes this many in well under a second.
+pub const QUEUE: usize = 4096;
+
 /// An emitted event on its way to the ledger, with a state change to store alongside it.
 pub(crate) struct Queued {
     pub event: ProviderEvent,
@@ -124,19 +131,22 @@ impl From<ProviderEvent> for Queued {
 /// report replies that arrive after `send` returns.
 #[derive(Debug, Clone)]
 pub struct EventSink {
-    events: mpsc::UnboundedSender<Queued>,
+    events: mpsc::Sender<Queued>,
     state: StateStore,
 }
 
 impl EventSink {
-    pub(crate) fn new(events: mpsc::UnboundedSender<Queued>, state: StateStore) -> Self {
+    pub(crate) fn new(events: mpsc::Sender<Queued>, state: StateStore) -> Self {
         Self { events, state }
     }
 
     pub fn emit(&self, event: ProviderEvent) -> Result<(), ProviderError> {
-        self.events
-            .send(event.into())
-            .map_err(|_| ProviderError::SinkClosed)
+        self.events.try_send(event.into()).map_err(|err| match err {
+            TrySendError::Closed(_) => ProviderError::SinkClosed,
+            TrySendError::Full(_) => ProviderError::Failed(format!(
+                "the agent reported events faster than they could be recorded; {QUEUE} are waiting"
+            )),
+        })
     }
 
     /// Records `event`, after every event emitted before it, and stores `value` under the
@@ -159,6 +169,7 @@ impl EventSink {
                 event,
                 write: Some(write),
             })
+            .await
             .map_err(|_| ProviderError::SinkClosed)?;
         stored
             .await
@@ -179,9 +190,27 @@ pub struct StateStore {
     pub(crate) transport: crate::model::Transport,
     pub(crate) unrecorded_blocks: crate::hub::UnrecordedBlocks,
     pub(crate) block_cursor: Arc<std::sync::OnceLock<(String, String)>>,
+    /// A block of this task that is not stored yet.
+    pub(crate) found_block: Arc<Mutex<Option<String>>>,
+    /// When the hub's stop has to be over, once it has begun.
+    pub(crate) stop: watch::Receiver<Option<Instant>>,
 }
 
 impl StateStore {
+    /// Call when a block signal is known but `send` still has to await something before it can
+    /// return it. The route is then turned off however `send` ends, also when a stop cancels
+    /// it. A reason that `send` returns replaces this one.
+    pub fn block_found(&self, reason: &str) {
+        *self
+            .found_block
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some(reason.to_owned());
+        // The hub looks for blocks one last time at the deadline.
+        if self.stop.borrow().is_some_and(|at| Instant::now() >= at) {
+            self.mark_found_block();
+        }
+    }
+
     /// Return a block immediately. The hub acknowledges the notice only after
     /// persisting the block, outside the adapter's cancellable polling future.
     pub fn block_at(&self, reason: &str, key: &str, cursor: String) -> ProviderError {

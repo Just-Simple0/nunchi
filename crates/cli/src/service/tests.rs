@@ -659,6 +659,10 @@ fn port_is_in_use_only_while_a_process_listens() {
 
 #[test]
 fn port_with_only_closed_connections_is_not_in_use() {
+    // A child another test is starting holds a copy of the listener for a moment.
+    if crate::testing::rerun_alone() {
+        return;
+    }
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     let address = listener.local_addr().unwrap();
     let mut client = std::net::TcpStream::connect(address).unwrap();
