@@ -115,16 +115,15 @@ async fn wrong_origin_never_sends_and_new_login_invalidates_memory_cache() {
 #[tokio::test]
 async fn missing_vm_retries_but_never_issues_a_token() {
     let rig = Rig::new("").await;
-    rig.backend.lock().unwrap().vm_missing = true;
+    {
+        let mut backend = rig.backend.lock().unwrap();
+        backend.vm_missing = true;
+        // The 40 seconds a VM gets run out during the second answer.
+        backend.session_takes = Duration::from_secs(21);
+    }
     let mut session = rig.muse.queue.lock().await;
-    tokio::time::pause();
-    // Real loopback I/O cannot wake a paused clock. Drive it in small ticks
-    // instead of letting the runtime jump straight to the HTTP timeout.
-    let error = tokio::select! {
-        result = session.begin() => result.unwrap_err(),
-        () = async {loop {tokio::time::advance(Duration::from_millis(1)).await}} => unreachable!(),
-    };
+    let error = session.begin().await.unwrap_err();
     assert_eq!(error.kind, "vm_unavailable");
-    assert!(rig.count("/api/session") > 1);
+    assert_eq!(rig.count("/api/session"), 2);
     assert_eq!(rig.count("/api/hatch/token"), 0);
 }

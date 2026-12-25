@@ -30,7 +30,7 @@ async fn public_socket_parent_blocks_tasks_and_subscriptions_before_connect() {
         )
         .unwrap();
         let task = hub.submit("dots", "private").await.unwrap();
-        let result = hub.wait(&task.id, Duration::from_secs(5)).await.unwrap();
+        let result = hub.wait(&task.id, LIMIT).await.unwrap();
         let expected = "dots socket parent must be owned by the current user with mode 0700";
         assert_eq!(
             listener.accept().unwrap_err().kind(),
@@ -93,7 +93,7 @@ async fn missing_default_socket_never_contacts_the_funnel_port() {
     )
     .unwrap();
     let task = hub.submit("dots", "private request").await.unwrap();
-    let result = hub.wait(&task.id, Duration::from_secs(5)).await.unwrap();
+    let result = hub.wait(&task.id, LIMIT).await.unwrap();
     // No pending TCP connection at all, even if the client already hung up.
     assert_eq!(
         tcp.accept().unwrap_err().kind(),
@@ -244,7 +244,7 @@ async fn dropped_status_request_retries_on_a_fresh_connection() {
     };
     let result = tokio::select! {
         () = server => panic!("server stopped"),
-        result = fake.hub.wait(&task.id, Duration::from_secs(5)) => result.unwrap(),
+        result = fake.hub.wait(&task.id, LIMIT) => result.unwrap(),
     };
     assert_eq!(result.result.as_deref(), Some("done"));
 }
@@ -272,7 +272,7 @@ async fn lost_post_response_reuses_task_id_and_stops_after_three_retries() {
     };
     tokio::select! {
         () = server => panic!("server stopped"),
-        result = fake.hub.wait(&task.id, Duration::from_secs(5)) => assert!(result.unwrap().state.is_terminal()),
+        result = fake.hub.wait(&task.id, LIMIT) => assert!(result.unwrap().state.is_terminal()),
     }
     assert_eq!(bodies.len(), 4);
     for body in bodies {
@@ -291,7 +291,7 @@ async fn missing_api_key_records_setup_instructions_on_the_task() {
     )
     .unwrap();
     let task = hub.submit("dots", "go").await.unwrap();
-    let result = hub.wait(&task.id, Duration::from_secs(5)).await.unwrap();
+    let result = hub.wait(&task.id, LIMIT).await.unwrap();
     assert_eq!(result.state, nunchi_core::model::TaskState::Failed);
     assert_eq!(
         result.error.as_deref(),
@@ -304,10 +304,6 @@ async fn refused_connection_reports_stopped_sidecar() {
     let fake = Fake::new("").await;
     drop(fake.listener);
     let task = fake.hub.submit("dots", "go").await.unwrap();
-    let result = fake
-        .hub
-        .wait(&task.id, Duration::from_secs(5))
-        .await
-        .unwrap();
+    let result = fake.hub.wait(&task.id, LIMIT).await.unwrap();
     assert_eq!(result.error.as_deref(), Some("dots-bridge is not running"));
 }

@@ -12,7 +12,9 @@ use nunchi_providers::pickle::keychain::SecretStore;
 use serde_json::json;
 
 use crate::fake::{Backend, Failure, Fault, HEAD_SEQ, Step, assistant};
-use crate::rig::{Rig, failing_post, history, hub, items, rig, rig_with, run, scripted};
+use crate::rig::{
+    Rig, failing_post, history, hub, items, rig, rig_with, run, scripted, unanswered,
+};
 
 #[tokio::test]
 async fn unrecognised_refusals_block_the_route_instead_of_asking_for_login() {
@@ -225,7 +227,7 @@ async fn open_card_from_an_earlier_exchange_fails_the_task_unsent() {
 async fn card_expired_locally_still_holds_the_next_task_until_the_app_closes_it() {
     let card =
         json!({"role": "agent_request", "request": {"kind": "otp", "question": "인증번호?"}});
-    let rig = rig(scripted(vec![items(vec![card])]), "card_ttl_secs = 0.05").await;
+    let rig = rig(unanswered(card), "card_ttl_secs = 20").await;
     let first = run(&rig.hub, "로그인해 줘").await;
     assert_eq!(first.state, TaskState::Failed);
     assert_eq!(
@@ -454,6 +456,7 @@ async fn suspension_notice_still_records_the_rest_of_its_delta() {
                     json!({"role": "system", "notice": "계정 이용이 제한되었습니다"}),
                 ],
                 card_states: vec![json!({"seq": HEAD_SEQ + 1, "state": "answered"})],
+                ..Step::default()
             },
         ]),
         "",

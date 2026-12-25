@@ -17,6 +17,8 @@ use nunchi_core::model::{BlockSource, Capabilities, Delivery, RouteBlock, TaskSt
 use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
 use rusqlite::Connection;
 
+/// Only ends a test that hangs.
+const LIMIT: Duration = Duration::from_secs(60);
 const UNREADABLE: &str = "a saved route block could not be read";
 
 /// Reports the prompt as a block signal, or answers when the prompt is `ok`.
@@ -59,10 +61,7 @@ fn start(home: &Path) -> Hub {
 
 async fn run(hub: &Hub, agent: &str, prompt: &str) -> TaskState {
     let task = hub.submit(agent, prompt).await.unwrap();
-    hub.wait(&task.id, Duration::from_secs(5))
-        .await
-        .unwrap()
-        .state
+    hub.wait(&task.id, LIMIT).await.unwrap().state
 }
 
 async fn block(hub: &Hub, agent: &str) -> Option<RouteBlock> {
@@ -226,9 +225,7 @@ async fn fifo_in_the_markers_place_blocks_the_route_without_hanging_startup() {
     let (started, hub) = mpsc::channel();
     // A startup that waits for a writer stays on this thread instead of hanging the test.
     std::thread::spawn(move || started.send(start(&home)));
-    let hub = hub
-        .recv_timeout(Duration::from_secs(5))
-        .expect("startup hung on the FIFO");
+    let hub = hub.recv_timeout(LIMIT).expect("startup hung on the FIFO");
     assert_eq!(block(&hub, "demo").await.unwrap().reason, UNREADABLE);
     assert_rejected(&hub).await;
     assert_eq!(run(&hub, "other", "ok").await, TaskState::Completed);

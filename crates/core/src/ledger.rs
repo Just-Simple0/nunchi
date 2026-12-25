@@ -588,7 +588,8 @@ mod tests {
         let (blocked, busy) = oneshot::channel();
         let mut blocked = Some(blocked);
         let (release, gate) = std::sync::mpsc::channel();
-        let bound = Duration::from_secs(5);
+        // Only ends a test that hangs.
+        let bound = Duration::from_secs(60);
         ledger
             .lock()
             .busy_handler(Some(move |_| {

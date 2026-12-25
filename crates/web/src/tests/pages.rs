@@ -1,12 +1,11 @@
 use std::path::Path;
-use std::time::Duration;
 
 use nunchi_core::model::TaskState;
 use nunchi_core::provider::ProviderEvent;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
-use super::harness::{Daemon, HOSTILE, Web, answering};
+use super::harness::{Daemon, HOSTILE, Web, answering, outlast, unanswering};
 use crate::views::query_value;
 
 async fn logged_in() -> (Daemon, Web) {
@@ -220,7 +219,7 @@ async fn only_a_daemon_that_is_off_is_called_off() {
     let socket = home.path().join("sour.sock");
     answering(
         &socket,
-        Some("{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"boom\"}}\n"),
+        "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"boom\"}}\n",
     );
     let web = Web::start(socket.clone()).await;
     web.log_in().await;
@@ -236,7 +235,7 @@ async fn only_a_daemon_that_is_off_is_called_off() {
     // An error the daemon reports, or a connection it drops, is not another build of it.
     assert!(!web.page("/part/chat").await.contains("nunchi web"));
     let dropped = home.path().join("dropped.sock");
-    answering(&dropped, Some(""));
+    answering(&dropped, "");
     let cut = Web::start(dropped).await;
     cut.log_in().await;
     assert!(!cut.page("/part/chat").await.contains("nunchi web"));
@@ -287,26 +286,23 @@ async fn recorded_text_is_shown_exactly_as_written() {
 async fn a_daemon_that_never_answers_is_reported_as_such() {
     let home = tempfile::tempdir().unwrap();
     let socket = home.path().join("silent.sock");
-    answering(&socket, None);
-    let web = Web::start_within(socket, Duration::from_millis(50)).await;
+    let mut asked = unanswering(&socket, |_| None);
+    let web = Web::start(socket).await;
     web.log_in().await;
     for path in ["/part/chat", "/part/agents", "/chat"] {
-        let response = web.get(path).send().await.unwrap();
+        let response = outlast(&mut asked, web.get(path).send()).await.unwrap();
         assert_eq!(response.status(), 504, "{path}");
     }
-    let page = web.get("/chat").send().await.unwrap().text().await.unwrap();
+    let page = outlast(&mut asked, web.get("/chat").send()).await.unwrap();
+    let page = page.text().await.unwrap();
     // No form id is spent on a page that was never shown.
     assert_eq!(web.app.forms.lock().unwrap().issued(), 0);
     // A page that could not be drawn asks again by itself; a region gets only a notice.
     assert!(page.contains("<main>") && page.contains(r#"http-equiv="refresh""#));
-    let part = web
-        .get("/part/chat")
-        .send()
-        .await
-        .unwrap()
-        .text()
+    let part = outlast(&mut asked, web.get("/part/chat").send())
         .await
         .unwrap();
+    let part = part.text().await.unwrap();
     assert!(part.contains(r#"role="alert""#) && !part.contains("<html"));
     assert_warns_of_a_restart(&part);
 }
@@ -315,25 +311,15 @@ async fn a_daemon_that_never_answers_is_reported_as_such() {
 async fn no_form_id_is_spent_when_only_the_navigation_goes_unanswered() {
     let home = tempfile::tempdir().unwrap();
     let socket = home.path().join("half.sock");
-    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    // Everything the page body reads is answered; the approvals count never is.
-    tokio::spawn(async move {
-        let mut unanswered = Vec::new();
-        while let Ok((stream, _)) = listener.accept().await {
-            let (read, mut write) = stream.into_split();
-            let mut line = String::new();
-            BufReader::new(read).read_line(&mut line).await.unwrap();
-            if line.contains("approvals") {
-                unanswered.push(write);
-            } else {
-                let reply = "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"x\"}}\n";
-                write.write_all(reply.as_bytes()).await.unwrap();
-            }
-        }
+    // Everything the page body reads is answered; the approvals count, read last, never is.
+    let mut asked = unanswering(&socket, |request| {
+        let reply = "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"x\"}}\n";
+        (!request.contains("approvals")).then_some(reply)
     });
-    let web = Web::start_within(socket, Duration::from_millis(200)).await;
+    let web = Web::start(socket).await;
     web.log_in().await;
-    assert_eq!(web.get("/chat").send().await.unwrap().status(), 504);
+    let page = outlast(&mut asked, web.get("/chat").send()).await.unwrap();
+    assert_eq!(page.status(), 504);
     assert_eq!(web.app.forms.lock().unwrap().issued(), 0);
 }
 
@@ -343,7 +329,7 @@ async fn another_build_of_the_daemon_is_named_with_what_to_do() {
     let socket = home.path().join("other.sock");
     answering(
         &socket,
-        Some("{\"v\":99,\"body\":{\"type\":\"error\",\"data\":\"x\"}}\n"),
+        "{\"v\":99,\"body\":{\"type\":\"error\",\"data\":\"x\"}}\n",
     );
     let web = Web::start(socket).await;
     web.log_in().await;

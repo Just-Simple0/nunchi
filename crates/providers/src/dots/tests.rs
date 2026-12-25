@@ -14,6 +14,10 @@ use tokio::sync::mpsc;
 
 use super::*;
 use crate::keychain::MemoryStore;
+use crate::testing::leap;
+
+/// Only ends a test that hangs.
+const LIMIT: Duration = Duration::from_secs(60);
 
 const CONFIG: &str = "[agents.dots]\ntransport='official'\npublic_base_url='https://test.example'\nredirect_uri='https://chatgpt.com/callback'\n";
 
@@ -69,7 +73,7 @@ impl Fake {
     async fn run(self, router: Router, prompt: &str) -> (Task, Hub) {
         let task = self.hub.submit("dots", prompt).await.unwrap();
         let result = tokio::select! {
-            result = self.hub.wait(&task.id, Duration::from_secs(5)) => result.unwrap(),
+            result = self.hub.wait(&task.id, LIMIT) => result.unwrap(),
             result = axum::serve(self.listener, router) => panic!("server stopped: {result:?}"),
         };
         assert!(result.state.is_terminal());
@@ -216,12 +220,24 @@ async fn max_wait_interrupts_a_stalled_poll() {
         .route("/api/messages", post(async || accepted()))
         .route(
             "/api/messages/req_1",
-            get(std::future::pending::<StatusCode>),
+            get(async || {
+                leap(Duration::from_secs(10));
+                std::future::pending::<StatusCode>().await
+            }),
         );
-    let (task, _) = Fake::new("max_wait_secs=1").await.run(app, "go").await;
+    let (task, _) = Fake::new("max_wait_secs=10").await.run(app, "go").await;
     assert_eq!(
         task.error.as_deref(),
-        Some("dots did not reply within 1 second")
+        Some("dots did not reply within 10 seconds")
+    );
+    let shortest = Dots::new(
+        parse("max_wait_secs=1"),
+        Arc::new(MemoryStore::default()),
+        Path::new("/"),
+    );
+    assert_eq!(
+        shortest.expired().to_string(),
+        "dots did not reply within 1 second"
     );
 }
 

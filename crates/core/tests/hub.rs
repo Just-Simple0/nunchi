@@ -93,7 +93,7 @@ async fn run(hub: &Hub, agent: &str) -> Task {
     hub.wait(&task.id, Duration::from_secs(2)).await.unwrap()
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reply_completes_task_and_preserves_event_order() {
     let hub = hub([Adapter::Reply]).unwrap();
     let task = run(&hub, "reply").await;
@@ -128,17 +128,17 @@ async fn check_isolation(adapter: Adapter, expected: &str) {
     assert_eq!(run(&hub, "reply").await.state, TaskState::Completed);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn adapter_error_fails_only_its_task() {
     check_isolation(Adapter::Error, "offline").await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn adapter_panic_fails_only_its_task() {
     check_isolation(Adapter::Panic, "agent adapter panicked").await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn queued_events_precede_adapter_panic_failure() {
     let hub = hub([Adapter::QueuedPanic]).unwrap();
     let task = run(&hub, "queued-panic").await;
@@ -224,7 +224,7 @@ async fn gated_reply_wakes_pending_wait_before_deadline() {
     assert_eq!(done.result.as_deref(), Some("released"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reply_wins_but_send_error_is_logged() {
     let hub = hub([Adapter::ReplyThenError]).unwrap();
     let task = run(&hub, "reply-error").await;

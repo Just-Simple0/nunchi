@@ -3,6 +3,8 @@ mod inbox;
 mod launchd;
 mod route;
 mod service;
+#[cfg(test)]
+mod testing;
 
 use std::io::{BufRead, Write};
 use std::os::unix::fs::PermissionsExt;

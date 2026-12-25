@@ -17,12 +17,15 @@ use tokio::time::timeout;
 #[path = "ipc/version.rs"]
 mod version;
 
+/// Only ends a test that hangs.
+const LIMIT: Duration = Duration::from_secs(60);
+
 struct Responder;
 
 async fn exercise(server: Server, ledger: Ledger, scenario: impl Future<Output = ()>) {
     let hub = Arc::new(Hub::new(ledger, vec![Arc::new(Responder)]).unwrap());
     let (stop, shutdown) = oneshot::channel();
-    timeout(Duration::from_secs(10), async {
+    timeout(LIMIT, async {
         let (result, ()) =
             tokio::join!(server.run(hub, async { shutdown.await.unwrap() }), async {
                 scenario.await;
@@ -185,14 +188,14 @@ async fn client_round_trip_and_exclusive_socket_lifetime() {
     let running = tokio::spawn(server.run(hub, async move { shutdown.await.unwrap() }));
     let client = Client::new(socket.clone());
 
-    timeout(Duration::from_secs(5), async {
+    timeout(LIMIT, async {
         let agents = client.agents().await.unwrap();
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0].id, "responder");
         assert!(Server::bind(&socket).await.is_err());
 
         let task = client.ask("responder", "안녕\nhello").await.unwrap();
-        let done = client.wait(&task.id, Duration::from_secs(2)).await.unwrap();
+        let done = client.wait(&task.id, LIMIT).await.unwrap();
         assert_eq!(done.id, task.id);
         assert_eq!(done.state, TaskState::Completed);
         assert_eq!(done.result.as_deref(), Some("received: 안녕\nhello"));
@@ -241,7 +244,7 @@ async fn bind_preserves_regular_file_at_socket_path() {
     assert_eq!(std::fs::read(socket).unwrap(), b"keep");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stale_socket_is_reclaimed_but_shutdown_preserves_a_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let socket = nunchi_core::socket_path(dir.path());
@@ -272,7 +275,7 @@ async fn a_reply_cut_short_is_a_lost_connection_not_another_protocol() {
             write.write_all(reply.as_bytes()).await.unwrap();
         };
         let client = Client::new(socket.clone());
-        let (answer, ()) = timeout(Duration::from_secs(10), async {
+        let (answer, ()) = timeout(LIMIT, async {
             tokio::join!(client.ask("pickle", "once"), daemon)
         })
         .await

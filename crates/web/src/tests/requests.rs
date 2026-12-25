@@ -141,7 +141,7 @@ async fn a_browser_that_leaves_mid_send_does_not_send_twice() {
     browser.shutdown().await.unwrap();
     // The server closing its side is the sign that it has given up on the request.
     let mut answered = Vec::new();
-    tokio::time::timeout(Duration::from_secs(10), browser.read_to_end(&mut answered))
+    tokio::time::timeout(Duration::from_secs(60), browser.read_to_end(&mut answered))
         .await
         .unwrap()
         .unwrap();

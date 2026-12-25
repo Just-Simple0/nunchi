@@ -14,10 +14,10 @@ fn cut(text: &str) -> bool {
 #[tokio::test]
 async fn long_agent_text_is_cut_and_the_notice_stays_outside_the_fence() {
     let daemon = start_daemon().await;
-    timeout(Duration::from_secs(10), async {
+    timeout(LIMIT, async {
         let mcp = connect(Client::new(daemon.socket.clone())).await;
         let prompt = "가".repeat(20_001);
-        let args = json!({"agent": "echo", "prompt": prompt, "wait_secs": 5});
+        let args = json!({"agent": "echo", "prompt": prompt, "wait_secs": WAIT});
         let (error, sent) = call(&mcp, "send_task", args).await;
         assert!(!error && sent.contains("state: completed"));
         let shown = "가".repeat(20_000);
@@ -32,7 +32,7 @@ async fn long_agent_text_is_cut_and_the_notice_stays_outside_the_fence() {
         assert!(!error && fenced(&history, &shown) && cut(&history));
 
         let prompt = "가".repeat(20_000 - 6);
-        let args = json!({"agent": "echo", "prompt": prompt, "wait_secs": 5});
+        let args = json!({"agent": "echo", "prompt": prompt, "wait_secs": WAIT});
         let (_, whole) = call(&mcp, "send_task", args).await;
         assert!(fenced(&whole, &format!("echo: {prompt}")));
         assert!(!whole.contains("[truncated]"));
@@ -50,10 +50,10 @@ async fn long_agent_text_is_cut_and_the_notice_stays_outside_the_fence() {
 #[tokio::test]
 async fn approvals_are_listed_a_page_at_a_time() {
     let daemon = start_daemon().await;
-    timeout(Duration::from_secs(20), async {
+    timeout(LIMIT, async {
         let mcp = connect(Client::new(daemon.socket.clone())).await;
         for _ in 0..21 {
-            let args = json!({"agent": "payer", "prompt": "pay", "wait_secs": 5});
+            let args = json!({"agent": "payer", "prompt": "pay", "wait_secs": WAIT});
             let (error, paid) = call(&mcp, "send_task", args).await;
             assert!(!error && paid.contains("state: completed"), "{paid}");
         }
@@ -166,7 +166,7 @@ async fn an_older_daemon_leads_to_restart_advice_outside_the_fence() {
     let refusal = "malformed request: unknown field `limit`, expected `all`";
     let bodies = vec![json!({"type": "error", "data": refusal})];
     scripted(UnixListener::bind(&socket).unwrap(), bodies);
-    timeout(Duration::from_secs(10), async {
+    timeout(LIMIT, async {
         let mcp = connect(Client::new(socket)).await;
         let (error, text) = call(&mcp, "list_approvals", json!({})).await;
         assert!(error && text.contains("restart the daemon"), "{text}");

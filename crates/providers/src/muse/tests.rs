@@ -15,7 +15,8 @@ use super::wire::{
     ServiceType, split,
 };
 
-const LIMIT: Duration = Duration::from_secs(10);
+/// Only ends a test that hangs. Some tests move the clock ahead by most of a minute.
+pub(super) const LIMIT: Duration = Duration::from_secs(120);
 
 pub(super) fn endpoint(base: &str) -> Endpoint<'_> {
     Endpoint {

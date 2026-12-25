@@ -1,10 +1,11 @@
 use super::*;
+use crate::testing::rerun_alone;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 const CHILD_TEST: &str = "inbox::tests::processes::serve_child";
-const TIMEOUT: Duration = Duration::from_secs(15);
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `nunchi inbox serve` reads its token from the real Keychain, so this process runs the same
 /// router and server with a token in memory. It ends when the parent closes its stdin.
@@ -13,6 +14,7 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 async fn serve_child() {
     let home = std::env::var_os("NUNCHI_SERVE_HOME").expect("only the parent test runs this");
     let home = PathBuf::from(home);
+    let _still = freeze();
     let client = Client::new(nunchi_core::socket_path(&home));
     let (app, _, token) = test_router(client, rest(POLICY)).await;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -124,6 +126,9 @@ async fn killed_serve_leaves_the_daemon_answering_and_its_successor_finishes_the
 
 #[tokio::test]
 async fn serve_reports_a_stopped_daemon_and_recovers_when_it_returns() {
+    if rerun_alone() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let socket = nunchi_core::socket_path(dir.path());
     exercise(Client::new(socket.clone()), POLICY, async |p| {

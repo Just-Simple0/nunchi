@@ -22,6 +22,7 @@ use super::{
     wire::{ApplicationResponse, FrameKind, ServiceType},
 };
 use crate::keychain::{MemoryStore, SecretStore};
+use crate::testing::leap;
 
 mod auth;
 mod chat;
@@ -44,6 +45,8 @@ struct Backend {
     fail: Option<(u16, String)>,
     vm_missing: bool,
     session_reply: Option<Value>,
+    /// How long each `/api/session` answer takes.
+    session_takes: Duration,
     second_vm: bool,
     on_hatch: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -93,7 +96,10 @@ async fn answer(
         {
             json!({"vm_id":"other-vm"})
         }
-        ("GET", "/api/session") if backend.vm_missing => json!({"status":"unavailable"}),
+        ("GET", "/api/session") if backend.vm_missing => {
+            leap(backend.session_takes);
+            json!({"status":"unavailable"})
+        }
         ("GET", "/api/session") => backend
             .session_reply
             .take()
@@ -246,7 +252,7 @@ impl Rig {
 
 async fn run(hub: &Hub) -> Task {
     let task = hub.submit("muse", "question").await.unwrap();
-    let done = hub.wait(&task.id, Duration::from_secs(12)).await.unwrap();
+    let done = hub.wait(&task.id, super::tests::LIMIT).await.unwrap();
     assert!(done.state.is_terminal(), "{done:?}");
     done
 }

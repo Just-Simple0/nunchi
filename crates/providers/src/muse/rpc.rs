@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 
 use super::gateway::Gateway;
 use super::{MuseError, Route, refusal};
@@ -66,7 +66,7 @@ impl Rpc<'_> {
                             tokens.auth.wake(&tokens.access, self.sink).await?;
                             woke = true;
                         }
-                        sleep(Duration::from_secs(3)).await;
+                        super::wait_to_retry(3).await;
                         continue;
                     }
                     Err(error) => return Err(error),
