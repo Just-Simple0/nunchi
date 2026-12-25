@@ -189,7 +189,7 @@ async fn polling_observes_logout_and_relogin_without_crossing_vms() {
 
 #[tokio::test]
 async fn previous_stream_finishes_once_as_progress_not_current_reply() {
-    let rig = Rig::new("max_wait_secs=0.5").await;
+    let rig = Rig::new("max_wait_secs=25").await;
     let partial =
         json!({"seq":5,"event_name":"message.assistant","status":"","display_text":"partial"});
     let mut polls = 0;
@@ -198,12 +198,16 @@ async fn previous_stream_finishes_once_as_progress_not_current_reply() {
             "/chat/history?limit=1" => (200, history(json!([{"seq":4}]))),
             "/chat/history?limit=30" => {
                 polls += 1;
+                // The first poll has been read once a second one comes.
+                if polls == 2 {
+                    leap(Duration::from_secs(25));
+                }
                 (200, history(json!([partial])))
             }
             _ => normal(path, b),
         })
         .await;
-    assert!(polls > 0);
+    assert_eq!(polls, 2);
     assert_eq!(first.error.as_deref(), Some("timeout"));
     let mut sent = false;
     let second=rig.run(|path,b|match path {

@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Query, State};
@@ -14,12 +15,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
+use crate::testing::leap;
+
 pub const HEAD_SEQ: i64 = 10;
 
 #[derive(Default)]
 pub struct Step {
     pub items: Vec<Value>,
     pub card_states: Vec<Value>,
+    /// How long the backend takes to answer with this step.
+    pub takes: Duration,
 }
 
 pub struct Failure {
@@ -157,6 +162,7 @@ async fn delta(
     if backend.posted {
         match backend.script.pop_front() {
             Some(step) => {
+                leap(step.takes);
                 for mut item in step.items {
                     item["seq"] = json!(HEAD_SEQ + 1 + backend.messages.len() as i64);
                     backend.messages.push(item);

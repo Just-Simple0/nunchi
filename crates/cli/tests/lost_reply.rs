@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use nunchi_core::ledger::Ledger;
 
-const BOUND: Duration = Duration::from_secs(15);
+const BOUND: Duration = Duration::from_secs(60);
 const MAYBE_SUBMITTED: &str = "may have been submitted";
 
 /// Answers one connection per reply with its bytes, then closes it.

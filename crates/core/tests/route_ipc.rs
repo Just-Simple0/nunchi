@@ -13,6 +13,9 @@ use nunchi_core::model::{BlockSource, Capabilities, Delivery, Transport};
 use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
 use nunchi_core::{ledger_path, socket_path};
 
+/// Only ends a test that hangs.
+const LIMIT: Duration = Duration::from_secs(60);
+
 #[test]
 fn round2_disable_route_rejects_enable_fields() {
     for field in [r#""enabled":true"#, r#""changed_ms":1"#] {
@@ -155,7 +158,7 @@ async fn distinct_signals_invalidate_confirmation_in_ledger_and_memory() {
             stop.send(()).unwrap();
         };
         let running = server.run(hub, async { shutdown.await.unwrap() });
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(LIMIT, async {
             let (result, ()) = tokio::join!(running, scenario);
             result.unwrap();
         })
@@ -233,12 +236,12 @@ async fn disable_then_confirmed_enable_clears_block_and_calls_hook_once() {
         );
         assert_eq!(provider.0.load(Ordering::SeqCst), 1);
         let task = client.ask("demo", "after").await.unwrap();
-        let done = client.wait(&task.id, Duration::from_secs(2)).await.unwrap();
+        let done = client.wait(&task.id, LIMIT).await.unwrap();
         assert_eq!(done.result.as_deref(), Some("after"));
         stop.send(()).unwrap();
     };
     let running = server.run(hub, async { shutdown.await.unwrap() });
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(LIMIT, async {
         let (result, ()) = tokio::join!(running, scenario);
         result.unwrap();
     })
@@ -291,7 +294,7 @@ async fn enable_requires_the_displayed_confirm_and_never_defaults_it() {
         stop.send(()).unwrap();
     };
     let running = server.run(hub, async { shutdown.await.unwrap() });
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(LIMIT, async {
         let (result, ()) = tokio::join!(running, scenario);
         result.unwrap();
     })

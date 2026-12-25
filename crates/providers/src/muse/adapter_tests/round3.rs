@@ -116,7 +116,7 @@ async fn confirmed_block_during_keychain_read_prevents_upgrade_and_post() {
                 );
             };
             let running = server.run(rig.hub.clone(), async { shutdown.await.unwrap() });
-            tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::time::timeout(super::super::tests::LIMIT, async {
                 let (result, (), ()) = tokio::join!(running, block, task);
                 result.unwrap();
             })

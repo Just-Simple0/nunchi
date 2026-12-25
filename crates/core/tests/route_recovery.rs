@@ -85,7 +85,7 @@ async fn recovery_unions_hidden_digests_and_retries_identical_signal() {
         stop.send(()).unwrap();
     };
     let running = server.run(hub, async { shutdown.await.unwrap() });
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
         let (result, ()) = tokio::join!(running, scenario);
         result.unwrap();
     })
@@ -191,7 +191,7 @@ async fn memory_overlay_rejects_disk_confirmation_and_clears_only_covered_reason
             stop.send(()).unwrap();
         };
         let running = server.run(hub.clone(), async { shutdown.await.unwrap() });
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::time::timeout(std::time::Duration::from_secs(60), async {
             let (result, ()) = tokio::join!(running, scenario);
             result.unwrap();
         })

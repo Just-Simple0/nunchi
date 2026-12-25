@@ -162,20 +162,28 @@ async fn expired_approval_allows_send_and_new_cards_resolve_once() {
 
 #[tokio::test]
 async fn open_card_pauses_max_wait_until_local_ttl() {
-    let rig = Rig::new("max_wait_secs=0.5\ncard_ttl_secs=0.6").await;
+    let rig = Rig::new("max_wait_secs=25\ncard_ttl_secs=50").await;
     let mut posted = false;
+    let mut looks = 0;
     let done = rig
         .run(|path, b| {
             if path == "/chat/stream" {
                 posted = true
             }
             if posted && path == "/approvals" {
+                looks += 1;
+                // The second look means the card is on record. max_wait passes during it, and
+                // the card's own time during the third, which only a paused max_wait allows.
+                if looks > 1 {
+                    leap(Duration::from_secs(26));
+                }
                 return (200, json!({"pending":[card()]}));
             }
             normal(path, b)
         })
         .await;
     assert_eq!(done.error.as_deref(), Some("approval expired"));
+    assert_eq!(looks, 3);
     assert_eq!(
         rig.hub.approvals(false).await.unwrap()[0].state,
         ApprovalState::Expired
@@ -184,7 +192,7 @@ async fn open_card_pauses_max_wait_until_local_ttl() {
 
 #[tokio::test]
 async fn timeout_preserves_late_answer_as_next_turn_progress() {
-    let rig = Rig::new("max_wait_secs=0.5").await;
+    let rig = Rig::new("max_wait_secs=25").await;
     let mut node = Value::Null;
     let first = rig
         .run(|path, b| match path {
@@ -192,7 +200,10 @@ async fn timeout_preserves_late_answer_as_next_turn_progress() {
                 node = serde_json::from_slice::<Value>(b).unwrap()["node_id"].clone();
                 normal(path, b)
             }
-            "/chat/history?limit=30" => (200, history(json!([]))),
+            "/chat/history?limit=30" => {
+                leap(Duration::from_secs(25));
+                (200, history(json!([])))
+            }
             _ => normal(path, b),
         })
         .await;

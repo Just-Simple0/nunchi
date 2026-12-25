@@ -4,6 +4,8 @@ mod muse;
 pub mod pickle;
 mod slack;
 mod terminal;
+#[cfg(test)]
+mod testing;
 pub use pickle::keychain;
 
 use std::path::Path;

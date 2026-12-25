@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 const CHILD_TEST: &str = "inbox::tests::processes::serve_child";
-const TIMEOUT: Duration = Duration::from_secs(15);
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// `nunchi inbox serve` reads its token from the real Keychain, so this process runs the same
 /// router and server with a token in memory. It ends when the parent closes its stdin.

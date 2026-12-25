@@ -13,6 +13,9 @@ use tokio::{
     net::UnixListener,
 };
 
+/// Only ends a test that hangs.
+const LIMIT: Duration = Duration::from_secs(60);
+
 #[tokio::test]
 async fn route_login_retries_stopping_old_and_closed_daemon() {
     let dir = tempfile::tempdir().unwrap();
@@ -52,9 +55,7 @@ async fn route_login_retries_stopping_old_and_closed_daemon() {
             "warning"
         );
     };
-    tokio::time::timeout(Duration::from_secs(3), scenario)
-        .await
-        .unwrap();
+    tokio::time::timeout(LIMIT, scenario).await.unwrap();
 }
 
 #[tokio::test]
@@ -82,7 +83,7 @@ async fn disable_route_accepts_only_bounded_ascii_ids() {
         stop.send(()).unwrap();
     };
     let running = server.run(hub, async { shutdown.await.unwrap() });
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(LIMIT, async {
         let (result, ()) = tokio::join!(running, scenario);
         result.unwrap();
     })

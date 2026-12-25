@@ -75,7 +75,7 @@ async fn exercise_with(client: Client, settings: Settings, scenario: impl AsyncF
         http: reqwest::Client::builder()
             .no_proxy()
             .pool_max_idle_per_host(1)
-            .timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(60))
             .build()
             .unwrap(),
         base: format!("http://{}", listener.local_addr().unwrap()),

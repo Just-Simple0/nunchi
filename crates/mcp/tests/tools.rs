@@ -9,7 +9,9 @@ use nunchi_core::hub::Hub;
 use nunchi_core::inbox::{Action, Outcome, Policy};
 use nunchi_core::ipc::{Client, Server};
 use nunchi_core::ledger::Ledger;
-use nunchi_core::model::{ApprovalKind, ApprovalOutcome, Capabilities, Delivery, Transport};
+use nunchi_core::model::{
+    ApprovalKind, ApprovalOutcome, Capabilities, Delivery, TaskQuery, Transport,
+};
 use nunchi_core::provider::{
     ApprovalRequest, EventSink, OutboundTask, Provider, ProviderError, ProviderEvent,
 };
@@ -23,6 +25,11 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
+
+/// Only ends a test that hangs.
+const LIMIT: Duration = Duration::from_secs(60);
+/// The longest wait a tool allows; every wait here ends when the task does.
+const WAIT: u64 = 50;
 
 type McpClient = RunningService<RoleClient, ()>;
 
@@ -222,7 +229,7 @@ fn fenced(text: &str, payload: &str) -> bool {
 #[tokio::test]
 async fn six_tools_delegate_to_echo_through_the_daemon() {
     let daemon = start_daemon().await;
-    timeout(Duration::from_secs(10), async {
+    timeout(LIMIT, async {
         let mcp = connect(Client::new(daemon.socket.clone())).await;
         let tools = mcp.list_all_tools().await.unwrap();
         let names: BTreeSet<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
@@ -255,7 +262,7 @@ async fn six_tools_delegate_to_echo_through_the_daemon() {
         let (error, sent) = call(
             &mcp,
             "send_task",
-            json!({"agent": "echo", "prompt": "안녕", "wait_secs": 5}),
+            json!({"agent": "echo", "prompt": "안녕", "wait_secs": WAIT}),
         )
         .await;
         assert!(!error, "{sent}");
@@ -281,7 +288,7 @@ async fn six_tools_delegate_to_echo_through_the_daemon() {
         let (error, approvals) = call(&mcp, "list_approvals", json!({"all": true})).await;
         assert!(!error && approvals == "no approvals", "{approvals}");
 
-        let args = json!({"agent": "payer", "prompt": "pay", "wait_secs": 5});
+        let args = json!({"agent": "payer", "prompt": "pay", "wait_secs": WAIT});
         let (error, paid) = call(&mcp, "send_task", args).await;
         assert!(!error && paid.contains("state: completed"), "{paid}");
         let (error, approvals) = call(&mcp, "list_approvals", json!({"all": true})).await;
@@ -330,12 +337,12 @@ async fn six_tools_delegate_to_echo_through_the_daemon() {
 #[tokio::test]
 async fn inbound_pickup_note_depends_on_the_returned_task_state() {
     let daemon = start_daemon().await;
-    timeout(Duration::from_secs(10), async {
+    timeout(LIMIT, async {
         let mcp = connect(Client::new(daemon.socket.clone())).await;
         for (prompt, wait, state) in [
             ("reply", 0, "submitted"),
-            ("reply", 5, "completed"),
-            ("fail", 5, "failed"),
+            ("reply", WAIT, "completed"),
+            ("fail", WAIT, "failed"),
         ] {
             let args = json!({"agent":"breaker", "prompt":prompt, "wait_secs":wait});
             let (error, sent) = call(&mcp, "send_task", args).await;
@@ -350,7 +357,7 @@ async fn inbound_pickup_note_depends_on_the_returned_task_state() {
             );
             let id = sent.lines().next().unwrap().strip_prefix("task ").unwrap();
             let (error, result) =
-                call(&mcp, "get_result", json!({"task_id":id,"wait_secs":5})).await;
+                call(&mcp, "get_result", json!({"task_id":id,"wait_secs":WAIT})).await;
             assert!(!error && !result.contains("note:"), "{result}");
         }
         mcp.cancel().await.unwrap();
@@ -363,33 +370,45 @@ async fn inbound_pickup_note_depends_on_the_returned_task_state() {
 #[tokio::test]
 async fn only_a_failed_task_the_agent_had_claimed_gets_a_note_outside_the_fence() {
     let daemon = start_daemon().await;
-    timeout(Duration::from_secs(10), async {
+    timeout(LIMIT, async {
         let client = Client::new(daemon.socket.clone());
         let mcp = connect(client.clone()).await;
         let send = |agent: &str| {
             call(
                 &mcp,
                 "send_task",
-                json!({"agent":agent,"prompt":"x","wait_secs":5}),
+                json!({"agent":agent,"prompt":"x","wait_secs":WAIT}),
             )
         };
-        let claim_once = async {
-            let id = loop {
-                let listed = client.inbox("claimed", Action::List).await.unwrap();
-                let Outcome::List(tasks) = listed else {
-                    panic!("expected a list")
+        let submitted = async |agent: &str| {
+            loop {
+                let query = TaskQuery {
+                    agent: Some(agent.into()),
+                    limit: 1,
+                    ..Default::default()
                 };
-                if let Some(task) = tasks.into_iter().next() {
+                if let Some(task) = client.tasks(query).await.unwrap().tasks.pop() {
                     break task.id;
                 }
-            };
+            }
+        };
+        // Any inbox request fails what is overdue, so nothing here waits for the daemon's sweep.
+        let fail_overdue = async |agent: &str| {
+            client.inbox(agent, Action::Count).await.unwrap();
+        };
+        let (claimed, ()) = tokio::join!(send("claimed"), async {
+            let id = submitted("claimed").await;
             let claim = client.inbox("claimed", Action::Claim(id)).await.unwrap();
             assert!(matches!(claim, Outcome::Claimed { claims: 1, .. }));
-        };
-        let (claimed, ()) = tokio::join!(send("claimed"), claim_once);
+            fail_overdue("claimed").await;
+        });
+        let (unclaimed, ()) = tokio::join!(send("unclaimed"), async {
+            submitted("unclaimed").await;
+            fail_overdue("unclaimed").await;
+        });
         for ((error, sent), noted) in [
             (claimed, true),
-            (send("unclaimed").await, false),
+            (unclaimed, false),
             (send("impostor").await, false),
         ] {
             assert!(!error, "{sent}");
@@ -412,11 +431,11 @@ async fn only_a_failed_task_the_agent_had_claimed_gets_a_note_outside_the_fence(
 #[tokio::test]
 async fn agent_and_caller_text_cannot_close_the_fence() {
     let daemon = start_daemon().await;
-    timeout(Duration::from_secs(10), async {
+    timeout(LIMIT, async {
         let mcp = connect(Client::new(daemon.socket.clone())).await;
         for (prompt, field, body) in [("reply", "result", "reply"), ("fail", "error", "failed")] {
             let prompt = format!("{prompt} {FAKE_CLOSE}");
-            let args = json!({"agent": "breaker", "prompt": prompt, "wait_secs": 5});
+            let args = json!({"agent": "breaker", "prompt": prompt, "wait_secs": WAIT});
             let (error, sent) = call(&mcp, "send_task", args).await;
             assert!(!error, "{sent}");
             let task_id = sent.lines().next().unwrap().strip_prefix("task ").unwrap();
@@ -452,7 +471,7 @@ async fn agent_and_caller_text_cannot_close_the_fence() {
 async fn missing_daemon_is_a_tool_error_with_a_hint() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().to_str().unwrap();
-    timeout(Duration::from_secs(10), async {
+    timeout(LIMIT, async {
         let mcp = connect(Client::new(nunchi_core::socket_path(dir.path()))).await;
         for (tool, args) in [
             ("list_agents", json!({})),
