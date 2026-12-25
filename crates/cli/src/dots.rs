@@ -244,6 +244,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     /// Names the python of a dots-bridge@46010a7 venv; tests that need it are skipped without.
+    /// CI looks for their "skipped: set" to fail instead.
     const PYTHON: &str = "NUNCHI_DOTS_BRIDGE_PYTHON";
 
     pub(super) const CONFIG: &str = "[agents.dots]\ntransport='official'\npublic_base_url='https://test.example'\nredirect_uri=''";

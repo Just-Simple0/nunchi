@@ -233,7 +233,11 @@ impl Service<'_> {
             match self.unload(&job) {
                 Ok(()) => stopped.push(self.label(&job)),
                 Err(err) => {
-                    notes.push(format!("cleaning up: {err:#}"));
+                    notes.push(format!(
+                        "could not stop {} ({err:#}), so treat it as still loaded: check `nunchi \
+                         service status`, then install again or uninstall",
+                        self.label(&job)
+                    ));
                     kept.insert(job);
                 }
             }
@@ -268,16 +272,16 @@ impl Service<'_> {
             notes.push(format!("cleaning up: {err:#}"));
         }
         if attempted {
-            let stopped = if stopped.is_empty() {
-                "no job".to_owned()
-            } else {
-                stopped.join(", ")
-            };
-            notes.push(format!(
-                "rolled back what this run added (stopped {stopped}); any process can take the \
-                 port of an agent that is not running, so check `tailscale funnel status` and \
-                 close the Funnel paths to it"
-            ));
+            if !stopped.is_empty() {
+                notes.push(format!("rolled back: stopped {}", stopped.join(", ")));
+            } else if kept.is_empty() {
+                notes.push("rolled back: this run had not started anything yet".to_owned());
+            }
+            notes.push(
+                "any process can take the port of an agent that is not running, so check \
+                 `tailscale funnel status` and close the Funnel paths to it"
+                    .to_owned(),
+            );
         }
         if notes.is_empty() {
             return cause;

@@ -209,7 +209,7 @@ impl<'a> Service<'a> {
         let gone = self
             .host
             .wait(UNLOAD_LIMIT, &mut || Ok(!self.host.loaded(&label)?))?;
-        ensure!(gone, "{label} is still loaded");
+        ensure!(gone, "launchd has not let go of it");
         Ok(())
     }
 

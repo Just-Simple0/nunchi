@@ -116,6 +116,7 @@ nunchi service status                # 브리지는 인증 없이 열려 있는 
 - 로그는 `$NUNCHI_HOME/logs/bridge-dots.log`야(소유자만 읽기, 5 MiB 파일 최대 두 개). 요청 URL은 남기지 않고,
   브리지가 쓰는 라이브러리의 경고·오류와 예외는 내용 없이 종류와 코드 위치만 남겨. 내용에 콜백 주소나 토큰이 섞일 수 있어서야.
   문구를 그대로 남기는 건 `serve.py`가 스스로 낸 거절과 `dots_bridge` 로거, 예외를 처리하는 중이 아닐 때의 uvicorn 로그뿐이야.
+  남은 한계: traceback을 글로 만들어 예외 처리 밖(다른 태스크 등)에서 uvicorn에 넘기면 예외 문구까지 로그에 남아. 고정 커밋의 브리지는 그렇게 하지 않아.
   고정 커밋의 소스를 확인했어. 서버로 돌 때 `dots_bridge` 로거는 코드에 고정된 오류 코드나 예외 종류 이름만 남겨(`bridge.py`의 `_run_worker`). 커밋을 바꾸면 다시 확인해.
   Python이 `serve.py`를 실행하기 전에 죽으면 로그가 남지 않아.
 - nunchi는 Funnel을 직접 열거나 닫지 않아. 아래처럼 사람이 해.
@@ -207,7 +208,7 @@ redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 �
    참고: 내장 실행기는 요청 로그를 꺼 둬(`access_log=False`).
 2. **어댑터:** 2·3·5·7절 구현. Unix 소켓 가짜 브리지(axum)로 202·409·401·진행·답·취소·만료·연결 오류 재전송(같은 멱등 키)을 테스트해.
    Keychain은 테스트에서 가짜 저장소를 써. 운영 항목(`nunchi/*`)을 건드리지 않아.
-   실제 브리지를 쓰는 테스트는 `NUNCHI_DOTS_BRIDGE_PYTHON`에 고정 커밋 가상환경의 python을 지정해야 돌고, 없으면 건너뛰어.
+   실제 브리지를 쓰는 테스트는 `NUNCHI_DOTS_BRIDGE_PYTHON`에 고정 커밋 가상환경의 python을 지정해야 돌고, 없으면 건너뛰어(CI의 `dots-bridge` job은 건너뛴 테스트가 있으면 실패해).
    CI에서는 job `dots-bridge`가 돌려. 남의 Python 코드를 실행하니 시크릿, 쓰기 권한, 공유 캐시를 주지 않고 `rust` job과 나눴어.
    브리지는 커밋으로, 의존성은 `.github/dots-bridge-requirements.txt`의 버전과 해시로 고정해(wheel만 설치). PyPI나 GitHub가 멈추면 이 job만 실패해.
    이 목록은 CI에만 써. 3절의 설치는 여전히 버전 범위로 풀려. 고정 커밋을 바꾸면 목록 머리말의 명령으로 다시 만들어.

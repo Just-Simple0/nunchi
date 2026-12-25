@@ -59,14 +59,22 @@ class PrivateLog(RotatingFileHandler):
 
 def outline(error: BaseException) -> str:
     """The types and code locations of an exception and its causes, without their messages."""
-    frames = reversed(traceback.extract_tb(error.__traceback__))
-    text = type(error).__name__ + "".join(
-        f" < {Path(frame.filename).name}:{frame.lineno}" for frame in frames
-    )
-    causes = list(error.exceptions) if isinstance(error, BaseExceptionGroup) else []
-    if cause := error.__cause__ or error.__context__:
-        causes.append(cause)
-    return "; ".join([text, *map(outline, causes)])
+    pending, seen, parts = [error], set(), []
+    while pending:
+        error = pending.pop()
+        if id(error) in seen:  # Causes can form a cycle.
+            continue
+        seen.add(id(error))
+        frames = reversed(traceback.extract_tb(error.__traceback__))
+        parts.append(
+            type(error).__name__
+            + "".join(f" < {Path(frame.filename).name}:{frame.lineno}" for frame in frames)
+        )
+        if cause := error.__cause__ or error.__context__:
+            pending.append(cause)
+        if isinstance(error, BaseExceptionGroup):
+            pending.extend(reversed(error.exceptions))
+    return "; ".join(parts)
 
 
 def check_lock(fd: int, path: Path) -> None:
@@ -149,7 +157,7 @@ def main() -> None:
         # Numbers are signals, and failures uvicorn has logged.
         if isinstance(stop, Refusal):
             logger.error(stop.code)
-        elif isinstance(stop.code, str):
+        elif not isinstance(stop.code, int | None):
             logger.error("a library stopped the bridge", exc_info=True)
         raise
     except BaseException:  # noqa: BROAD_EXCEPT_OK

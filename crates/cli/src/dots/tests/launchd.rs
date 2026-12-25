@@ -235,12 +235,14 @@ fn process_started_by_an_import_inherits_neither_the_lock_nor_the_socket() {
         return become_bridge(&home, home.join("python"), Some(socket), port);
     }
     let home = tempfile::tempdir().unwrap();
-    // The first import of a library. os.system passes on every inheritable descriptor.
-    let source = r#"import os
+    // The first import of a library. os.system passes on every inheritable descriptor, and this
+    // process may itself have been given unrelated sockets, so ask only about launchd's.
+    let source = r#"import os, sys
+socket = sys.argv[sys.argv.index('--launchd') + 1]
 os.system('''for fd in /dev/fd/*; do
 stat -f file=%d:%i <&"${fd##*/}"
-[ -S "$fd" ] && echo socket
 done 2>/dev/null
+[ -S /dev/fd/''' + socket + ''' ] && echo socket
 echo listed''')
 os._exit(0)
 "#;
@@ -270,7 +272,15 @@ fn library_that_stops_the_bridge_is_logged_without_its_text() {
     if let Some((home, case)) = chosen() {
         let (socket, port) = loopback();
         let source = match case.as_str() {
-            "import" => "raise SystemExit('library-secret')".to_owned(),
+            "text" => "raise SystemExit('library-secret')".to_owned(),
+            "object" => "raise SystemExit(('library-secret',))".to_owned(),
+            "cycle" => {
+                r#"error, cause = RuntimeError('library-secret'), ValueError('library-secret')
+error.__cause__, cause.__cause__ = cause, error
+raise error
+"#
+                .to_owned()
+            }
             // Starlette hands uvicorn the traceback as text in the same way.
             _ => r#"import traceback
 class Settings:
@@ -291,7 +301,13 @@ async def app(scope, receive, send):
         stand_in(&home, &python, "dots_bridge", &source);
         return become_bridge(&home, home.join("python"), Some(socket), port);
     }
-    for (case, kind) in [("import", "SystemExit < "), ("startup", "RuntimeError < ")] {
+    let stopped = "ERROR nunchi: a library stopped the bridge [SystemExit < ";
+    for (case, kind) in [
+        ("text", stopped),
+        ("object", stopped),
+        ("cycle", "RuntimeError < "),
+        ("startup", "RuntimeError < "),
+    ] {
         let home = tempfile::tempdir().unwrap();
         let mut child = child(home.path(), case);
         std::io::copy(&mut child.stdout.take().unwrap(), &mut std::io::sink()).unwrap();
@@ -301,7 +317,7 @@ async def app(scope, receive, send):
         let line = log.lines().find(|line| line.contains(kind));
         assert!(
             line.is_some_and(|line| line.contains("dots_bridge.py:")),
-            "{log}"
+            "{case}: {log}"
         );
     }
 }

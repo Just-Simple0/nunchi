@@ -152,8 +152,9 @@ pub(in crate::dots) fn remaining_grants(database: &Path) -> anyhow::Result<i64> 
         }
         err.context(format!(
             "{} is damaged, so its OAuth grants cannot be checked or revoked: close Funnel \
-             (`tailscale funnel reset`), stop the bridge, move the database and its \
-             -wal/-shm/-journal files to a private directory, which ends every connection, \
+             (`tailscale funnel reset`), stop the bridge yourself with `nunchi service uninstall` \
+             (launchd restarts a killed bridge) or Ctrl-C in its terminal, move the database and \
+             its -wal/-shm/-journal files to a private directory, which ends every connection, \
              and never move them back (docs/providers/dots.md section 3)",
             database.display()
         ))

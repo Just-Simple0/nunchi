@@ -2,7 +2,8 @@ use super::*;
 use crate::dots::prepare;
 use crate::dots::tests::settings;
 use nunchi_providers::dots::Keys;
-use nunchi_providers::keychain::{MemoryStore, account_home};
+use nunchi_providers::keychain::{MemoryStore, StoreError, account_home};
+use std::sync::Arc;
 
 struct Home {
     dir: tempfile::TempDir,
@@ -102,6 +103,24 @@ fn symlinked_bridge_lock_is_refused_before_any_key_is_touched() {
     }
 }
 
+/// A Keychain that must not be used.
+struct Untouchable;
+
+impl SecretStore for Untouchable {
+    fn get(&self, account: &str) -> Result<Option<String>, StoreError> {
+        panic!("read {account}");
+    }
+    fn create(&self, account: &str, _: &str) -> Result<(), StoreError> {
+        panic!("created {account}");
+    }
+    fn set(&self, account: &str, _: &str) -> Result<(), StoreError> {
+        panic!("replaced {account}");
+    }
+    fn delete(&self, account: &str) -> Result<bool, StoreError> {
+        panic!("deleted {account}");
+    }
+}
+
 #[test]
 fn damaged_database_stops_owner_rotation_and_revoke_with_the_way_out() {
     if rerun_alone() {
@@ -115,8 +134,7 @@ fn damaged_database_stops_owner_rotation_and_revoke_with_the_way_out() {
     )
     .unwrap();
     let database = home.database();
-    let revoke = || {
-        let store = std::sync::Arc::new(MemoryStore::default());
+    let revoke = |store: Arc<dyn SecretStore>| {
         // There is no python, so a revoke that goes on fails to start it.
         let err = crate::dots::dispatch(crate::dots::Command::Revoke, home.dir.path(), store);
         format!("{:#}", err.unwrap_err())
@@ -128,7 +146,8 @@ fn damaged_database_stops_owner_rotation_and_revoke_with_the_way_out() {
                 .unwrap();
         }
         drop(db);
-        assert!(revoke().contains("starting dots-bridge"));
+        let usable = revoke(Arc::new(MemoryStore::default()));
+        assert!(usable.contains("starting dots-bridge"), "{usable}");
         let mut bytes = std::fs::read(&database).unwrap();
         // The schema is on the first page, the tables on the others.
         let damaged = if damage_header {
@@ -139,8 +158,12 @@ fn damaged_database_stops_owner_rotation_and_revoke_with_the_way_out() {
         bytes[damaged].fill(0xff);
         std::fs::write(&database, bytes).unwrap();
         let rotate = format!("{:#}", home.rotate(&store, KeyKind::Owner).unwrap_err());
-        for refused in [rotate, revoke()] {
+        for refused in [rotate, revoke(Arc::new(Untouchable))] {
             assert!(refused.contains("is damaged"), "{refused}");
+            // Uninstalling frees the port, so the Funnel comes first.
+            let funnel = refused.find("tailscale funnel reset").unwrap();
+            let stop = refused.find("nunchi service uninstall");
+            assert!(stop.is_some_and(|stop| funnel < stop), "{refused}");
             assert!(refused.contains("-wal/-shm/-journal"), "{refused}");
         }
         assert!(home.stored(&store, "owner"));

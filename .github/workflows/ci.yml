@@ -54,6 +54,13 @@ jobs:
           "$pip" install --no-deps --no-build-isolation \
             'git+https://github.com/uezo/dots-bridge@46010a7bd840ae673cccf432d321e53732243152'
       - name: Test against it
+        # Naming bash turns on pipefail.
+        shell: bash
         run: |
           export NUNCHI_DOTS_BRIDGE_PYTHON="$RUNNER_TEMP/dots-bridge/bin/python"
-          cargo test -p nunchi-cli --locked -- dots::
+          log="$RUNNER_TEMP/dots-tests.log"
+          cargo test -p nunchi-cli --locked -- dots:: --nocapture 2>&1 | tee "$log"
+          if grep -F "skipped: set" "$log"; then
+            echo "::error::tests that need the pinned dots-bridge did not run"
+            exit 1
+          fi

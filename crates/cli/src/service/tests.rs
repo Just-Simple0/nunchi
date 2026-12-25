@@ -468,6 +468,30 @@ fn rollback_that_cannot_unload_keeps_the_files_of_the_job() {
 }
 
 #[test]
+fn rollback_names_each_job_it_could_not_stop_once() {
+    let mut rig = Rig::new();
+    rig.fake.dead = Some("inbox.pickle");
+    for (refuse_bootout, left) in [
+        ("dev.nunchi", vec![Job::Daemon, Job::Inbox("pickle".into())]),
+        ("inbox.pickle", vec![Job::Inbox("pickle".into())]),
+    ] {
+        rig.fake.refuse_bootout = Some(refuse_bootout);
+        let err = format!("{:#}", rig.install(&["pickle"]).unwrap_err());
+        let service = rig.service();
+        for job in &left {
+            let label = service.label(job);
+            assert_eq!(err.matches(&label).count(), 1, "{err}");
+            assert!(err.contains(&format!("could not stop {label}")), "{err}");
+        }
+        // Only the second run stops anything.
+        assert_eq!(err.contains("rolled back"), left.len() == 1, "{err}");
+        assert!(!err.contains("no job"), "{err}");
+        assert!(err.contains("tailscale funnel status"), "{err}");
+        rig.fake.loaded.borrow_mut().clear();
+    }
+}
+
+#[test]
 fn uninstall_keeps_a_job_that_did_not_stop_and_can_run_again() {
     let mut rig = Rig::new();
     rig.install(&["pickle", "duet"]).unwrap();
