@@ -31,12 +31,12 @@
 ## 5. 설치
 1. 진행 중인 작업이 없는지 봐. `nunchi web`의 작업 목록에서 "진행 중"과 "내 확인 필요"를 확인해. 데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나. inbox에서 수령을 기다리는 작업은 남아.
 2. 디스크 여유를 확인해(`df -h`). 가득 차면 원장에 기록하지 못해. 2026-12-25에 시험용 빌드가 디스크를 채워 284MiB만 남은 적이 있어. 운영 Mac에서 빌드할 때는 20GB 이상 비워 둬.
-3. 지금 바이너리(`$NUNCHI_HOME/bin/nunchi`, 기본 홈은 `~/.nunchi`)를 따로 복사해 둬. 문제가 생기면 `<복사본> service install <비서들>`로 되돌려. 새 버전이 원장 스키마를 올렸으면 옛 바이너리는 그 원장을 열지 못하니 설치 전에 확인해.
+3. 지금 바이너리(`$NUNCHI_HOME/bin/nunchi`, `NUNCHI_HOME`을 정하지 않았으면 아래 명령에서도 `~/.nunchi`로 바꿔 써)를 따로 복사해 둬. 문제가 생기면 `<복사본> service install <비서들>`로 되돌려. 새 버전이 원장 스키마를 올렸으면 옛 바이너리는 그 원장을 열지 못하니 설치 전에 확인해.
 4. `cargo build --release --locked -p nunchi-cli`로 빌드하고 `target/release/nunchi service install <비서들>`을 실행해. 설치된 비서를 모두 적어.
-5. 데몬과 CLI는 같은 빌드로 맞춰. IPC 프로토콜 번호가 다를 때만 요청을 거절하고, 번호가 같으면 빌드가 달라도 그대로 동작해. 거절이 없다고 같은 빌드로 보지 말고 7번의 해시로 확인해.
-6. `nunchi service status`의 종료 코드가 0이고 모든 프로세스가 `answering=true`인지 봐.
-7. 설치된 파일의 해시가 빌드와 같은지 봐.
-8. 설치된 바이너리로 `ask --wait echo "확인"`을 실행해 왕복을 확인해.
+5. 데몬과 CLI는 같은 빌드로 맞춰. IPC 프로토콜 번호가 다르면 모든 요청을 거절해. 번호가 같아도 옛 데몬은 새로 생긴 요청이나 필드를 거절할 수 있고, 나머지는 동작해서 빌드가 다른 걸 모르고 지나칠 수 있어. 그러니 7번의 해시로 확인해.
+6. `$NUNCHI_HOME/bin/nunchi service status`의 종료 코드가 0이고 모든 프로세스가 `answering=true`인지 봐.
+7. 설치된 파일의 해시가 빌드와 같은지 봐(`shasum -a 256 target/release/nunchi $NUNCHI_HOME/bin/nunchi`).
+8. `$NUNCHI_HOME/bin/nunchi ask --wait echo "확인"`을 실행해 왕복을 확인해.
 
 ## 6. 설치한 뒤
 | 확인 | 최근 결과 |
