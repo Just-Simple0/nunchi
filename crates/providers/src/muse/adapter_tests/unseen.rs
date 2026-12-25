@@ -227,6 +227,37 @@ async fn unread_span_while_waiting_is_noted_once_and_stops_nothing() {
 }
 
 #[tokio::test]
+async fn messages_held_back_by_an_unfinished_one_are_noted_when_they_slide_away() {
+    let rig = Rig::new("").await;
+    let mut log = Vec::new();
+    let mut polls = 0;
+    let done = rig
+        .run(|path, b| match path {
+            "/chat/history?limit=30" => {
+                polls += 1;
+                if polls == 2 {
+                    // The window now starts at 11, after messages seen but not yet handled.
+                    log.extend((21..=39).map(|seq| json!({"seq":seq,"event_name":"tool"})));
+                    log.push(message(40, "ok"));
+                }
+                newest(&log, 30)
+            }
+            "/chat/history?limit=100" => REFUSED(&log),
+            "/chat/stream" => {
+                log.push(message(1, "unfinished"));
+                log[0]["status"] = "".into();
+                log.extend((2..=20).map(|seq| json!({"seq":seq,"event_name":"tool"})));
+                normal(path, b)
+            }
+            _ => normal(path, b),
+        })
+        .await;
+    assert_eq!(done.result.as_deref(), Some("ok"), "{:?}", done.error);
+    let notes = notices(&rig).await;
+    assert!(notes.len() == 1 && notes[0].contains(MAY_MISS), "{notes:?}");
+}
+
+#[tokio::test]
 async fn count_while_waiting_is_a_lower_bound_if_the_wider_read_is_empty() {
     let rig = Rig::new("").await;
     start_at(&rig, "10");

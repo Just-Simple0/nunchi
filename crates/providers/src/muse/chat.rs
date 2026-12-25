@@ -264,7 +264,6 @@ impl Chat {
         if !reached {
             self.cursor = before_first(&events, start);
         }
-        self.read = self.read.max(events.last().map_or(0, |e| e.0));
         let mut before = 0;
         for (seq, event) in events {
             self.changed = Instant::now();
@@ -292,6 +291,8 @@ impl Chat {
             }
             self.cursor = seq;
         }
+        // Events behind an unfinished message were not handled, so they do not count as read.
+        self.read = self.read.max(self.cursor);
         // Whatever there is to note also moved the cursor.
         if self.cursor != start {
             let note = notice(before, !reached, missed);
