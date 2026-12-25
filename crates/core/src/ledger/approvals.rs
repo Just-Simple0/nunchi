@@ -1,11 +1,11 @@
 //! Approval requests an agent raised for a task; the user answers them in the agent's app.
 
-use rusqlite::types::Type;
-use rusqlite::{Connection, Row, params};
+use rusqlite::types::{Type, Value};
+use rusqlite::{Connection, Row, params, params_from_iter};
 
 use super::Ledger;
 use crate::Result;
-use crate::model::{Approval, ApprovalOutcome, ApprovalState, Task};
+use crate::model::{Approval, ApprovalOutcome, ApprovalQuery, ApprovalState, Task};
 use crate::provider::ApprovalRequest;
 
 const COLUMNS: &str =
@@ -14,14 +14,36 @@ const COLUMNS: &str =
 impl Ledger {
     /// Pending approvals, or every approval when `pending_only` is false, oldest first.
     pub fn approvals(&self, pending_only: bool) -> Result<Vec<Approval>> {
-        let state = pending_only.then_some(ApprovalState::Pending);
+        self.approvals_matching(&ApprovalQuery {
+            all: !pending_only,
+            ..Default::default()
+        })
+    }
+
+    pub fn approvals_matching(&self, query: &ApprovalQuery) -> Result<Vec<Approval>> {
+        let mut sql = format!("SELECT {COLUMNS} FROM approvals WHERE 1 = 1");
+        let mut args: Vec<Value> = Vec::new();
+        let pending = || Value::from(ApprovalState::Pending.as_str().to_owned());
+        if !query.all {
+            sql.push_str(" AND state = ?");
+            args.push(pending());
+        }
+        if let Some(task_id) = &query.task_id {
+            sql.push_str(" AND task_id = ?");
+            args.push(task_id.clone().into());
+        }
+        if let Some(limit) = query.limit {
+            sql = format!(
+                "SELECT {COLUMNS} FROM ({sql} ORDER BY state = ? DESC, created_ms DESC, id DESC LIMIT ?)"
+            );
+            args.push(pending());
+            args.push(i64::from(limit.clamp(1, 1000)).into());
+        }
+        sql.push_str(" ORDER BY created_ms, id");
         let conn = self.lock();
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM approvals WHERE ?1 IS NULL OR state = ?1
-             ORDER BY created_ms, id"
-        ))?;
+        let mut stmt = conn.prepare(&sql)?;
         let approvals = stmt
-            .query_map([state], approval_from_row)?
+            .query_map(params_from_iter(args), approval_from_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(approvals)
     }

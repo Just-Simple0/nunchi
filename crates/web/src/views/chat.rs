@@ -45,6 +45,7 @@ async fn read(app: &App, agent: Option<&str>) -> Result<Chat, Unavailable> {
             search: None,
             limit: EVENTS,
             exclude_kinds: vec![EventKind::Approval, EventKind::ApprovalResolved],
+            task_id: None,
         },
     )
     .await?;

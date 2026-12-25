@@ -108,7 +108,7 @@ time { font-variant-numeric: tabular-nums; white-space: nowrap; }
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.skip:focus { position: fixed; top: var(--s2); left: var(--s2); z-index: 2; padding: var(--s2) var(--s3); background: var(--surface); }
+.skip:focus { display: flex; align-items: center; min-height: var(--control); position: fixed; top: var(--s2); left: var(--s2); z-index: 2; padding: var(--s2) var(--s3); background: var(--surface); }
 
 /* Navigation */
 nav {

@@ -261,6 +261,10 @@ impl Ledger {
             sql.push_str(" AND t.agent = ?");
             args.push(agent.clone().into());
         }
+        if let Some(task_id) = &query.task_id {
+            sql.push_str(" AND e.task_id = ?");
+            args.push(task_id.clone().into());
+        }
         for kind in &query.exclude_kinds {
             sql.push_str(" AND e.kind <> ?");
             args.push(kind.as_str().to_owned().into());

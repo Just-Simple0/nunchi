@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use nunchi_core::hub::Hub;
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{
-    ApprovalKind, ApprovalOutcome, ApprovalState, Capabilities, Delivery, EventKind, HistoryQuery,
-    TaskState, Transport,
+    ApprovalKind, ApprovalOutcome, ApprovalQuery, ApprovalState, Capabilities, Delivery, EventKind,
+    HistoryQuery, TaskState, Transport,
 };
 use nunchi_core::provider::{
     ApprovalRequest, EventSink, OutboundTask, Provider, ProviderError, ProviderEvent,
@@ -180,6 +180,81 @@ fn resolution_from_another_task_leaves_every_row_untouched() {
         "its own choice is open"
     );
     assert_eq!(ledger.approvals(false).unwrap(), before);
+}
+
+#[test]
+fn one_task_reads_only_its_own_approvals_and_events() {
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    let task = ledger.create_task("agent", "mine").unwrap();
+    let other = ledger.create_task("agent", "other").unwrap();
+    for (task, key) in [(&task, "answered"), (&other, "theirs"), (&task, "pending")] {
+        ledger
+            .record(&task.id, &request(key, ApprovalKind::Card))
+            .unwrap();
+    }
+    ledger
+        .record(&task.id, &resolved("answered", ApprovalOutcome::Answered))
+        .unwrap();
+    let keys = |task_id: &str, all| -> Vec<String> {
+        ledger
+            .approvals_matching(&ApprovalQuery {
+                all,
+                task_id: Some(task_id.into()),
+                limit: None,
+            })
+            .unwrap()
+            .into_iter()
+            .map(|a| a.key)
+            .collect()
+    };
+    let events = |task_id: &str| {
+        ledger
+            .history(&HistoryQuery {
+                task_id: Some(task_id.into()),
+                limit: 20,
+                ..Default::default()
+            })
+            .unwrap()
+    };
+    assert_eq!(keys(&task.id, true), ["answered", "pending"]);
+    assert_eq!(keys(&task.id, false), ["pending"]);
+    assert_eq!(events(&task.id).len(), 4);
+    assert!(events(&task.id).iter().all(|e| e.task_id == task.id));
+    for id in ["no-such-task", "' OR '1'='1", "%", ""] {
+        assert!(keys(id, true).is_empty(), "{id:?}");
+        assert!(events(id).is_empty(), "{id:?}");
+    }
+}
+
+#[test]
+fn a_limit_keeps_pending_approvals_first_then_the_newest() {
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    let task = ledger.create_task("agent", "many").unwrap();
+    for key in ["waiting", "old", "new"] {
+        ledger
+            .record(&task.id, &request(key, ApprovalKind::Card))
+            .unwrap();
+    }
+    for key in ["old", "new"] {
+        ledger
+            .record(&task.id, &resolved(key, ApprovalOutcome::Answered))
+            .unwrap();
+    }
+    let kept = |limit| -> Vec<String> {
+        ledger
+            .approvals_matching(&ApprovalQuery {
+                all: true,
+                task_id: None,
+                limit: Some(limit),
+            })
+            .unwrap()
+            .into_iter()
+            .map(|a| a.key)
+            .collect()
+    };
+    assert_eq!(kept(1), ["waiting"]);
+    assert_eq!(kept(2), ["waiting", "new"]);
+    assert_eq!(kept(9), ["waiting", "old", "new"]);
 }
 
 #[test]

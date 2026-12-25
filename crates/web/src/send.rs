@@ -25,7 +25,8 @@ pub(crate) const MAX_FORM_BYTES: usize = 1 << 20;
 /// Forms remembered; an older one has to be sent again with the fresh id it gets back.
 const MAX_FORMS: usize = 256;
 /// Sends no browser has confirmed seeing the answer to. None is ever forgotten to make
-/// room: at this many, nothing new is taken until the server is restarted.
+/// room: at this many, nothing new is taken until an acknowledgement or a refusal frees a
+/// place, or the server is restarted.
 pub(crate) const MAX_UNCONFIRMED: usize = 1024;
 /// A question has to be on screen this long to have been read: a confirmation that comes
 /// sooner is the rest of a double click, and is asked again.

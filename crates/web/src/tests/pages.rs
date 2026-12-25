@@ -215,22 +215,6 @@ async fn an_unknown_task_is_not_found_rather_than_unreadable() {
 }
 
 #[tokio::test]
-async fn a_task_too_old_for_the_history_says_so() {
-    let (daemon, web) = logged_in().await;
-    let old = daemon.ask("helper", "old").await;
-    let path = format!("/part/task?id={}", old.id);
-    assert!(!web.page(&path).await.contains(r#"<p class="hint">"#));
-    let newer = daemon.ask("helper", "newer").await;
-    // More events of this agent than the history page reads.
-    for n in 0..500 {
-        daemon.record(&newer.id, ProviderEvent::Progress(n.to_string()));
-    }
-    let body = web.page(&path).await;
-    assert!(body.contains(r#"<p class="hint">"#));
-    assert!(body.contains(r#"<ol class="timeline"></ol>"#));
-}
-
-#[tokio::test]
 async fn only_a_daemon_that_is_off_is_called_off() {
     let home = tempfile::tempdir().unwrap();
     let socket = home.path().join("sour.sock");
@@ -419,9 +403,9 @@ async fn says_when_the_daemon_is_gone_and_recovers() {
     assert!(body.contains(r#"<button type="submit">"#));
 }
 
-/// A daemon from before the task list: it answers what it knows and refuses the rest the
-/// way the real one does.
-async fn old_daemon(socket: &Path, refusal: String) {
+/// A daemon from before the task list and the newer query fields: it answers what it knows
+/// and refuses the rest the way the real one does.
+async fn old_daemon(socket: &Path, unknown_request: String, unknown_field: String, task: String) {
     let listener = UnixListener::bind(socket).unwrap();
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -429,8 +413,14 @@ async fn old_daemon(socket: &Path, refusal: String) {
             let mut line = String::new();
             BufReader::new(read).read_line(&mut line).await.unwrap();
             let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-            let body = match request["body"]["op"].as_str().unwrap() {
-                "tasks" => refusal.clone(),
+            let asked = &request["body"];
+            let body = match asked["op"].as_str().unwrap() {
+                "tasks" => unknown_request.clone(),
+                "status" => task.clone(),
+                "approvals" if !asked["task_id"].is_null() || !asked["limit"].is_null() => {
+                    unknown_field.clone()
+                }
+                "history" if !asked["task_id"].is_null() => unknown_field.clone(),
                 op => serde_json::json!({"type": op, "data": []}).to_string(),
             };
             let reply = format!("{{\"v\":{},\"body\":{body}}}\n", request["v"]);
@@ -439,28 +429,53 @@ async fn old_daemon(socket: &Path, refusal: String) {
     });
 }
 
+/// What the real daemon answers to `request`, taken as the reply's body.
+async fn real_answer(daemon: &Daemon, request: &str) -> String {
+    let mut stream = UnixStream::connect(daemon.socket()).await.unwrap();
+    let line = format!(
+        "{{\"v\":{},\"body\":{request}}}\n",
+        nunchi_core::ipc::PROTOCOL_VERSION
+    );
+    stream.write_all(line.as_bytes()).await.unwrap();
+    let mut reply = String::new();
+    BufReader::new(stream).read_line(&mut reply).await.unwrap();
+    let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    reply["body"].to_string()
+}
+
 #[tokio::test]
 async fn an_older_daemon_is_reported_not_crashed_on() {
     let daemon = Daemon::start().await;
-    // What a daemon answers to a request it does not know, taken from the real one.
-    let mut stream = UnixStream::connect(daemon.socket()).await.unwrap();
-    let request = format!(
-        "{{\"v\":{},\"body\":{{\"op\":\"from_the_future\"}}}}\n",
-        nunchi_core::ipc::PROTOCOL_VERSION
-    );
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line).await.unwrap();
-    let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let unknown_request = real_answer(&daemon, r#"{"op":"from_the_future"}"#).await;
+    let unknown_field = real_answer(
+        &daemon,
+        r#"{"op":"approvals","all":true,"from_the_future":1}"#,
+    )
+    .await;
+    let task = real_answer(
+        &daemon,
+        r#"{"op":"ask","agent":"helper","prompt":"before the update"}"#,
+    )
+    .await;
 
     let home = tempfile::tempdir().unwrap();
     let socket = home.path().join("old.sock");
-    old_daemon(&socket, reply["body"].to_string()).await;
+    old_daemon(&socket, unknown_request, unknown_field, task).await;
     let web = Web::start(socket).await;
     web.log_in().await;
-    for path in ["/tasks", "/chat"] {
+    for path in [
+        "/tasks",
+        "/chat",
+        "/task?id=any",
+        "/approvals",
+        "/approvals?all=true",
+    ] {
         let page = web.page(path).await;
         assert!(page.contains("데몬이 이전 버전"), "{path}");
+        assert!(!page.contains("승인 요청이 없"), "{path}");
         assert_warns_of_a_restart(&page);
     }
+    // A missing badge would read as nothing waiting.
+    let nav = web.page("/part/nav?at=chat").await;
+    assert!(nav.contains(r#"<span class="count">?<span"#), "{nav}");
 }

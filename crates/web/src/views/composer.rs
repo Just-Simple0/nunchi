@@ -137,7 +137,7 @@ pub(crate) fn question(base: &str, confirm: Option<&str>) -> Html {
 pub(crate) fn full() -> Html {
     html! {
         span class="error-text" data-full {
-            (bind("확인하지 못한 전송이 너무 많아서 더 맡길 수 없어. 작업 목록을 확인한 뒤 "))
+            (bind("확인하지 못한 전송이 너무 많아서 지금은 더 맡길 수 없어. 작업 목록을 확인한 뒤 다시 누르거나, 계속 안 되면 "))
             (command("nunchi web")) (bind("을 다시 켜."))
         }
     }

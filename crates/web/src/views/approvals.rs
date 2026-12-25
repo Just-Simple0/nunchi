@@ -11,7 +11,7 @@ use serde::Deserialize;
 use super::layout::{Section, shell};
 use super::{bind, empty, fragment, kind_label, query_value, time, unavailable};
 use crate::App;
-use crate::data::Unavailable;
+use crate::data::{self, Unavailable};
 
 #[derive(Deserialize)]
 pub(crate) struct ApprovalsQuery {
@@ -55,8 +55,19 @@ pub(super) fn card(base: Option<&str>, approval: &Approval) -> Html {
     }
 }
 
+pub(super) fn partial_approvals() -> Html {
+    html! {
+        p class="hint" data-partial {
+            (bind("요청이 많거나 길어서 일부만 보여 줘. 답을 기다리는 것부터, 그다음 최근 것이야."))
+        }
+    }
+}
+
 async fn list(app: &App, all: bool) -> Result<Html, Unavailable> {
-    let approvals = app.client.approvals(all).await?;
+    let data::Approvals {
+        list: approvals,
+        partial,
+    } = data::approvals(&app.client, all, None).await?;
     Ok(html! {
         @if approvals.is_empty() {
             @if all {
@@ -71,6 +82,7 @@ async fn list(app: &App, all: bool) -> Result<Html, Unavailable> {
                 ))
             }
         }
+        @if partial { (partial_approvals()) }
         @for approval in approvals.iter().rev() { (card(Some(&app.secrets.base), approval)) }
     })
 }

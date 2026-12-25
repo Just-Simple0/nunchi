@@ -9,7 +9,7 @@ use nunchi_core::Error;
 use nunchi_core::model::{EventKind, HistoryQuery, Task, TaskQuery, TaskState};
 use serde::Deserialize;
 
-use super::approvals::card;
+use super::approvals::{card, partial_approvals};
 use super::layout::{Section, shell};
 use super::{
     bind, empty, failure, fragment, maybe_handled_warning, query_value, state_badge, time,
@@ -141,27 +141,20 @@ async fn detail(app: &App, id: &str) -> Result<Option<Html>, Unavailable> {
         Err(Error::Remote(message)) if message == not_found => return Ok(None),
         Err(err) => return Err(err.into()),
     };
-    let approvals: Vec<_> = app
-        .client
-        .approvals(true)
-        .await?
-        .into_iter()
-        .filter(|approval| approval.task_id == task.id)
-        .collect();
-    // History is read per agent, so a task much older than these events shows none.
+    let approvals = data::approvals(&app.client, true, Some(&task.id)).await?;
     let events = data::history(
         &app.client,
         HistoryQuery {
-            agent: Some(task.agent.clone()),
+            task_id: Some(task.id.clone()),
             limit: 500,
             ..Default::default()
         },
     )
     .await?;
-    let events: Vec<_> = events
-        .into_iter()
-        .filter(|event| event.task_id == task.id)
-        .collect();
+    // A task's record starts with its submission, so without it the oldest were left out.
+    let cut = events
+        .first()
+        .is_some_and(|event| event.kind != EventKind::Submitted);
     Ok(Some(html! {
         dl class="facts" {
             dt { "상태" } dd { (state_badge(task.state)) }
@@ -180,13 +173,14 @@ async fn detail(app: &App, id: &str) -> Result<Option<Html>, Unavailable> {
             h2 { "실패 이유" }
             div class="block failure" { (failure(error)) }
         }
-        @if !approvals.is_empty() {
+        @if !approvals.list.is_empty() {
             h2 { "승인 요청" }
-            @for approval in &approvals { (card(None, approval)) }
+            @if approvals.partial { (partial_approvals()) }
+            @for approval in &approvals.list { (card(None, approval)) }
         }
         h2 { "기록" }
-        @if events.is_empty() {
-            p class="hint" { (bind("이 오래된 작업의 기록은 여기서 보여 줄 수 없어.")) }
+        @if cut {
+            p class="hint" data-partial { (bind("기록이 많거나 길어서 앞부분은 뺐어.")) }
         }
         ol class="timeline" {
             @for event in &events {

@@ -11,7 +11,7 @@ use serde::Deserialize;
 
 use super::{UNREAD, bind, command, query_value};
 use crate::App;
-use crate::data::Unavailable;
+use crate::data::{self, Unavailable};
 
 /// htmx without eval, inline styles, scripts in fragments or a history cache.
 const HTMX_CONFIG: &str = r#"{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true,"historyCacheSize":0}"#;
@@ -107,7 +107,7 @@ pub(super) fn frame(
 async fn nav(app: &App, section: Section<'_>) -> (Html, Option<&'static str>) {
     let base = &app.secrets.base;
     let agents = Agents::read(app).await;
-    let waiting = app.client.approvals(false).await.map(|list| list.len());
+    let waiting = data::approvals(&app.client, false, None).await;
     let current = |here: bool| here.then_some("page");
     let unread = agents.as_ref().err().map(|why| match why {
         Unavailable::NotRunning => "off",
@@ -120,8 +120,16 @@ async fn nav(app: &App, section: Section<'_>) -> (Html, Option<&'static str>) {
             li { a id="nav-tasks" href={ (base) "/tasks" } aria-current=[current(section == Section::Tasks)] { "작업" } }
             li { a id="nav-approvals" href={ (base) "/approvals" } aria-current=[current(section == Section::Approvals)] {
                 "승인함"
-                @if let Ok(count) = waiting {
-                    @if count > 0 { span class="count" { (count) span class="sr" { "건 대기" } } }
+                @match &waiting {
+                    Ok(waiting) => @if !waiting.list.is_empty() {
+                        span class="count" {
+                            (waiting.list.len()) @if waiting.partial { "+" }
+                            span class="sr" { "건 대기" }
+                        }
+                    },
+                    // The page body says that the daemon is off.
+                    Err(Unavailable::NotRunning) => {},
+                    Err(_) => span class="count" { "?" span class="sr" { " 대기 건수를 못 읽었어" } },
                 }
             } }
             li { a id="nav-search" href={ (base) "/search" } aria-current=[current(section == Section::Search)] { "검색" } }

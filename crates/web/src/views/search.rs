@@ -31,6 +31,7 @@ async fn results(app: &App, search: &str) -> Result<Html, Unavailable> {
             search: Some(search.to_owned()),
             limit: 100,
             exclude_kinds: vec![EventKind::Approval, EventKind::ApprovalResolved],
+            task_id: None,
         },
     )
     .await?;

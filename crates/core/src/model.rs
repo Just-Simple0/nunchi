@@ -261,6 +261,23 @@ pub struct HistoryQuery {
     /// event can neither match a search nor take a slot in the result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude_kinds: Vec<EventKind>,
+    /// Only this task's events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+}
+
+/// Which approvals to list, oldest first.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalQuery {
+    /// Include the ones that are no longer pending.
+    pub all: bool,
+    /// Only this task's approvals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// Keep at most this many, pending ones first and then the newest; clamped to 1..=1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
 }
 
 /// Which tasks to list, newest first.
