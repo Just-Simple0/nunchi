@@ -55,8 +55,8 @@ echo "audit exit $?"
 | 확인 | 최근 결과 |
 |---|---|
 | 다시 로그인한 뒤 모든 프로세스가 저절로 뜸(#47) | 2026-12-25: 재부팅 뒤 로그인하자 4개 모두 저절로 시작(`d583755`). `e03cf98`까지 자동 실행 코드는 그대로 |
-| 쓰는 비서마다 실계정 왕복 한 번 | 2026-12-25 `e03cf98`: Muse, Pickle, Duet, Dots 모두 통과. Dots는 구독이 만료돼 첫 시도가 실패했고, 다시 구독한 뒤 통과. 보내기 전에 `nunchi dots subscriptions`로 확인해 |
-| 공개한 경로가 필요한 것뿐인지 사람이 확인(`tailscale funnel status`) | 2026-12-25 `e03cf98`: 공개한 경로 없음 |
+| 쓰는 비서마다 실계정 왕복 한 번 | 2026-12-25 `e03cf98`: Muse, Pickle, Duet, Dots 모두 통과. Dots는 활성 구독이 없어 첫 시도가 실패했고, 다시 구독한 뒤 통과. 보내기 전에 `nunchi dots subscriptions`로 확인해 |
+| 공개한 경로가 필요한 것뿐인지 사람이 확인(`tailscale funnel status`) | 2026-12-25 `e03cf98`: 설치 직후에는 공개한 경로 없음. 그 뒤 왕복을 확인하려고 의도한 8개 경로만 열었고, 인증 없는 요청은 401로 거절하는 걸 확인 |
 
 ## 사람이 직접 하는 일
 경로 다시 켜기(`nunchi route enable <비서>`), `nunchi service uninstall`(포트가 풀리니 Funnel 경로를 먼저 닫아), Funnel 열고 닫기, 운영 키 교체, 승인 답변.

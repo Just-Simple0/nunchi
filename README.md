@@ -48,7 +48,7 @@ unset NUNCHI_HOME
 | 비서 | 경로 | 준비할 것 | 답이 오는 때 | 문서 |
 |---|---|---|---|---|
 | Pickle | 공식(inbox) | 공개 주소, 예약 작업 | 예약 작업이 가져갈 때(가장 짧게 5분마다). 하루 사용량을 다 쓰면 다음 날까지 늦어질 수 있어 | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
-| Duet | 공식(inbox) | 공개 주소, 커넥터 | Duet의 예약에 맞춰(지금은 매시 한 번) | [duet.md](docs/providers/duet.md) |
+| Duet | 공식(inbox) | 공개 주소, 커넥터 | Duet의 예약에 맞춰(지금은 매시 한 번). 더 늦어질 수도 있어 | [duet.md](docs/providers/duet.md) |
 | Dots | 공식(브리지) | 공개 주소, Python 3.11 이상, 플러그인 | 보내면 바로 알려 줘. 구독이 만료되면 다시 부탁해야 해 | [dots.md](docs/providers/dots.md) |
 | Muse | 비공개 | 브라우저 쿠키로 로그인 | 보내면 바로 시작해. 짧은 답도 1분쯤 걸려 | [muse.md](docs/providers/muse.md) |
 | 네 비서 모두 | Slack | Slack 봇, 비서마다 전용 채널 | 멘션이면 바로, 아니면 비서가 채널을 확인할 때 | [slack.md](docs/providers/slack.md) |
