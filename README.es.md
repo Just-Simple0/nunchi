@@ -3,9 +3,10 @@
 <!-- hero -->
 # nunchi
 
-Un hub para macOS que permite delegar tareas a los asistentes de IA que ya usas (Pickle, Muse, Dots, Duet) y recoger sus respuestas en un solo lugar.
+Un hub para macOS que permite delegar tareas a los asistentes de IA que ya usas y recoger sus respuestas en un solo lugar. Funciona con Pickle (pickle.com), Muse de Meta, Dots de OpenAI y Claude Duet de Anthropic.
 Puedes usarlo desde la terminal, desde un panel web local o desde un cliente MCP como Claude Code.
 Su nombre, nunchi (눈치), viene del coreano y significa leer el ambiente en silencio.
+nunchi es un proyecto independiente: no está afiliado a los creadores de estos asistentes ni cuenta con su respaldo.
 
 - **Qué hace:** Envía tareas a tus asistentes y guarda sus respuestas y progreso en una base de datos local en tu Mac.
 - **Qué no hace:** No crea un asistente de IA propio ni responde en tu nombre a solicitudes de aprobación, como las de pagos, envíos o llamadas. Esas aprobaciones las das tú directamente en la aplicación de cada asistente.
