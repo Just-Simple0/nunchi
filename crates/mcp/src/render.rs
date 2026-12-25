@@ -53,27 +53,33 @@ pub(crate) fn pickup_note(agent: &AgentInfo) -> Option<String> {
     Some(note)
 }
 
-pub(crate) fn task(task: &Task, fence: &Fence) -> String {
+/// The notes come first, because a client may cut the end of a long response.
+pub(crate) fn task(task: &Task, notes: &[String], fence: &Fence) -> String {
     let mut out = format!(
-        "task {}\nagent: {}\nstate: {}\ncreated_ms: {}\nupdated_ms: {}\nprompt:\n{}",
+        "task {}\nagent: {}\nstate: {}\ncreated_ms: {}\nupdated_ms: {}",
         task.id,
         task.agent,
         task.state.as_str(),
         task.created_ms,
         task.updated_ms,
-        fence.wrap(&task.prompt)
     );
+    let own = [
+        unfinished_note(task.state),
+        task.maybe_handled.then_some(MAYBE_HANDLED_NOTE),
+    ];
+    for note in notes
+        .iter()
+        .map(String::as_str)
+        .chain(own.into_iter().flatten())
+    {
+        let _ = write!(out, "\nnote: {note}");
+    }
+    let _ = write!(out, "\nprompt:\n{}", fence.wrap(&task.prompt));
     if let Some(result) = &task.result {
         let _ = write!(out, "\nresult:\n{}", fence.wrap(result));
     }
     if let Some(error) = &task.error {
         let _ = write!(out, "\nerror:\n{}", fence.wrap(error));
-    }
-    if let Some(note) = unfinished_note(task.state) {
-        let _ = write!(out, "\nnote: {note}");
-    }
-    if task.maybe_handled {
-        let _ = write!(out, "\nnote: {MAYBE_HANDLED_NOTE}");
     }
     out
 }
