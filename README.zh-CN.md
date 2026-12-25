@@ -1,6 +1,7 @@
 [English](README.md) | [한국어](README.ko.md) | 简体中文 | [日本語](README.ja.md) | [Español](README.es.md)
 
-<!-- hero -->
+![五双眼睛悄悄看着一张任务券，下方是 nunchi（눈치）字样](docs/assets/hero.png)
+
 # nunchi
 
 一个面向 macOS 的中心工具，用来把任务统一交给已在使用的 AI 助手并收回结果。支持 Pickle（pickle.com）、Meta 的 Muse、OpenAI 的 Dots 和 Anthropic 的 Claude Duet。

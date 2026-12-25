@@ -1,6 +1,7 @@
 [English](README.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | Español
 
-<!-- hero -->
+![Cinco pares de ojos miran de reojo un mismo tique de tarea, sobre la palabra nunchi (눈치)](docs/assets/hero.png)
+
 # nunchi
 
 Un hub para macOS que permite delegar tareas a los asistentes de IA que ya usas y recoger sus respuestas en un solo lugar. Funciona con Pickle (pickle.com), Muse de Meta, Dots de OpenAI y Claude Duet de Anthropic.

@@ -1,6 +1,7 @@
 [English](README.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | 日本語 | [Español](README.es.md)
 
-<!-- hero -->
+![5 組の目が 1 枚のタスク券をそっと見ているイラストと nunchi（눈치）の文字](docs/assets/hero.png)
+
 # nunchi
 
 すでに使っている AI アシスタントへ 1 か所から作業を依頼し、結果を受け取るための macOS 向けハブです。Pickle（pickle.com）、Meta の Muse、OpenAI の Dots、Anthropic の Claude Duet に対応しています。

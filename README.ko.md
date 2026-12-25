@@ -1,6 +1,7 @@
 [English](README.md) | 한국어 | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Español](README.es.md)
 
-<!-- hero -->
+![다섯 쌍의 눈이 일거리 하나를 눈치껏 바라보는 그림과 nunchi(눈치) 글자](docs/assets/hero.png)
+
 # nunchi
 
 이미 쓰고 있는 AI 비서에게 한곳에서 일을 맡기고 결과를 받는 macOS용 허브야. Pickle(pickle.com), Meta의 Muse, OpenAI의 Dots, Anthropic의 Claude Duet에서 쓸 수 있어.
