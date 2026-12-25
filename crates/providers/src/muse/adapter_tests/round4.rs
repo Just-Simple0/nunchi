@@ -18,7 +18,7 @@ async fn block(hub: &Hub) -> RouteBlock {
 }
 
 #[tokio::test]
-async fn restart_rejects_memory_confirmation_for_different_login_at_same_time() {
+async fn restart_keeps_unrecorded_block_and_rejects_its_confirmation_after_another_login() {
     for (recover, overlay) in [(true, false), (false, false), (true, true)] {
         let mut rig = Rig::new("").await;
         let home = rig.home.path();
@@ -47,7 +47,7 @@ async fn restart_rejects_memory_confirmation_for_different_login_at_same_time() 
         let first = async {
             login_refusal(&rig, "warning").await;
             let seen = client.routes().await.unwrap().remove(0).disabled.unwrap();
-            assert_eq!(seen.source, BlockSource::Memory);
+            assert_eq!(seen.source, BlockSource::Marker);
             stop.send(()).unwrap();
             seen
         };
@@ -65,8 +65,8 @@ async fn restart_rejects_memory_confirmation_for_different_login_at_same_time() 
         let second = async {
             login_refusal(&rig, "suspended").await;
             let fresh = client.routes().await.unwrap().remove(0).disabled.unwrap();
-            assert_eq!(seen.changed_ms, fresh.changed_ms);
-            assert_ne!(seen.reason, fresh.reason);
+            assert!(fresh.changed_ms > seen.changed_ms);
+            assert_eq!(fresh.reason, format!("{}; blocked: suspend", seen.reason));
             assert!(matches!(
                 rig.hub
                     .enable_route("muse", seen.changed_ms, seen.confirm)

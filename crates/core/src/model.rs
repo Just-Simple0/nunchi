@@ -234,7 +234,9 @@ pub struct RouteBlock {
 pub enum BlockSource {
     /// Stored in the ledger; it survives daemon restarts.
     Ledger,
-    /// The ledger refused to store it; it is held in memory until the daemon restarts.
+    /// The ledger refused to store it; a marker file next to the ledger keeps it across restarts.
+    Marker,
+    /// Neither the ledger nor a marker file took it; it is held in memory until the daemon restarts.
     Memory,
     /// The ledger's route state could not be read, so the route is treated as blocked.
     Unreadable,

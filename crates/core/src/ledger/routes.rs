@@ -10,7 +10,11 @@ fn block_ms(after: i64) -> i64 {
     now_ms().max(after.saturating_add(1))
 }
 
+mod markers;
 mod reasons;
+#[cfg(test)]
+mod tests;
+pub(crate) use markers::Markers;
 use reasons::Reasons;
 pub(crate) use reasons::display_text;
 
@@ -20,12 +24,15 @@ pub(crate) struct PendingBlock {
     pub changed_ms: i64,
     // Only this exact disk version is covered by a confirmation of the memory view.
     pub covered: Option<i64>,
+    /// Whether a marker file holds exactly this block.
+    pub marked: bool,
 }
 
 pub(crate) struct BlockSignal<'a> {
     pub memory: Option<&'a PendingBlock>,
     pub cleared_ms: i64,
-    pub reason: &'a str,
+    /// `None` retries the block in `memory` as it is.
+    pub reason: Option<&'a str>,
 }
 
 enum StoredRoute {
@@ -59,28 +66,22 @@ impl BlockSignal<'_> {
             }
             None => {}
         }
-        let Some(mut block) = block else {
-            return PendingBlock {
-                reasons: Reasons::single(self.reason),
-                changed_ms: block_ms(floor),
-                covered: None,
-            };
-        };
-        if block.reasons.insert(self.reason) || changed || block.changed_ms <= floor {
+        let mut block = block.unwrap_or_else(|| PendingBlock {
+            reasons: Reasons::empty(),
+            changed_ms: 0,
+            covered: None,
+            marked: false,
+        });
+        let added = self
+            .reason
+            .is_some_and(|reason| block.reasons.insert(reason));
+        if added || changed || block.changed_ms <= floor {
             block.changed_ms = block_ms(floor.max(block.changed_ms));
         }
         block
     }
 
-    pub fn fallback(
-        &self,
-        ledger: Option<&Ledger>,
-        agent: &str,
-        transport: Transport,
-    ) -> PendingBlock {
-        let Some(ledger) = ledger else {
-            return self.resolve(None);
-        };
+    pub fn fallback(&self, ledger: &Ledger, agent: &str, transport: Transport) -> PendingBlock {
         // BEGIN IMMEDIATE can fail even when the previous version is readable.
         match stored_route(&ledger.lock(), agent, transport) {
             Ok(row) => self.resolve(row),
@@ -105,7 +106,17 @@ impl PendingBlock {
         self.reasons.render().0
     }
 
-    pub fn render(&self, source: BlockSource, transport: Transport) -> RouteBlock {
+    /// How this block shows while the ledger does not have it.
+    pub fn unrecorded(&self, transport: Transport) -> RouteBlock {
+        let source = if self.marked {
+            BlockSource::Marker
+        } else {
+            BlockSource::Memory
+        };
+        self.render(source, transport)
+    }
+
+    fn render(&self, source: BlockSource, transport: Transport) -> RouteBlock {
         let (reason, omitted) = self.reasons.render();
         RouteBlock {
             reason,
@@ -135,7 +146,7 @@ impl Ledger {
         let signal = BlockSignal {
             memory: None,
             cleared_ms: 0,
-            reason,
+            reason: Some(reason),
         };
         self.persist_block(agent, transport, &signal)
     }
@@ -241,6 +252,7 @@ fn stored_route(
                     reasons: Reasons::decode(&row.get::<_, String>(0)?),
                     changed_ms,
                     covered: None,
+                    marked: false,
                 }))
             },
         )
