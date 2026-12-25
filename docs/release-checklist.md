@@ -61,28 +61,38 @@ echo "audit exit $?"
 ## 7. 릴리스 만들기
 워크플로(`.github/workflows/release.yml`)는 초안까지만 만들어. 공개는 사람이 해.
 
+첫 릴리스 전에 저장소 설정 두 가지를 준비해. 켜져 있다고 믿지 말고 GitHub의 Settings에서 직접 확인해.
+- **Immutable releases:** 공개한 릴리스의 파일과 태그를 나중에 바꾸지 못하게 막아.
+- **`v*` 태그 ruleset:** 태그를 옮기거나 지우지 못하게 "Restrict updates"와 "Restrict deletions"를 켜. 예외(bypass)는 두지 마.
+
 1. `Cargo.toml`의 `[workspace.package]` 버전을 올리고 `Cargo.lock`도 맞춰서 PR로 `main`에 병합해. `main`의 CI와 Audit이 통과했는지 봐.
-2. Actions의 Release에서 "Run workflow"로 `main`을 골라 미리 돌려 봐. 같은 파일을 만들지만 릴리스와 출처 증명은 만들지 않아. `no Rosetta` 경고가 나오면 x86_64 파일은 실행해 보지 못한 거야.
-3. 병합한 커밋에 태그를 달아 올려. 태그가 버전과 다르거나 커밋이 `main`에 없으면 멈춰.
+2. 예행연습이 통과했는지 봐. 워크플로, 설치 스크립트, 패키징 스크립트, `about.toml`, `deny.toml`, `Cargo.toml`, `Cargo.lock`을 고친 PR에서는 Release가 저절로 돌아. 버전을 올린 PR도 여기에 들어가. 그 뒤에 Rust 코드가 더 병합됐으면 Actions의 Release에서 "Run workflow"로 `main`을 골라 한 번 더 돌려. 둘 다 같은 방법으로 두 파일을 만들어 실행해 보고, 릴리스와 출처 증명은 만들지 않아. `no Rosetta` 경고가 나오면 x86_64 파일은 실행해 보지 못한 거야. 태그로 돌 때는 경고로 넘어가지 않고 멈춰.
+3. 릴리스할 커밋을 적어 두고 그 커밋에 태그를 달아 올려. 태그가 버전과 다르거나 커밋이 `main`에 없으면 멈춰.
 
    ```bash
    git fetch origin
-   git tag v0.1.0 origin/main   # 실제 버전으로 바꿔
+   commit=$(git rev-parse origin/main)
+   echo "$commit"                # 4번에서 써
+   git tag v0.1.0 "$commit"      # 실제 버전으로 바꿔
    git push origin v0.1.0
    ```
-4. 워크플로가 끝나면 초안을 새 폴더에 받아 확인해. 파일은 압축 파일 2개와 `SHA256SUMS`야.
+4. 워크플로가 끝나면 초안을 새 폴더에 받아 확인해. `gh auth login`으로 로그인돼 있어야 해. 파일은 압축 파일 2개와 `SHA256SUMS`야. 태그가 아직 3번에서 적어 둔 커밋을 가리키는지도 봐. 하나라도 다르면 공개하지 마.
 
    ```bash
+   commit=<3번에서 적어 둔 커밋>
    cd "$(mktemp -d)"
+   [ "$(gh api repos/Just-Simple0/nunchi/commits/v0.1.0 --jq .sha)" = "$commit" ] && echo "태그 그대로" || echo "태그가 달라. 멈춰"
    gh release download v0.1.0 --repo Just-Simple0/nunchi
    shasum -a 256 -c SHA256SUMS
-   for f in *.tar.gz; do
+   for f in *.tar.gz SHA256SUMS; do
      gh attestation verify "$f" --repo Just-Simple0/nunchi \
        --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-       --source-ref refs/tags/v0.1.0
+       --source-ref refs/tags/v0.1.0 --source-digest "$commit"
    done
    tar -xzf nunchi-aarch64-apple-darwin.tar.gz
    nunchi-aarch64-apple-darwin/nunchi --version
+   tar -xzf nunchi-x86_64-apple-darwin.tar.gz
+   arch -x86_64 nunchi-x86_64-apple-darwin/nunchi --version   # Rosetta가 있는 Mac에서
    ```
    압축 파일에는 `nunchi`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `LICENSES-CRATES.txt`, `LICENSES-RUST-STD.html`이 있어야 해.
 5. 초안의 `TODO: release notes`를 실제 내용으로 바꾸고, GitHub에서 "Publish release"를 눌러. 최신 버전으로 표시해야 설치 스크립트가 받아 가. `0.2.0-rc.1` 같은 시험판은 pre-release로 표시되고, `NUNCHI_VERSION`을 적은 사람만 받아.
@@ -93,6 +103,7 @@ echo "audit exit $?"
    ```
 
 - **중간에 실패했을 때:** 같은 태그의 릴리스나 초안이 있으면 덮어쓰지 않고 멈춰. 초안만 있으면 GitHub에서 그 초안을 지우고 실패한 작업을 다시 실행해. 이미 공개했다면 고치지 말고 새 버전을 내.
+- **태그를 올린 뒤 코드를 고쳐야 할 때:** 태그를 옮기거나 지우고 다시 달지 마. 초안이 있으면 지우고, 고친 코드와 함께 버전을 올려서 1번부터 다시 해. 쓰지 않은 태그는 그대로 둬.
 - **라이선스 원문이 없다고 멈출 때:** 이름이 나온 크레이트의 라이선스를 읽고 `about.toml`에 파일 위치와 체크섬을 적어. 허용하는 라이선스 목록은 `deny.toml` 하나야.
 - **설치 스크립트를 고칠 때:** `scripts/test-install.sh`를 실행해. `main`에 병합하는 순간 모두가 새 스크립트를 받아.
 

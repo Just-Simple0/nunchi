@@ -25,6 +25,32 @@ download() {
     fail "파일을 받지 못했어. 인터넷 연결과 버전을 확인해. 공개된 릴리스가 있는지는 https://github.com/$repo/releases 에서 볼 수 있어. ($1)"
 }
 
+# A version like 0.1.0 or 0.2.0-rc.1. The first check also rejects line breaks, which
+# grep would treat as separate lines.
+is_version() {
+  case $1 in *[!0-9A-Za-z.-]*) return 1 ;; esac
+  printf '%s\n' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+}
+
+# True when version $1 comes after $2 in SemVer order: 0.2.0-rc.2 < 0.2.0-rc.10 < 0.2.0.
+is_newer() {
+  LC_ALL=C awk -v a="$1" -v b="$2" 'BEGIN {
+    i = index(a "-", "-"); j = index(b "-", "-")
+    split(substr(a, 1, i - 1), x, "."); split(substr(b, 1, j - 1), y, ".")
+    for (k = 1; k <= 3; k++) if (x[k] + 0 != y[k] + 0) exit !(x[k] + 0 > y[k] + 0)
+    a = substr(a, i + 1); b = substr(b, j + 1)
+    if (a == "" || b == "") exit !(a == "" && b != "")
+    n = split(a, x, "."); m = split(b, y, ".")
+    for (k = 1; k <= n && k <= m; k++) {
+      p = x[k] ~ /^[0-9]+$/; q = y[k] ~ /^[0-9]+$/
+      if (p != q) exit p # A number comes before a word.
+      if (p && x[k] + 0 != y[k] + 0) exit !(x[k] + 0 > y[k] + 0)
+      if (!p && x[k] "" != y[k] "") exit !(x[k] "" > y[k] "")
+    }
+    exit !(n > m)
+  }'
+}
+
 main() {
   set -eu
   repo=Just-Simple0/nunchi
@@ -33,7 +59,7 @@ main() {
 
   [ "$(uname -s)" = Darwin ] || fail "macOS에서만 쓸 수 있어."
   # A shell under Rosetta reports x86_64, so ask the hardware first.
-  if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
+  if [ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then
     target=aarch64-apple-darwin
   elif [ "$(uname -m)" = x86_64 ]; then
     target=x86_64-apple-darwin
@@ -46,12 +72,7 @@ main() {
   if [ -z "${NUNCHI_VERSION:-}" ]; then
     base=https://github.com/$repo/releases/latest/download
   else
-    # The first check also rejects line breaks, which grep would treat as separate lines.
-    case $version in
-      *[!0-9A-Za-z.-]*) fail "NUNCHI_VERSION은 0.1.0 같은 모양이어야 해." ;;
-    esac
-    printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' ||
-      fail "NUNCHI_VERSION은 0.1.0 같은 모양이어야 해."
+    is_version "$version" || fail "NUNCHI_VERSION은 0.1.0 같은 모양이어야 해."
     base=https://github.com/$repo/releases/download/v$version
   fi
 
@@ -90,12 +111,21 @@ main() {
   chmod 755 "$work/nunchi"
   installed=$("$work/nunchi" --version </dev/null) ||
     fail "받은 nunchi가 이 Mac에서 실행되지 않아. macOS 11 이상인지 확인해."
-  case $installed in
-    "nunchi "*) ;;
-    *) fail "받은 파일이 nunchi가 아니야." ;;
-  esac
+  new=${installed#nunchi }
+  { [ "$installed" = "nunchi $new" ] && is_version "$new"; } || fail "받은 파일이 nunchi가 아니야."
   [ -z "$version" ] || [ "$installed" = "nunchi $version" ] ||
     fail "$version 버전을 골랐는데 받은 파일은 $installed(이)야."
+
+  # An old binary that does not start or names no version is simply replaced.
+  if [ -z "$version" ] && [ -f "$dir/nunchi" ]; then
+    old=$("$dir/nunchi" --version </dev/null 2>/dev/null) || old=
+    old=${old#nunchi }
+    if is_version "$old" && is_newer "$old" "$new"; then
+      printf '\n설치된 nunchi %s이 최신 릴리스 %s보다 새로워서 그대로 뒀어.\n위치: %s\n' "$old" "$new" "$dir/nunchi"
+      printf '그래도 바꾸려면 설치 명령의 sh 앞에 이 값을 붙여서 다시 실행해: NUNCHI_VERSION=%s\n' "$new"
+      exit 0
+    fi
+  fi
 
   mkdir -p "$dir" || fail "$dir 폴더를 만들지 못했어."
   [ ! -d "$dir/nunchi" ] || fail "$dir/nunchi 가 폴더라서 바꿀 수 없어."

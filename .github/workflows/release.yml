@@ -1,15 +1,29 @@
 name: Release
 
 # A pushed tag builds everything and leaves a draft release. A person publishes it
-# (docs/release-checklist.md). A manual run builds the same files and stops there.
+# (docs/release-checklist.md). A pull request that touches the release files and a
+# manual run build, pack and try the same files, then stop before the draft.
 on:
   push:
     tags: ["v*"]
+  # Not pull_request_target: a pull request, also from a fork, gets a read-only token
+  # and no secrets. Rust sources are left out because ci.yml builds and tests them, and
+  # two release builds on macOS for every code change would add little. The manual run
+  # before a tag covers what is left.
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - install.sh
+      - scripts/*release*
+      - about.toml
+      - deny.toml
+      - Cargo.lock
+      - "**/Cargo.toml"
   workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -86,6 +100,10 @@ jobs:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           if [ "$TARGET" = x86_64-apple-darwin ] && ! arch -x86_64 /usr/bin/true; then
+            if [ "$GITHUB_EVENT_NAME" = push ]; then
+              echo "::error::no Rosetta on this runner, so the x86_64 binary cannot be tested"
+              exit 1
+            fi
             echo "::warning::no Rosetta on this runner, so the x86_64 binary is untested"
             exit 0
           fi
@@ -107,6 +125,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          # Only the two builds: a re-run could otherwise pick up an older release-files.
+          pattern: "*-apple-darwin"
           path: dist
           merge-multiple: true
       - working-directory: dist
@@ -157,7 +177,10 @@ jobs:
         run: sha256sum --check --strict SHA256SUMS
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: dist/*
+          subject-path: |
+            dist/nunchi-aarch64-apple-darwin.tar.gz
+            dist/nunchi-x86_64-apple-darwin.tar.gz
+            dist/SHA256SUMS
       - working-directory: dist
         run: |
           options=(--draft --verify-tag --title "nunchi $TAG" --notes "TODO: release notes")
