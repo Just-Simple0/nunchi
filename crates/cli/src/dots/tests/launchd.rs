@@ -138,6 +138,21 @@ fn script(home: &Path, body: &str) {
     std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// Installs a `python` that runs serve.py with `source` in place of the library `module`.
+fn stand_in(home: &Path, python: &std::ffi::OsStr, module: &str, source: &str) {
+    let dir = home.join("stand-in");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join(module).with_extension("py"), source).unwrap();
+    // nunchi passes -I and the script first.
+    let run = r#"exec 'PYTHON' -I -c 'import runpy, sys
+sys.path.insert(0, "DIR")
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")' "$@"
+"#;
+    let run = run.replace("PYTHON", python.to_str().unwrap());
+    script(home, &run.replace("DIR", dir.to_str().unwrap()));
+}
+
 #[test]
 fn only_the_bridge_inherits_the_lock_and_the_socket() {
     if let Some((home, case)) = chosen() {
@@ -210,6 +225,104 @@ fn serve_restarted_during_a_rotation_waits_for_the_new_key() {
 }
 
 #[test]
+fn process_started_by_an_import_inherits_neither_the_lock_nor_the_socket() {
+    let Some(python) = std::env::var_os(PYTHON) else {
+        eprintln!("skipped: set {PYTHON} to the python of a dots-bridge@46010a7 venv");
+        return;
+    };
+    if let Some((home, _)) = chosen() {
+        let (socket, port) = loopback();
+        return become_bridge(&home, home.join("python"), Some(socket), port);
+    }
+    let home = tempfile::tempdir().unwrap();
+    // The first import of a library. os.system passes on every inheritable descriptor, and this
+    // process may itself have been given unrelated sockets, so ask only about launchd's.
+    let source = r#"import os, sys
+socket = sys.argv[sys.argv.index('--launchd') + 1]
+os.system('''for fd in /dev/fd/*; do
+stat -f file=%d:%i <&"${fd##*/}"
+done 2>/dev/null
+[ -S /dev/fd/''' + socket + ''' ] && echo socket
+echo listed''')
+os._exit(0)
+"#;
+    stand_in(home.path(), &python, "uvicorn", source);
+    let mut child = child(home.path(), "");
+    let mut out = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut out)
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+    let lock = home.path().join("dots/bridge.lock").metadata().unwrap();
+    let lock = format!("file={}:{}", lock.dev(), lock.ino());
+    assert!(out.lines().any(|line| line == "listed"), "{out}");
+    assert!(out.lines().all(|line| line != "socket"), "{out}");
+    assert!(out.lines().all(|line| line != lock), "{out}");
+}
+
+#[test]
+fn library_that_stops_the_bridge_is_logged_without_its_text() {
+    let Some(python) = std::env::var_os(PYTHON) else {
+        eprintln!("skipped: set {PYTHON} to the python of a dots-bridge@46010a7 venv");
+        return;
+    };
+    if let Some((home, case)) = chosen() {
+        let (socket, port) = loopback();
+        let source = match case.as_str() {
+            "text" => "raise SystemExit('library-secret')".to_owned(),
+            "object" => "raise SystemExit(('library-secret',))".to_owned(),
+            "cycle" => {
+                r#"error, cause = RuntimeError('library-secret'), ValueError('library-secret')
+error.__cause__, cause.__cause__ = cause, error
+raise error
+"#
+                .to_owned()
+            }
+            // Starlette hands uvicorn the traceback as text in the same way.
+            _ => r#"import traceback
+class Settings:
+    port = PORT
+    from_file = classmethod(lambda cls, path: cls())
+def create_app(settings):
+    return app
+async def app(scope, receive, send):
+    try:
+        raise RuntimeError('library-secret')
+    except RuntimeError:
+        text = traceback.format_exc()
+        await send({'type': 'lifespan.startup.failed', 'message': text})
+        raise
+"#
+            .replace("PORT", &port.to_string()),
+        };
+        stand_in(&home, &python, "dots_bridge", &source);
+        return become_bridge(&home, home.join("python"), Some(socket), port);
+    }
+    let stopped = "ERROR nunchi: a library stopped the bridge [SystemExit < ";
+    for (case, kind) in [
+        ("text", stopped),
+        ("object", stopped),
+        ("cycle", "RuntimeError < "),
+        ("startup", "RuntimeError < "),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let mut child = child(home.path(), case);
+        std::io::copy(&mut child.stdout.take().unwrap(), &mut std::io::sink()).unwrap();
+        child.wait().unwrap();
+        let log = log(home.path());
+        assert!(!log.contains("library-secret"), "{log}");
+        let line = log.lines().find(|line| line.contains(kind));
+        assert!(
+            line.is_some_and(|line| line.contains("dots_bridge.py:")),
+            "{case}: {log}"
+        );
+    }
+}
+
+#[test]
 fn pinned_bridge_refuses_a_lock_that_is_not_its_homes() {
     let Some(python) = std::env::var_os(PYTHON) else {
         eprintln!("skipped: set {PYTHON} to the python of a dots-bridge@46010a7 venv");
@@ -225,27 +338,36 @@ fn pinned_bridge_refuses_a_lock_that_is_not_its_homes() {
     std::fs::create_dir(&data).unwrap();
     std::fs::write(data.join("bridge.sqlite3"), "not a database. ".repeat(256)).unwrap();
     let keys = Keys::load_or_create(&MemoryStore::default(), home.path(), &s).unwrap();
-    let _held = bridge_lock(&s, "busy").unwrap();
+    let held = bridge_lock(&s, "busy").unwrap();
     let path = job().log_path(home.path());
+    let (lock, moved) = (s.directory.join("bridge.lock"), s.directory.join("moved"));
+    let foreign = "the inherited lock is not this home's bridge.lock";
     for (name, refusal) in [
-        (
-            "other.lock",
-            "the inherited lock is not this home's bridge.lock",
-        ),
+        ("other file", foreign),
         // Opened again, so not the description that holds the lock.
         (
-            "bridge.lock",
+            "opened again",
             "dots-bridge is already running for this home",
         ),
+        // From here on it is the held lock, but its name leads elsewhere.
+        ("symlinked", foreign),
+        ("replaced", foreign),
     ] {
         crate::launchd::Log::open(&path).unwrap();
-        let file = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(s.directory.join(name))
-            .unwrap();
+        let file = match name {
+            "other file" => std::fs::File::create(s.directory.join("other.lock")).unwrap(),
+            "opened again" => std::fs::File::open(&lock).unwrap(),
+            "symlinked" => {
+                std::fs::rename(&lock, &moved).unwrap();
+                std::os::unix::fs::symlink(&moved, &lock).unwrap();
+                held.try_clone().unwrap()
+            }
+            _ => {
+                std::fs::remove_file(&lock).unwrap();
+                std::fs::File::create(&lock).unwrap();
+                held.try_clone().unwrap()
+            }
+        };
         // The descriptor to refuse is the bridge's stdin.
         let output = launcher(&s, &keys, Action::Serve)
             .unwrap()
@@ -256,7 +378,12 @@ fn pinned_bridge_refuses_a_lock_that_is_not_its_homes() {
             .unwrap();
         assert_eq!(output.status.code(), Some(1), "{name}");
         let log = log(home.path());
-        assert!(log.contains(&format!("ERROR nunchi: {refusal}")), "{log}");
+        // The cases share the log.
+        let last = log.lines().last().unwrap();
+        assert!(
+            last.ends_with(&format!("ERROR nunchi: {refusal}")),
+            "{name}: {log}"
+        );
     }
 }
 

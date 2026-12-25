@@ -94,6 +94,10 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
   - `storage_key`: `tailscale funnel reset` → 기존 키가 있을 때 `nunchi dots revoke` 성공 확인 → serve 중지 →
     `data/bridge.sqlite3`와 부속 파일(`-wal`·`-shm`·`-journal`)을 소유자만 읽을 수 있는 다른 디렉터리로 이동 → `nunchi dots rotate-key storage` →
     serve 시작 → 4절대로 Funnel 재개 → 처음부터 연결해. DB 파일이 남아 있으면 `rotate-key storage`가 거절해.
+- **DB가 손상됐을 때:** `nunchi dots revoke`와 `nunchi dots rotate-key owner`가 "is damaged"라고 거절해. 권한이 남았는지 확인할 수 없어서야. 그냥 `serve`만 하면 로그에 `DatabaseError`가 남아.
+  `tailscale funnel reset` → serve 중지 → `data/bridge.sqlite3`와 부속 파일(`-wal`·`-shm`·`-journal`)을 소유자만 읽을 수 있는 다른 디렉터리로 이동 → (키를 바꾸던 중이면 `rotate-key` 다시 실행) →
+  serve 시작(빈 DB를 새로 만들어) → 4절대로 Funnel 재개 → 플러그인 다시 연결 → dot에게 재구독 요청.
+  OAuth 권한과 구독은 이 DB에만 있으니 옮기면 예전 연결은 모두 끊겨. 옮긴 파일을 되돌려 놓으면 그 권한도 되살아나니 다시 넣지 마. 브리지에만 있던 답도 새 DB에는 없어.
 - 테스트용 소켓(`bridge_socket`)을 쓰면 키와 함께 브리지 DB·설정·소켓도 운영과 다른 경로를 써(같은 홈에서 운영 DB를 열지 않음).
 - DB의 메시지 본문·답은 암호화되지 않아. nunchi 원장과 같은 수준(소유자만 읽기)으로 다뤄.
 - `nunchi dots owner-key`는 표준 출력이 TTY일 때만 `owner_key`를 보여 줘. OAuth 동의 페이지에만 입력하고 기록하지 마.
@@ -111,7 +115,10 @@ nunchi service status                # 브리지는 인증 없이 열려 있는 
   열린 MCP 연결은 최대 30초 기다렸다가 끊어. 그사이 포트는 launchd가 쥐고 있어서 Funnel은 열어 둬도 돼. `bridge_port`를 바꿀 때만 Funnel을 닫고 `uninstall`한 뒤 다시 설치해.
 - 로그는 `$NUNCHI_HOME/logs/bridge-dots.log`야(소유자만 읽기, 5 MiB 파일 최대 두 개). 요청 URL은 남기지 않고,
   브리지가 쓰는 라이브러리의 경고·오류와 예외는 내용 없이 종류와 코드 위치만 남겨. 내용에 콜백 주소나 토큰이 섞일 수 있어서야.
-  예외 두 가지: 앱을 시작하거나 끝내다 실패하면 uvicorn이 예외 문구까지 남기고, Python이 `serve.py`를 실행하기 전에 죽으면 로그가 남지 않아.
+  문구를 그대로 남기는 건 `serve.py`가 스스로 낸 거절과 `dots_bridge` 로거, 예외를 처리하는 중이 아닐 때의 uvicorn 로그뿐이야.
+  남은 한계: traceback을 글로 만들어 예외 처리 밖(다른 태스크 등)에서 uvicorn에 넘기면 예외 문구까지 로그에 남아. 고정 커밋의 브리지는 그렇게 하지 않아.
+  고정 커밋의 소스를 확인했어. 서버로 돌 때 `dots_bridge` 로거는 코드에 고정된 오류 코드나 예외 종류 이름만 남겨(`bridge.py`의 `_run_worker`). 커밋을 바꾸면 다시 확인해.
+  Python이 `serve.py`를 실행하기 전에 죽으면 로그가 남지 않아.
 - nunchi는 Funnel을 직접 열거나 닫지 않아. 아래처럼 사람이 해.
 
 1. Funnel(사람이 직접): 스파이크 때 만든 루트 `/` 같은 예전 규칙이 있으면 먼저 `tailscale funnel reset`을 실행해.
@@ -201,6 +208,10 @@ redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 �
    참고: 내장 실행기는 요청 로그를 꺼 둬(`access_log=False`).
 2. **어댑터:** 2·3·5·7절 구현. Unix 소켓 가짜 브리지(axum)로 202·409·401·진행·답·취소·만료·연결 오류 재전송(같은 멱등 키)을 테스트해.
    Keychain은 테스트에서 가짜 저장소를 써. 운영 항목(`nunchi/*`)을 건드리지 않아.
+   실제 브리지를 쓰는 테스트는 `NUNCHI_DOTS_BRIDGE_PYTHON`에 고정 커밋 가상환경의 python을 지정해야 돌고, 없으면 건너뛰어(CI의 `dots-bridge` job은 건너뛴 테스트가 있으면 실패해).
+   CI에서는 job `dots-bridge`가 돌려. 남의 Python 코드를 실행하니 시크릿, 쓰기 권한, 공유 캐시를 주지 않고 `rust` job과 나눴어.
+   브리지는 커밋으로, 의존성은 `.github/dots-bridge-requirements.txt`의 버전과 해시로 고정해(wheel만 설치). PyPI나 GitHub가 멈추면 이 job만 실패해.
+   이 목록은 CI에만 써. 3절의 설치는 여전히 버전 범위로 풀려. 고정 커밋을 바꾸면 목록 머리말의 명령으로 다시 만들어.
 3. **실계정:** 운영 홈에서 CLI `nunchi ask --wait dots "…" --timeout 900`과 OMO MCP `send_task` → `get_result`가 `completed`면 연동 완료야.
 - **3단계 결과(2026-12-22, 통과):** 운영 홈에서 Funnel 7규칙(`/v1` + 브리지 6경로, 루트 없음)으로 등록·OAuth·구독이 됐어.
   CLI `ask --wait dots` completed(약 25초), OMO MCP `send_task` completed(약 15초), 진행 보고가 있는 작업도 delivered → progress → reply로 끝났어(약 75초).
