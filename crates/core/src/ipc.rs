@@ -16,7 +16,7 @@ use serde_json::value::RawValue;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::JoinSet;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout_at};
 
 use crate::hub::Hub;
 use crate::inbox::{Action, Outcome};
@@ -30,7 +30,8 @@ pub const PROTOCOL_VERSION: u32 = 3;
 /// Longest single `wait`, so a client cannot hold a connection open forever.
 pub const MAX_WAIT: Duration = Duration::from_secs(600);
 /// Longest that [`Server::run`] takes to end after the shutdown signal. launchd kills the daemon
-/// after 40 seconds, and one write to a busy ledger alone can take 5.
+/// after 40 seconds, and one write to a busy ledger alone can take 5. When it passes, the daemon
+/// lock stays held until the process ends.
 pub const STOP_LIMIT: Duration = Duration::from_secs(15);
 pub(crate) const MAX_REQUEST_BYTES: usize = 1 << 20;
 /// Starts of the errors a daemon answers when it does not know the request, or a field of
@@ -209,17 +210,36 @@ impl Server {
                 },
             }
         }
-        let deadline = Instant::now() + STOP_LIMIT;
+        self.stop(&hub, handlers, Instant::now() + STOP_LIMIT).await
+    }
+
+    pub(crate) async fn stop(
+        self,
+        hub: &Hub,
+        mut handlers: JoinSet<()>,
+        deadline: Instant,
+    ) -> Result<()> {
         drop(self.listener);
         hub.close(deadline).await;
-        handlers.shutdown().await;
+        if timeout_at(deadline, handlers.shutdown()).await.is_err() {
+            tracing::error!("no time left to end every ipc request");
+        }
         let reconciled = hub.fail_interrupted_tasks(deadline).await;
+        // Whatever did not end above used up the time, so the reconciliation is done only after
+        // a clean stop.
+        if let Ok(true) = reconciled {
+            drop(self.lock);
+        } else {
+            tracing::error!(
+                "the stop is not clean; keeping the daemon lock until the process ends"
+            );
+            self.lock.keep_until_exit();
+        }
         match remove_same_socket(&self.path, &self.socket) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
             _ => {}
         }
-        drop(self.lock);
-        reconciled
+        reconciled.map(|_| ())
     }
 }
 

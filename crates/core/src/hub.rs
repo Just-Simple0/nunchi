@@ -202,22 +202,32 @@ impl Hub {
         }
     }
 
-    /// Leaves the tasks to the next start when `deadline` passes first.
-    pub(crate) async fn fail_interrupted_tasks(&self, deadline: Instant) -> Result<()> {
-        if Instant::now() < deadline {
-            let failing = self
-                .ledger
-                .blocking(|ledger| ledger.fail_interrupted_tasks());
-            if let Ok(failed) = timeout_at(deadline, failing).await {
-                failed?;
-                notify(&self.changed);
-                return Ok(());
-            }
+    /// Waits for the ledger calls that cancelled requests and adapters left running, then marks
+    /// the unfinished tasks as failed. Returns false when `deadline` passes first: such a call may
+    /// still run, and the next start marks the tasks.
+    pub(crate) async fn fail_interrupted_tasks(&self, deadline: Instant) -> Result<bool> {
+        let failing = async {
+            self.ledger.idle().await;
+            self.ledger
+                .blocking(move |ledger| {
+                    // It may have waited for a free thread until after the deadline.
+                    if Instant::now() >= deadline {
+                        return Ok(false);
+                    }
+                    ledger.fail_interrupted_tasks()?;
+                    Ok(true)
+                })
+                .await
+        };
+        let failed = timeout_at(deadline, failing).await.unwrap_or(Ok(false))?;
+        if failed {
+            notify(&self.changed);
+        } else {
+            tracing::error!(
+                "no time left to mark the unfinished tasks as failed; the next start does it"
+            );
         }
-        tracing::error!(
-            "no time left to mark the unfinished tasks as failed; the next start does it"
-        );
-        Ok(())
+        Ok(failed)
     }
 
     pub async fn task(&self, id: &str) -> Result<Task> {

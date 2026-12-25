@@ -188,6 +188,31 @@ async fn a_stop_leaves_an_adapter_that_never_awaits_but_keeps_its_block() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_leaves_a_request_that_cannot_be_cancelled_and_keeps_the_daemon_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = crate::socket_path(dir.path());
+    let server = crate::ipc::Server::bind(&socket).await.unwrap();
+    let ledger = Ledger::open(&crate::ledger_path(dir.path())).unwrap();
+    let hub = Hub::new(ledger, vec![]).unwrap();
+    let released = Release(Arc::default());
+    let flag = Arc::clone(&released.0);
+    let (spinning, mut reached) = mpsc::unbounded_channel();
+    let mut handlers = JoinSet::new();
+    handlers.spawn(async move {
+        spinning.send(()).unwrap();
+        while !flag.load(Ordering::Relaxed) {
+            std::hint::spin_loop();
+        }
+    });
+    reached.recv().await.unwrap();
+    // The time for the stop is over at once. The timeout only ends a test that hangs.
+    let stop = server.stop(&hub, handlers, Instant::now());
+    let stopped = tokio::time::timeout(Duration::from_secs(60), stop).await;
+    stopped.expect("the stop waits for the request").unwrap();
+    assert!(crate::ipc::daemon_lock_held(dir.path()).unwrap());
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_stop_ends_at_its_limit_while_a_request_never_finishes() {
     let dir = tempfile::tempdir().unwrap();

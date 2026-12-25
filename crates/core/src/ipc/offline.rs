@@ -13,6 +13,15 @@ use std::time::Duration;
 /// and the lock lasts as long as any copy does.
 pub(super) struct HomeLock(File);
 
+impl HomeLock {
+    /// Leaves the lock to the kernel, which releases it when the process ends. For a stop that ran
+    /// out of time: what is left of this daemon may still write to the ledger, and a new daemon
+    /// must not start next to it.
+    pub(super) fn keep_until_exit(self) {
+        std::mem::forget(self);
+    }
+}
+
 impl Drop for HomeLock {
     fn drop(&mut self) {
         if let Err(err) = self.0.unlock() {
