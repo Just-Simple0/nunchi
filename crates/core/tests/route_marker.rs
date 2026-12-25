@@ -3,7 +3,8 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process::Command;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -15,6 +16,8 @@ use nunchi_core::ledger_path;
 use nunchi_core::model::{BlockSource, Capabilities, Delivery, RouteBlock, TaskState, Transport};
 use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
 use rusqlite::Connection;
+
+const UNREADABLE: &str = "a saved route block could not be read";
 
 /// Reports the prompt as a block signal, or answers when the prompt is `ok`.
 struct Agent(&'static str);
@@ -181,12 +184,14 @@ async fn submit_retries_a_block_that_nothing_could_store() {
 #[tokio::test]
 async fn unusable_marker_blocks_only_its_own_route() {
     let secret = r#"{"v":1,"changed_ms":1,"reasons":{"v":2,"reasons":[],"hidden":[]}}"#;
+    // Usable on its own, so only refusing the link itself gives the expected reason.
+    let valid = secret.replacen("[]", r#"[{"digest":"d","text":"from the target"}]"#, 1);
     for case in ["empty", "truncated", "no reason", "symlink", "unreadable"] {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let path = marker(home);
         let target = home.join("target");
-        fs::write(&target, secret).unwrap();
+        fs::write(&target, &valid).unwrap();
         match case {
             "empty" => fs::write(&path, "").unwrap(),
             "truncated" => fs::write(&path, &secret[..20]).unwrap(),
@@ -200,9 +205,9 @@ async fn unusable_marker_blocks_only_its_own_route() {
         let hub = start(home);
         let found = block(&hub, "demo").await.expect(case);
         assert_eq!(found.source, BlockSource::Ledger, "{case}");
-        assert!(found.reason.contains("could not be read"), "{case}");
+        assert_eq!(found.reason, UNREADABLE, "{case}");
         assert!(fs::symlink_metadata(&path).is_err(), "{case}");
-        assert_eq!(fs::read_to_string(&target).unwrap(), secret, "{case}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), valid, "{case}");
         assert_rejected(&hub).await;
         assert_eq!(run(&hub, "other", "ok").await, TaskState::Completed);
         hub.enable_route("demo", found.changed_ms, found.confirm)
@@ -210,6 +215,23 @@ async fn unusable_marker_blocks_only_its_own_route() {
             .unwrap();
         assert_eq!(run(&hub, "demo", "ok").await, TaskState::Completed);
     }
+}
+
+#[tokio::test]
+async fn fifo_in_the_markers_place_blocks_the_route_without_hanging_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_owned();
+    let made = Command::new("mkfifo").arg(marker(&home)).status().unwrap();
+    assert!(made.success());
+    let (started, hub) = mpsc::channel();
+    // A startup that waits for a writer stays on this thread instead of hanging the test.
+    std::thread::spawn(move || started.send(start(&home)));
+    let hub = hub
+        .recv_timeout(Duration::from_secs(5))
+        .expect("startup hung on the FIFO");
+    assert_eq!(block(&hub, "demo").await.unwrap().reason, UNREADABLE);
+    assert_rejected(&hub).await;
+    assert_eq!(run(&hub, "other", "ok").await, TaskState::Completed);
 }
 
 #[tokio::test]
@@ -248,6 +270,51 @@ async fn enable_fails_while_the_marker_cannot_be_removed() {
         assert_eq!(enable().await.unwrap().disabled, None);
         assert_eq!(run(&hub, "demo", "ok").await, TaskState::Completed);
     }
+}
+
+#[tokio::test]
+async fn marker_left_by_a_failed_enable_blocks_again_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    // The ledger holds the first reason only, so enabling has both a row and a marker to clear.
+    let source = block_login(home, "demo", "warning").await.unwrap();
+    assert_eq!(source, BlockSource::Ledger);
+    let db = refuse(home);
+    let source = block_login(home, "demo", "banned").await.unwrap();
+    assert_eq!(source, BlockSource::Marker);
+    let hub = start(home);
+    let seen = block(&hub, "demo").await.unwrap();
+    assert_eq!(seen.reason, "banned; warning");
+
+    fs::set_permissions(home, fs::Permissions::from_mode(0o500)).unwrap();
+    let enabled = hub
+        .enable_route("demo", seen.changed_ms, seen.confirm.clone())
+        .await;
+    fs::set_permissions(home, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(enabled, Err(Error::Io(_))));
+    let row: bool = db
+        .query_row("SELECT enabled FROM routes", [], |row| row.get(0))
+        .unwrap();
+    assert!(row, "the ledger row was enabled before the marker failed");
+    drop(hub);
+    accept(&db);
+
+    let hub = start(home);
+    let kept = block(&hub, "demo").await.unwrap();
+    assert_eq!(kept.reason, seen.reason);
+    assert_rejected(&hub).await;
+    assert!(matches!(
+        hub.enable_route("demo", seen.changed_ms, seen.confirm)
+            .await,
+        Err(Error::RouteNotConfirmed(_))
+    ));
+    let route = hub
+        .enable_route("demo", kept.changed_ms, kept.confirm)
+        .await
+        .unwrap();
+    assert_eq!(route.disabled, None);
+    drop(hub);
+    assert_eq!(run(&start(home), "demo", "ok").await, TaskState::Completed);
 }
 
 #[tokio::test]
