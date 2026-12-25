@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::Url;
 use tokio::net::TcpStream;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 use tokio_rustls::rustls;
 use tokio_tungstenite::tungstenite::{
     Error, Message, client::IntoClientRequest, http::HeaderValue, protocol::WebSocketConfig,
@@ -168,7 +168,7 @@ impl Gateway {
                             recover(Recovery::Wake).await?;
                             woke = true;
                         }
-                        sleep(Duration::from_secs(2)).await;
+                        super::wait_to_retry(2).await;
                         recover(Recovery::Reconnect).await?;
                         continue;
                     }

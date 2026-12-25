@@ -90,7 +90,7 @@ async fn identical_promotion_keeps_confirmation_after_future_enable() {
         stop.send(()).unwrap();
     };
     let running = server.run(hub.clone(), async { shutdown.await.unwrap() });
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         let (result, ()) = tokio::join!(running, scenario);
         result.unwrap();
     })

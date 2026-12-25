@@ -35,7 +35,8 @@ impl Provider for Idle {
 
 #[tokio::test]
 async fn no_block_can_land_between_the_submit_check_and_the_insert() {
-    let bound = Duration::from_secs(5);
+    // Only ends a test that hangs.
+    let bound = Duration::from_secs(60);
     let dir = tempfile::tempdir().unwrap();
     let path = crate::ledger_path(dir.path());
     let ledger = Ledger::open(&path).unwrap();

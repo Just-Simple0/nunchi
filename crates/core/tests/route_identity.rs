@@ -41,7 +41,7 @@ impl Provider for LongReasons {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn two_admitted_provider_tasks_with_same_prefix_require_fresh_confirmation() {
     let provider = Arc::new(LongReasons::default());
     let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
@@ -123,7 +123,7 @@ async fn ipc_separator_collision_rejects_stale_confirmation() {
         stop.send(()).unwrap();
     };
     let running = server.run(hub, async { shutdown.await.unwrap() });
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(60), async {
         let (result, ()) = tokio::join!(running, scenario);
         result.unwrap();
     })

@@ -73,7 +73,7 @@ impl Provider for Suspends {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn block_signal_racing_shutdown_still_disables_the_route() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::bind(&nunchi_core::socket_path(dir.path()))
@@ -108,7 +108,7 @@ async fn block_signal_racing_shutdown_still_disables_the_route() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn shutdown_drops_blocked_send_before_reconciliation() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::bind(&nunchi_core::socket_path(dir.path()))

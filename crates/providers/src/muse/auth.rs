@@ -8,7 +8,7 @@ use std::time::Duration;
 use nunchi_core::provider::EventSink;
 use reqwest::{Client, Method, RequestBuilder, Url};
 use serde_json::{Value, json};
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 use tokio_rustls::rustls;
 use tracing::instrument::WithSubscriber;
 
@@ -105,7 +105,7 @@ impl Auth {
                     Err(e) if e.kind == "vm_unavailable" => {}
                     Err(e) => return Err(e),
                 }
-                sleep(Duration::from_secs(3)).await;
+                super::wait_to_retry(3).await;
             }
         })
         .await

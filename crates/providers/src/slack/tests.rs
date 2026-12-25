@@ -23,6 +23,8 @@ mod reading;
 mod receiving;
 mod sending;
 
+/// Only ends a test that hangs.
+const LIMIT: Duration = Duration::from_secs(60);
 const DOT: &str = "U0DOT00001";
 const DOT_APP: &str = "A0DOT00001";
 const CONFIG: &str = "[agents.dots]\ntransport='slack'\nslack_channel='C0CHANNEL1'\n\
@@ -78,7 +80,7 @@ impl Fake {
     async fn run(self, router: Router, prompt: &str) -> (Task, Hub) {
         let task = self.hub.submit("dots", prompt).await.unwrap();
         let task = tokio::select! {
-            result = self.hub.wait(&task.id, Duration::from_secs(20)) => result.unwrap(),
+            result = self.hub.wait(&task.id, LIMIT) => result.unwrap(),
             result = axum::serve(self.listener, router) => panic!("server stopped: {result:?}"),
         };
         assert!(task.state.is_terminal());

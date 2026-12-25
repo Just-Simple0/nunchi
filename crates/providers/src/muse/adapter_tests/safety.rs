@@ -4,7 +4,7 @@ use rusqlite::Connection;
 
 #[tokio::test]
 async fn warning_survives_cursor_write_past_deadline() {
-    let rig = Rig::new("max_wait_secs=2").await;
+    let rig = Rig::new("max_wait_secs=25").await;
     let db = Connection::open(ledger_path(rig.home.path())).unwrap();
     db.execute_batch(
         "CREATE TRIGGER check_order BEFORE INSERT ON provider_state
@@ -32,9 +32,7 @@ async fn warning_survives_cursor_write_past_deadline() {
         locked.notified().await;
         let _turn = rig.muse.queue.lock().await;
         assert_eq!(rig.muse.latch.reason().as_deref(), Some("warning"));
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(3)).await;
-        tokio::time::resume();
+        leap(Duration::from_secs(26));
         db.execute_batch("COMMIT").unwrap();
     };
     let (done, ()) = super::super::tests::paired(task, release).await;
@@ -216,8 +214,7 @@ async fn login_timeout_preserves_original_block_reason() {
     let session = rig.muse.queue.lock().await;
     let stalled = async {
         let (_stream, _) = listener.accept().await.unwrap();
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(11)).await;
+        leap(Duration::from_secs(11));
         std::future::pending::<()>().await;
     };
     let error = tokio::select! {

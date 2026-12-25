@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::{Context, Waker};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -16,10 +18,10 @@ use nunchi_core::provider::{
 use reqwest::{RequestBuilder, Response, header};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UnixListener};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::{App, router, serve};
+use crate::{ANSWER_WITHIN, App, router, serve};
 
 /// Breaks out of text and of quoted attributes, and would make htmx fetch something.
 pub const HOSTILE: &str = r#"<script>alert(1)</script>"'><img src=x onerror=alert(2)><div hx-get="/evil" hx-trigger="load">"#;
@@ -170,22 +172,74 @@ impl Daemon {
     }
 }
 
-/// A daemon that answers every request with `reply` (a whole line), or never answers when
-/// there is none.
-pub fn answering(socket: &Path, reply: Option<&'static str>) {
+/// A daemon that answers every request with `reply` (a whole line).
+pub fn answering(socket: &Path, reply: &'static str) {
+    unanswering(socket, move |_| Some(reply));
+}
+
+/// A daemon that answers a request line with what `reply` makes of it. A request it makes
+/// nothing of is never answered, only reported.
+pub fn unanswering(
+    socket: &Path,
+    reply: impl Fn(&str) -> Option<&'static str> + Send + 'static,
+) -> mpsc::UnboundedReceiver<()> {
     let listener = UnixListener::bind(socket).unwrap();
+    let (asks, asked) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         let mut unanswered = Vec::new();
         while let Ok((stream, _)) = listener.accept().await {
             let (read, mut write) = stream.into_split();
             let mut line = String::new();
             BufReader::new(read).read_line(&mut line).await.unwrap();
-            match reply {
+            match reply(&line) {
                 Some(reply) => write.write_all(reply.as_bytes()).await.unwrap(),
-                None => unanswered.push(write),
+                None => {
+                    unanswered.push(write);
+                    asks.send(()).unwrap();
+                }
             }
         }
     });
+    asked
+}
+
+/// The answer to `request` once the daemon, which reports to `asked` that it was asked, has
+/// let all of `ANSWER_WITHIN` pass.
+pub async fn outlast<T>(
+    asked: &mut mpsc::UnboundedReceiver<()>,
+    request: impl Future<Output = T>,
+) -> T {
+    let (answer, ()) = tokio::join!(request, async {
+        asked.recv().await.unwrap();
+        leap(ANSWER_WITHIN);
+    });
+    answer
+}
+
+/// Moves the clock ahead by `by` at once and lets it run on.
+pub fn leap(by: Duration) {
+    tokio::time::pause();
+    // The first poll moves the clock; the rest would only yield.
+    let _ = pin!(tokio::time::advance(by)).poll(&mut Context::from_waker(Waker::noop()));
+    tokio::time::resume();
+}
+
+/// Keeps the clock still until dropped, while sockets go on working. After a minute it moves
+/// again, so that a test nobody answers fails instead of hanging.
+pub struct Frozen(#[expect(dead_code)] std::sync::mpsc::Sender<()>);
+
+pub fn freeze() -> Frozen {
+    tokio::time::pause();
+    // Tokio moves a paused clock on by itself only while no blocking task runs.
+    let (held, dropped) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || dropped.recv_timeout(Duration::from_secs(60)));
+    Frozen(held)
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        tokio::time::resume();
+    }
 }
 
 /// The dashboard on a free loopback port, and a browser that has not logged in.
@@ -205,14 +259,9 @@ impl Drop for Web {
 
 impl Web {
     pub async fn start(socket: PathBuf) -> Self {
-        Self::start_within(socket, Duration::from_secs(60)).await
-    }
-
-    /// With a daemon that has `answer_within` to answer.
-    pub async fn start_within(socket: PathBuf, answer_within: Duration) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (app, code) = App::new(Client::new(socket), port, answer_within).unwrap();
+        let (app, code) = App::new(Client::new(socket), port).unwrap();
         let service = router(app.clone());
         let server = tokio::spawn(serve::serve(listener, service, std::future::pending()));
         Self {
@@ -247,7 +296,9 @@ impl Web {
             .header(header::COOKIE, self.cookie())
     }
 
+    /// The clock stands still meanwhile, so a slow machine never meets `ANSWER_WITHIN`.
     pub async fn page(&self, path: &str) -> String {
+        let _still = freeze();
         let response = self.get(path).send().await.unwrap();
         assert_eq!(response.status(), 200, "{path}");
         response.text().await.unwrap()
