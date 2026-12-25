@@ -20,7 +20,8 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use tokio::sync::{mpsc, mpsc::error::TrySendError, oneshot};
+use tokio::sync::{mpsc, mpsc::error::TrySendError, oneshot, watch};
+use tokio::time::Instant;
 
 use crate::ledger::Ledger;
 use crate::model::{ApprovalKind, ApprovalOutcome, Capabilities, EventKind};
@@ -191,6 +192,8 @@ pub struct StateStore {
     pub(crate) block_cursor: Arc<std::sync::OnceLock<(String, String)>>,
     /// A block of this task that is not stored yet.
     pub(crate) found_block: Arc<Mutex<Option<String>>>,
+    /// When the hub's stop has to be over, once it has begun.
+    pub(crate) stop: watch::Receiver<Option<Instant>>,
 }
 
 impl StateStore {
@@ -198,11 +201,14 @@ impl StateStore {
     /// return it. The route is then turned off however `send` ends, also when a stop cancels
     /// it. A reason that `send` returns replaces this one.
     pub fn block_found(&self, reason: &str) {
-        let mut found = self
+        *self
             .found_block
             .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        *found = Some(reason.to_owned());
+            .unwrap_or_else(|err| err.into_inner()) = Some(reason.to_owned());
+        // The hub looks for blocks one last time at the deadline.
+        if self.stop.borrow().is_some_and(|at| Instant::now() >= at) {
+            self.mark_found_block();
+        }
     }
 
     /// Return a block immediately. The hub acknowledges the notice only after

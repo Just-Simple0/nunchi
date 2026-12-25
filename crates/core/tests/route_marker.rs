@@ -224,7 +224,10 @@ async fn fifo_in_the_markers_place_blocks_the_route_without_hanging_startup() {
     assert!(made.success());
     let (started, hub) = mpsc::channel();
     // A startup that waits for a writer stays on this thread instead of hanging the test.
-    std::thread::spawn(move || started.send(start(&home)));
+    std::thread::spawn(move || {
+        // Nobody listens once the test has given up.
+        let _ = started.send(start(&home));
+    });
     let hub = hub.recv_timeout(LIMIT).expect("startup hung on the FIFO");
     assert_eq!(block(&hub, "demo").await.unwrap().reason, UNREADABLE);
     assert_rejected(&hub).await;

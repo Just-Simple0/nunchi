@@ -24,12 +24,15 @@ use crate::{Error, Result};
 
 pub struct Hub {
     ledger: Arc<Ledger>,
-    accepting: Arc<RwLock<bool>>,
+    /// Read-locked by every admitted request until its write is done.
+    admitted: Arc<RwLock<()>>,
     providers: BTreeMap<String, Arc<dyn Provider>>,
     changed: Arc<watch::Sender<u64>>,
-    /// Set once, to when the stop has to be over.
+    /// Set once, to when the stop has to be over. Nothing is admitted from then on.
     stop: watch::Sender<Option<Instant>>,
     drivers: Mutex<JoinSet<()>>,
+    /// Of the tasks that may still hold a block nobody stored.
+    states: Mutex<Vec<StateStore>>,
     pub(crate) unrecorded_blocks: UnrecordedBlocks,
 }
 
@@ -68,11 +71,12 @@ impl Hub {
         let (changed, _) = watch::channel(0);
         Ok(Self {
             ledger: Arc::new(ledger),
-            accepting: Arc::new(RwLock::new(true)),
+            admitted: Arc::default(),
             providers: by_id,
             changed: Arc::new(changed),
             stop: watch::Sender::new(None),
             drivers: Mutex::new(JoinSet::new()),
+            states: Mutex::default(),
             unrecorded_blocks: Arc::new(Mutex::new(blocks)),
         })
     }
@@ -106,7 +110,7 @@ impl Hub {
         key: Option<&str>,
     ) -> Result<Submission> {
         key.map(check_idempotency_key).transpose()?;
-        let admission = enter(&self.accepting)?;
+        let admission = self.enter()?;
         let provider = self.provider(agent)?;
         let transport = provider.capabilities().transport;
         let inbox = provider.inbox();
@@ -149,7 +153,7 @@ impl Hub {
         }
 
         // A blocked insert can finish while shutdown is waiting for admission.
-        let Ok(_dispatch) = enter(&self.accepting) else {
+        let Ok(_dispatch) = self.enter() else {
             return Ok(submission);
         };
         let task = &submission.task;
@@ -164,9 +168,13 @@ impl Hub {
             changed: self.changed.clone(),
             task_id: task.id.clone(),
             state: state.clone(),
-            stop: self.stop.subscribe(),
         };
         let sink = EventSink::new(sender, state.clone());
+        {
+            let mut states = lock(&self.states);
+            states.retain(StateStore::may_hold_block);
+            states.push(state.clone());
+        }
         let mut drivers = self.drivers.lock().unwrap_or_else(|err| err.into_inner());
         while let Some(result) = drivers.try_join_next() {
             report_driver(result);
@@ -187,19 +195,41 @@ impl Hub {
 
     /// Returns by `deadline`, also if the ledger or an adapter does not finish.
     pub(crate) async fn close(&self, deadline: Instant) {
-        // Kept to the end: while it waits, nothing new is admitted.
-        let mut closing = std::pin::pin!(self.accepting.write());
-        match timeout_at(deadline, &mut closing).await {
-            Ok(mut accepting) => *accepting = false,
-            Err(_) => tracing::error!("stopping while a request still waits for the ledger"),
+        self.stop.send_replace(Some(deadline));
+        if timeout_at(deadline, self.admitted.write()).await.is_err() {
+            tracing::error!("stopping while a request still waits for the ledger");
         }
         // Each driver joins its send task until the deadline; aborting the driver would detach it.
-        self.stop.send_replace(Some(deadline));
         let mut drivers =
             std::mem::take(&mut *self.drivers.lock().unwrap_or_else(|err| err.into_inner()));
-        while let Some(result) = drivers.join_next().await {
+        while let Ok(Some(result)) = timeout_at(deadline, drivers.join_next()).await {
             report_driver(result);
         }
+        if !drivers.is_empty() {
+            // Each still logs its task, unless an adapter holds the thread it would run on.
+            tracing::error!(tasks = drivers.len(), "no time left to finish every task");
+            drivers.detach_all();
+        }
+        self.mark_found_blocks();
+    }
+
+    /// Leaves every reported block that is not stored yet in a marker file. Needs no runtime, so
+    /// it also works while adapters hold all its threads.
+    pub fn mark_found_blocks(&self) {
+        for state in lock(&self.states).iter() {
+            state.mark_found_block();
+        }
+    }
+
+    fn enter(&self) -> Result<OwnedRwLockReadGuard<()>> {
+        let guard = Arc::clone(&self.admitted)
+            .try_read_owned()
+            .map_err(|_| Error::ShuttingDown)?;
+        // Looked at with the guard held: a stop that begins later waits for the guard.
+        if self.stop.borrow().is_some() {
+            return Err(Error::ShuttingDown);
+        }
+        Ok(guard)
     }
 
     /// Waits for the ledger calls that cancelled requests and adapters left running, then marks
@@ -254,7 +284,7 @@ impl Hub {
     }
 
     pub(crate) async fn inbox(&self, agent: String, action: Action) -> Result<Outcome> {
-        let admission = enter(&self.accepting)?;
+        let admission = self.enter()?;
         let Some(policy) = self.provider(&agent)?.inbox() else {
             return Ok(Outcome::Missing);
         };
@@ -274,7 +304,7 @@ impl Hub {
     pub(crate) async fn sweep_inboxes(&self) {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let Ok(admission) = enter(&self.accepting) else {
+            let Ok(admission) = self.enter() else {
                 return;
             };
             let result = self
@@ -443,22 +473,11 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-fn enter(accepting: &Arc<RwLock<bool>>) -> Result<OwnedRwLockReadGuard<bool>> {
-    let guard = Arc::clone(accepting)
-        .try_read_owned()
-        .map_err(|_| Error::ShuttingDown)?;
-    if !*guard {
-        return Err(Error::ShuttingDown);
-    }
-    Ok(guard)
-}
-
 struct Recorder {
     ledger: Arc<Ledger>,
     changed: Arc<watch::Sender<u64>>,
     task_id: String,
     state: StateStore,
-    stop: watch::Receiver<Option<Instant>>,
 }
 
 impl Recorder {
@@ -499,7 +518,6 @@ impl Recorder {
                     let display = crate::ledger::display_text(reason);
                     let raw = std::mem::replace(reason, display);
                     self.state.disable_route(raw).await;
-                    self.state.take_block();
                 }
                 err.to_string()
             }
@@ -519,7 +537,7 @@ impl Recorder {
 
     /// Waits until the hub stops and returns when that has to be over.
     async fn stopped(&self) -> Instant {
-        let mut stop = self.stop.clone();
+        let mut stop = self.state.stop.clone();
         let deadline = stop.wait_for(Option::is_some).await;
         deadline
             .ok()
@@ -617,9 +635,6 @@ async fn drive(recorder: Recorder, worker: Worker, mut events: mpsc::Receiver<Qu
         "no time left to finish this task; if it is still open, the next start marks it as failed \
          and does not send it again"
     );
-    if let Some(reason) = recorder.state.take_block() {
-        recorder.state.mark_block(&reason);
-    }
 }
 
 fn notify(changed: &watch::Sender<u64>) {
