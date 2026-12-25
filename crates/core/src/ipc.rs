@@ -2,9 +2,9 @@
 
 mod offline;
 
-use offline::daemon_lock;
+use offline::{HomeLock, daemon_lock};
 pub use offline::{block_login, daemon_lock_held};
-use std::fs::{File, Permissions, TryLockError};
+use std::fs::Permissions;
 use std::future::Future;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -131,7 +131,7 @@ pub struct Server {
     listener: UnixListener,
     path: PathBuf,
     socket: std::fs::Metadata,
-    _lock: File,
+    lock: HomeLock,
 }
 
 fn remove_same_socket(path: &Path, original: &std::fs::Metadata) -> std::io::Result<()> {
@@ -173,7 +173,7 @@ impl Server {
             listener,
             path: path.to_owned(),
             socket,
-            _lock: lock,
+            lock,
         })
     }
 
@@ -213,7 +213,7 @@ impl Server {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
             _ => {}
         }
-        drop(self._lock);
+        drop(self.lock);
         reconciled
     }
 }
