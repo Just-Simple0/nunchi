@@ -8,7 +8,7 @@ mod render;
 use std::time::Duration;
 
 use nunchi_core::ipc::Client;
-use nunchi_core::model::{HistoryQuery, Task};
+use nunchi_core::model::{HistoryQuery, Submission, Task};
 use nunchi_core::{Error, Result};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -52,6 +52,8 @@ struct SendTaskArgs {
     /// Seconds to wait for the reply before returning; default 0. Values above 50 are clamped to 50.
     #[serde(default)]
     wait_secs: u64,
+    /// Your own name for this one request, e.g. a UUID: 1 to 128 ASCII characters without spaces, no secrets. When you retry, send the same key and prompt: the existing task is returned and nothing is sent twice. Use a new key for a new task.
+    idempotency_key: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -106,7 +108,7 @@ impl NunchiMcp {
     }
 
     #[tool(
-        description = "Send a task to an agent and return the task id and state. With wait_secs > 0 it waits up to that many seconds (at most 50) for the reply; if the task is not finished, call get_result later.",
+        description = "Send a task to an agent and return the task id and state. With wait_secs > 0 it waits up to that many seconds (at most 50) for the reply; if the task is not finished, call get_result later. Set idempotency_key and reuse the same key and prompt whenever you retry: the agent's existing task with that key is returned, whatever its state, and nothing is sent again. The same key with another prompt is an error. To run a failed task again on purpose, use a new key.",
         annotations(read_only_hint = false, open_world_hint = true)
     )]
     async fn send_task(
@@ -116,10 +118,12 @@ impl NunchiMcp {
         let fence = new_fence()?;
         let wait = wait_for(args.wait_secs);
         let deadline = deadline(wait);
-        let task = match by(deadline, self.client.ask(&args.agent, &args.prompt)).await {
-            Ok(task) => task,
+        let key = args.idempotency_key.as_deref();
+        let ask = self.client.ask_once(&args.agent, &args.prompt, key);
+        let Submission { task, existing } = match by(deadline, ask).await {
+            Ok(submission) => submission,
             Err(err) => {
-                let text = ask_failed(&err, &fence);
+                let text = ask_failed(&err, &fence, key.is_some());
                 return Ok(CallToolResult::error(vec![ContentBlock::text(text)]));
             }
         };
@@ -134,6 +138,9 @@ impl NunchiMcp {
             Some(err) => wait_failed(&task, &err, &fence),
             None => render::task(&task, &fence),
         };
+        if existing {
+            text.push_str(EXISTING_NOTE);
+        }
         if task.state.is_terminal() {
             return respond_fenced(&fence, Ok(text));
         }
@@ -234,16 +241,26 @@ impl NunchiMcp {
 )]
 impl ServerHandler for NunchiMcp {}
 
-const MAYBE_SUBMITTED_NOTE: &str =
-    "note: the task may have been submitted; check get_history before sending it again.";
+const EXISTING_NOTE: &str = "\nnote: this task already existed with this idempotency_key; it was \
+     returned as it is and nothing was sent.";
+
+const MAYBE_SUBMITTED_NOTE: &str = "note: the task may have been submitted; check get_history before \
+     sending it again, and set idempotency_key next time so a retry is safe.";
+
+const RETRY_WITH_KEY_NOTE: &str = "note: the task may have been submitted; send it again with the \
+     same idempotency_key and prompt to get that task instead of a second one.";
 
 /// An I/O or protocol failure can happen after the request reached the daemon, so the
 /// caller must check before resending.
-fn ask_failed(err: &Error, fence: &Fence) -> String {
+fn ask_failed(err: &Error, fence: &Fence, keyed: bool) -> String {
     let mut text = error_text(fence, err);
     if err.is_outcome_unknown() {
         text.push('\n');
-        text.push_str(MAYBE_SUBMITTED_NOTE);
+        text.push_str(if keyed {
+            RETRY_WITH_KEY_NOTE
+        } else {
+            MAYBE_SUBMITTED_NOTE
+        });
     }
     text
 }
@@ -314,7 +331,8 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::HistoryTooLarge
         | Error::ReplyTooLarge
         | Error::VersionMismatch { .. }
-        | Error::DaemonOutdated => format!("nunchi error: {err}"),
+        | Error::DaemonOutdated
+        | Error::InvalidIdempotencyKey => format!("nunchi error: {err}"),
         Error::RouteNotConfirmed(_)
         | Error::Remote(_)
         | Error::Protocol(_)
@@ -323,6 +341,7 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::TaskTooLong { .. }
         | Error::UnknownProvider(_)
         | Error::TaskNotFound(_)
+        | Error::IdempotencyKeyReused { .. }
         | Error::Ledger(_)
         | Error::Io(_)
         | Error::Connect(_)
@@ -379,16 +398,20 @@ mod tests {
         let fence = Fence::new().unwrap();
         let io = Error::Io(std::io::Error::other("broken pipe"));
         for err in [io, Error::Protocol("truncated reply".into())] {
-            let text = ask_failed(&err, &fence);
-            let (fenced, note) = text.rsplit_once('\n').unwrap();
-            assert!(fenced.ends_with(&fence.wrap(&err.to_string())), "{text}");
-            assert_eq!(note, MAYBE_SUBMITTED_NOTE);
+            for (keyed, expected) in [(false, MAYBE_SUBMITTED_NOTE), (true, RETRY_WITH_KEY_NOTE)] {
+                let text = ask_failed(&err, &fence, keyed);
+                let (fenced, note) = text.rsplit_once('\n').unwrap();
+                assert!(fenced.ends_with(&fence.wrap(&err.to_string())), "{text}");
+                assert_eq!(note, expected);
+            }
         }
         for err in [
             Error::Remote("unknown agent `x`".into()),
             Error::DaemonUnavailable("/x.sock".into()),
         ] {
-            assert!(!ask_failed(&err, &fence).contains(MAYBE_SUBMITTED_NOTE));
+            for keyed in [false, true] {
+                assert!(!ask_failed(&err, &fence, keyed).contains("note:"));
+            }
         }
     }
 

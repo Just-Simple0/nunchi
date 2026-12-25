@@ -1,0 +1,289 @@
+//! Events after the stored cursor that nunchi may not have read.
+use super::*;
+use nunchi_core::{ledger_path, model::RouteBlock};
+use rusqlite::Connection;
+
+const MAY_MISS: &str = "확인하지 못했을 수 있어";
+
+fn typed(seq: u64) -> Value {
+    json!({"seq":seq,"event_name":"message.user","display_text":"secret-typed"})
+}
+
+fn push(seq: u64, text: &str) -> Value {
+    json!({"seq":seq,"event_name":"message.assistant","message_id":"p",
+        "reply_to_message_id":"p","display_text":text})
+}
+
+fn message(seq: u64, text: &str) -> Value {
+    json!({"seq":seq,"event_name":"message.assistant","status":"done","display_text":text})
+}
+
+fn start_at(rig: &Rig, cursor: &str) {
+    Ledger::open(&ledger_path(rig.home.path()))
+        .unwrap()
+        .set_provider_state("muse", "cursor:test-vm", cursor)
+        .unwrap();
+}
+
+fn cursor(rig: &Rig) -> String {
+    Connection::open(ledger_path(rig.home.path()))
+        .unwrap()
+        .query_row(
+            "SELECT value FROM provider_state WHERE key LIKE 'cursor:sha256:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn newest(log: &[Value], count: usize) -> (i32, Value) {
+    let tail = &log[log.len().saturating_sub(count)..];
+    (200, history(tail.to_vec().into()))
+}
+
+/// Answers the query with limit 100.
+type Wide = fn(&[Value]) -> (i32, Value);
+const FULL: Wide = |log| newest(log, 100);
+const CUT: Wide = |log| newest(log, 30);
+const REFUSED: Wide = |_| (400, json!({}));
+// Also closes the connection.
+const OVERSIZED: Wide = |_| (200, Value::String("a".repeat(4 * 1024 * 1024)));
+
+/// Runs a task against the conversation `log`, to which sending adds the answer. Returns the
+/// task and how often it was sent.
+async fn run_on(rig: &Rig, log: &mut Vec<Value>, wide: Wide) -> (Task, usize) {
+    let mut posts = 0;
+    let done = rig
+        .run(|path, b| match path {
+            "/chat/history?limit=1" => newest(log, 1),
+            "/chat/history?limit=30" => newest(log, 30),
+            "/chat/history?limit=100" => wide(log),
+            "/chat/stream" => {
+                posts += 1;
+                let last = log.last().unwrap()["seq"].as_u64().unwrap();
+                log.push(message(last + 1, "ok"));
+                normal(path, b)
+            }
+            _ => normal(path, b),
+        })
+        .await;
+    (done, posts)
+}
+
+async fn sends(rig: &Rig, log: &mut Vec<Value>, wide: Wide) {
+    let (done, posts) = run_on(rig, log, wide).await;
+    assert_eq!(
+        (done.result.as_deref(), posts),
+        (Some("ok"), 1),
+        "{:?}",
+        done.error
+    );
+    assert_eq!(rig.hub.routes().await.unwrap()[0].disabled, None);
+}
+
+/// Runs a task that must not be sent and returns the block it left.
+async fn blocks(rig: &Rig, log: &mut Vec<Value>, wide: Wide) -> RouteBlock {
+    let (done, posts) = run_on(rig, log, wide).await;
+    assert_eq!((done.state, posts), (TaskState::Failed, 0));
+    let route = rig.hub.routes().await.unwrap().remove(0);
+    route
+        .disabled
+        .unwrap_or_else(|| panic!("not blocked: {:?}", done.error))
+}
+
+async fn enable(rig: &Rig, block: RouteBlock) {
+    rig.hub
+        .enable_route("muse", block.changed_ms, block.confirm)
+        .await
+        .unwrap();
+}
+
+/// The recorded notices, none of which may hold what was said in the app.
+async fn notices(rig: &Rig) -> Vec<String> {
+    let events = rig.events().await;
+    assert!(!format!("{events:?}").contains("secret-"), "{events:?}");
+    unstored(&events).into_iter().map(str::to_owned).collect()
+}
+
+#[tokio::test]
+async fn wider_read_that_reaches_the_cursor_leaves_no_doubt() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "10");
+    let mut log: Vec<_> = (1..=60).map(typed).collect();
+    log[19] = message(20, "secret-answer");
+    sends(&rig, &mut log, FULL).await;
+    let notes = notices(&rig).await;
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("비서 메시지 1건"), "{notes:?}");
+    assert!(!notes[0].contains(MAY_MISS), "{notes:?}");
+}
+
+#[tokio::test]
+async fn unread_span_is_noted_once_and_the_task_is_sent() {
+    for (wide, count) in [(FULL, 100), (CUT, 30), (REFUSED, 30), (OVERSIZED, 30)] {
+        let rig = Rig::new("").await;
+        start_at(&rig, "1");
+        let mut log: Vec<_> = (1..=200).map(|seq| message(seq, "secret-answer")).collect();
+        sends(&rig, &mut log, wide).await;
+        // The next task has nothing left to say about the same span.
+        sends(&rig, &mut log, wide).await;
+        let notes = notices(&rig).await;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains(&format!("적어도 {count}건")) && notes[0].contains(MAY_MISS),
+            "{notes:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unread_span_before_an_unfinished_message_is_noted_once() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "1");
+    let mut log: Vec<_> = (1..=200).map(|seq| message(seq, "secret-answer")).collect();
+    // The oldest event of the first window never completes and then falls out of the window.
+    log[170]["status"] = "".into();
+    sends(&rig, &mut log, REFUSED).await;
+    sends(&rig, &mut log, REFUSED).await;
+    let notes = notices(&rig).await;
+    let doubts = notes.iter().filter(|note| note.contains(MAY_MISS));
+    assert_eq!(doubts.count(), 1, "{notes:?}");
+    // It was not seen complete, so the count stays a lower bound.
+    assert!(notes[1].contains("적어도 29건"), "{notes:?}");
+}
+
+#[tokio::test]
+async fn unread_span_is_not_noted_again_after_a_failed_send() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "1");
+    let mut log: Vec<_> = (1..=200).map(|seq| message(seq, "secret-answer")).collect();
+    log[170]["status"] = "".into();
+    let failed = rig
+        .run(|path, b| match path {
+            "/chat/history?limit=1" => newest(&log, 1),
+            "/chat/history?limit=30" => newest(&log, 30),
+            "/chat/stream" => (502, json!({})),
+            _ => normal(path, b),
+        })
+        .await;
+    assert!(failed.error.unwrap().contains("vm_unavailable"));
+    sends(&rig, &mut log, REFUSED).await;
+    let notes = notices(&rig).await;
+    let doubts = notes.iter().filter(|note| note.contains(MAY_MISS));
+    assert_eq!(doubts.count(), 1, "{notes:?}");
+}
+
+#[tokio::test]
+async fn skipped_numbers_never_stop_a_task() {
+    // The window reaches the stored cursor in the first case and cannot in the second.
+    for (start, doubts) in [("5", 0), ("7", 1)] {
+        let rig = Rig::new("").await;
+        start_at(&rig, start);
+        let mut log: Vec<_> = [5, 9, 14, 20].map(typed).into();
+        if start == "7" {
+            log.remove(0);
+        }
+        sends(&rig, &mut log, FULL).await;
+        sends(&rig, &mut log, FULL).await;
+        let notes = notices(&rig).await;
+        assert_eq!(notes.len(), doubts, "{notes:?}");
+        assert!(notes.iter().all(|note| note.contains(MAY_MISS)));
+    }
+}
+
+#[tokio::test]
+async fn unread_span_while_waiting_is_noted_once_and_stops_nothing() {
+    let rig = Rig::new("").await;
+    let mut log = Vec::new();
+    let done = rig
+        .run(|path, b| match path {
+            "/chat/history?limit=30" => newest(&log, 30),
+            "/chat/history?limit=100" => REFUSED(&log),
+            "/chat/stream" => {
+                // Other events: what is typed in the app during a task is recorded on purpose.
+                log.extend((1..=149).map(|seq| json!({"seq":seq,"event_name":"tool"})));
+                log.push(message(150, "ok"));
+                normal(path, b)
+            }
+            _ => normal(path, b),
+        })
+        .await;
+    assert_eq!(done.result.as_deref(), Some("ok"), "{:?}", done.error);
+    sends(&rig, &mut log, REFUSED).await;
+    let notes = notices(&rig).await;
+    assert!(notes.len() == 1 && notes[0].contains(MAY_MISS), "{notes:?}");
+}
+
+#[tokio::test]
+async fn warnings_in_the_wider_window_block_one_by_one_before_anything_is_sent() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "10");
+    let mut log: Vec<_> = (1..=60).map(typed).collect();
+    log[19] = push(20, "suspended secret-notice");
+    log[49] = push(50, "warning secret-notice");
+    for (reason, seq) in [("suspend", "20"), ("warning", "50")] {
+        let block = blocks(&rig, &mut log, FULL).await;
+        assert_eq!(
+            (block.reason.as_str(), cursor(&rig).as_str()),
+            (reason, seq)
+        );
+        enable(&rig, block).await;
+    }
+    sends(&rig, &mut log, FULL).await;
+    assert!(notices(&rig).await.is_empty());
+}
+
+#[tokio::test]
+async fn warning_after_an_unread_span_blocks_and_still_notes_the_span() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "1");
+    let mut log: Vec<_> = (1..=200).map(typed).collect();
+    log[189] = push(190, "warning secret-notice");
+    let block = blocks(&rig, &mut log, REFUSED).await;
+    assert_eq!(block.reason, "warning");
+    enable(&rig, block).await;
+    sends(&rig, &mut log, REFUSED).await;
+    let notes = notices(&rig).await;
+    assert!(notes.len() == 1 && notes[0].contains(MAY_MISS), "{notes:?}");
+}
+
+#[tokio::test]
+async fn account_refusal_of_the_wider_read_still_blocks() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "1");
+    let mut log: Vec<_> = (1..=200).map(typed).collect();
+    let block = blocks(&rig, &mut log, |_| (403, json!({}))).await;
+    assert_eq!(block.reason, "forbidden: HTTP 403");
+}
+
+#[tokio::test]
+async fn warning_in_the_first_query_leaves_older_ones_to_be_reviewed() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "1");
+    let mut log = vec![push(2, "suspended"), typed(3), push(4, "warning")];
+    for (reason, seq) in [("suspend", "2"), ("warning", "4")] {
+        let block = blocks(&rig, &mut log, FULL).await;
+        assert_eq!(
+            (block.reason.as_str(), cursor(&rig).as_str()),
+            (reason, seq)
+        );
+        enable(&rig, block).await;
+    }
+    sends(&rig, &mut log, FULL).await;
+}
+
+#[tokio::test]
+async fn warning_in_the_first_query_blocks_even_if_the_rest_cannot_be_read() {
+    let rig = Rig::new("").await;
+    start_at(&rig, "1");
+    rig.run(|path, b| match path {
+        "/chat/history?limit=1" => (200, history(json!([push(4, "warning")]))),
+        "/chat/history?limit=30" => (500, json!({})),
+        "/chat/stream" => panic!("sent after a warning"),
+        _ => normal(path, b),
+    })
+    .await;
+    let block = rig.hub.routes().await.unwrap().remove(0).disabled.unwrap();
+    assert_eq!(block.reason, "warning");
+    assert_eq!(cursor(&rig), "1", "the span is still to be checked");
+}

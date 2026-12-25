@@ -29,6 +29,11 @@ fn daemon(home: &Path, replies: Vec<String>) {
     });
 }
 
+fn daemon_again(home: &Path, reply: &str) {
+    std::fs::remove_file(nunchi_core::socket_path(home)).unwrap();
+    daemon(home, vec![reply.into()]);
+}
+
 fn run(home: &Path, args: &[&str]) -> Output {
     let child = Command::new(env!("CARGO_BIN_EXE_nunchi"))
         .args(args)
@@ -75,6 +80,39 @@ fn ask_warns_of_a_possible_submission_when_no_complete_reply_comes() {
         let stderr = failure(home.path(), &["ask", "echo", "hello"]);
         assert!(stderr.contains(MAYBE_SUBMITTED), "{reply:?}: {stderr}");
         assert!(stderr.contains("`nunchi history`"), "{stderr}");
+
+        daemon_again(home.path(), reply);
+        let keyed = ["ask", "--idempotency-key", "k", "echo", "hello"];
+        let stderr = failure(home.path(), &keyed);
+        assert!(stderr.contains(MAYBE_SUBMITTED), "{reply:?}: {stderr}");
+        assert!(stderr.contains("same --idempotency-key"), "{stderr}");
+    }
+}
+
+#[test]
+fn an_existing_task_is_announced_and_exits_like_its_state() {
+    for (state, waited) in [
+        (TaskState::Completed, 0),
+        (TaskState::Failed, 1),
+        (TaskState::Working, 3),
+    ] {
+        let mut known = task();
+        known.state = state;
+        let existing = serde_json::json!({"v": 3, "body": {"type": "existing", "data": known}});
+        let existing = format!("{existing}\n");
+        let home = tempfile::tempdir().unwrap();
+        daemon(home.path(), vec![existing.clone(), existing, reply(&known)]);
+        let ask = ["ask", "--idempotency-key", "k", "echo", "hello"];
+        let waiting = [&ask[..], &["--wait", "--timeout", "0"]].concat();
+        for (args, code) in [(&ask[..], 0), (&waiting[..], waited)] {
+            let output = run(home.path(), args);
+            assert_eq!(output.status.code(), Some(code), "{args:?} {state:?}");
+            let row = format!("{}\techo\t{}\n", known.id, state.as_str());
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), row);
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(stderr.contains(&known.id), "{stderr}");
+            assert!(stderr.contains("nothing was sent"), "{stderr}");
+        }
     }
 }
 

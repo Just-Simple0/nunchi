@@ -9,13 +9,13 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use crate::inbox::{Action, Outcome};
-use crate::ledger::{BlockSignal, Ledger, PendingBlock, now_ms};
+use crate::ledger::{BlockSignal, Ledger, PendingBlock, check_idempotency_key, now_ms};
 use crate::model::{
-    AgentInfo, Approval, ApprovalQuery, BlockSource, Event, HistoryQuery, Route, RouteBlock, Task,
-    TaskPage, TaskQuery, Transport,
+    AgentInfo, Approval, ApprovalQuery, BlockSource, Event, HistoryQuery, Route, RouteBlock,
+    Submission, Task, TaskPage, TaskQuery, Transport,
 };
 use crate::provider::{
-    EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, StateStore,
+    EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, Queued, StateStore, StateWrite,
 };
 use crate::{Error, Result};
 
@@ -88,13 +88,28 @@ impl Hub {
     /// Fails with [`Error::RouteDisabled`] while the kill switch holds the agent's route off,
     /// and with [`Error::TaskTooLong`] when the prompt exceeds the agent's inbox limit.
     pub async fn submit(&self, agent: &str, prompt: &str) -> Result<Task> {
+        Ok(self.submit_once(agent, prompt, None).await?.task)
+    }
+
+    /// [`Hub::submit`] for a request the caller named with an idempotency `key`. When the agent
+    /// already has a task with that key, whatever its state, returns it and sends nothing, also
+    /// while the route is off. Fails with [`Error::IdempotencyKeyReused`] when that task has
+    /// another prompt. A refused submission leaves the key unused.
+    pub async fn submit_once(
+        &self,
+        agent: &str,
+        prompt: &str,
+        key: Option<&str>,
+    ) -> Result<Submission> {
+        key.map(check_idempotency_key).transpose()?;
         let admission = enter(&self.accepting)?;
         let provider = self.provider(agent)?;
         let transport = provider.capabilities().transport;
         let inbox = provider.inbox();
         let blocks = Arc::clone(&self.unrecorded_blocks);
         let (id, text) = (agent.to_owned(), prompt.to_owned());
-        let task = self
+        let key = key.map(str::to_owned);
+        let submission = self
             .ledger
             .blocking(move |ledger| {
                 // Shutdown waits for this guard, so it must live until the insert finishes.
@@ -104,24 +119,36 @@ impl Hub {
                 if let Some(pending) = blocks.active.get(&(id.clone(), transport.as_str())) {
                     let reason = pending.reason();
                     blocks.save(ledger, &id, transport, None);
+                    if let Some(key) = &key
+                        && let Some(task) = ledger.keyed_task(&id, key, &text)?
+                    {
+                        return Ok(Submission {
+                            task,
+                            existing: true,
+                        });
+                    }
                     return Err(Error::RouteDisabled {
                         agent: id,
                         transport,
                         reason,
                     });
                 }
-                ledger.submit(&id, (transport, inbox), &text)
+                ledger.submit_once(&id, (transport, inbox), &text, key.as_deref())
             })
             .await?;
+        if submission.existing {
+            return Ok(submission);
+        }
         notify(&self.changed);
         if inbox.is_some() {
-            return Ok(task);
+            return Ok(submission);
         }
 
         // A blocked insert can finish while shutdown is waiting for admission.
         let Ok(_dispatch) = enter(&self.accepting) else {
-            return Ok(task);
+            return Ok(submission);
         };
+        let task = &submission.task;
         let (sender, events) = mpsc::unbounded_channel();
         let outbound = OutboundTask {
             id: task.id.clone(),
@@ -142,7 +169,7 @@ impl Hub {
         }
         let worker = tokio::spawn(async move { provider.send(outbound, sink).await });
         drivers.spawn(drive(recorder, worker, events));
-        Ok(task)
+        Ok(submission)
     }
 
     pub(crate) async fn close(&self) {
@@ -396,37 +423,54 @@ struct Recorder {
 }
 
 impl Recorder {
-    async fn record(&self, event: ProviderEvent) {
-        let task_id = self.task_id.clone();
-        match self
+    async fn record(&self, Queued { event, write }: Queued) {
+        let (task_id, agent) = (self.task_id.clone(), Arc::clone(&self.state.agent));
+        let (state, done) = match write {
+            Some(StateWrite { key, value, done }) => (Some((key, value)), Some(done)),
+            None => (None, None),
+        };
+        let recorded = self
             .ledger
-            .blocking(move |ledger| ledger.record(&task_id, &event))
-            .await
-        {
+            .blocking(move |ledger| {
+                let state = state
+                    .as_ref()
+                    .map(|(key, value)| (&*agent, &**key, &**value));
+                ledger.record_with_state(&task_id, &event, state)
+            })
+            .await;
+        match &recorded {
             Ok(_) => notify(&self.changed),
             Err(err) => {
                 tracing::error!(task_id = %self.task_id, %err, "could not record agent event")
             }
+        }
+        if let Some(done) = done {
+            // A cancelled adapter no longer listens.
+            let _ = done.send(recorded.map(|_| ()));
         }
     }
 
     async fn record_outcome(&self, outcome: Result<Result<(), ProviderError>, JoinError>) {
         let reason = match outcome {
             Ok(Ok(())) => return,
-            Ok(Err(ProviderError::Blocked { reason })) => {
-                let display = crate::ledger::display_text(&reason);
-                self.state.disable_route(reason).await;
-                ProviderError::Blocked { reason: display }.to_string()
+            Ok(Err(mut err)) => {
+                if let ProviderError::Blocked { reason }
+                | ProviderError::BlockedWithNote { reason, .. } = &mut err
+                {
+                    let display = crate::ledger::display_text(reason);
+                    let raw = std::mem::replace(reason, display);
+                    self.state.disable_route(raw).await;
+                }
+                err.to_string()
             }
-            Ok(Err(err)) => err.to_string(),
             Err(err) if err.is_panic() => "agent adapter panicked".to_owned(),
             Err(_) => "agent adapter was cancelled".to_owned(),
         };
-        self.record(ProviderEvent::Failed(reason)).await;
+        self.record(ProviderEvent::Failed(reason).into()).await;
     }
 
     /// Records what was queued before the channel closed; later emits get `SinkClosed`.
-    async fn drain(&self, events: &mut mpsc::UnboundedReceiver<ProviderEvent>) {
+    async fn drain(&self, events: &mut mpsc::UnboundedReceiver<Queued>) {
         events.close();
         while let Ok(event) = events.try_recv() {
             self.record(event).await;
@@ -439,7 +483,7 @@ impl Recorder {
 async fn drive(
     mut recorder: Recorder,
     mut worker: JoinHandle<Result<(), ProviderError>>,
-    mut events: mpsc::UnboundedReceiver<ProviderEvent>,
+    mut events: mpsc::UnboundedReceiver<Queued>,
 ) {
     let mut open = true;
     let outcome = loop {
@@ -451,7 +495,9 @@ async fn drive(
                 recorder.drain(&mut events).await;
                 match outcome {
                     // A block signal must turn the route off even while shutting down.
-                    Ok(Err(ProviderError::Blocked { .. })) => recorder.record_outcome(outcome).await,
+                    Ok(Err(
+                        ProviderError::Blocked { .. } | ProviderError::BlockedWithNote { .. },
+                    )) => recorder.record_outcome(outcome).await,
                     Err(err) if err.is_panic() => tracing::error!(%err, "agent adapter panicked"),
                     _ => {}
                 }

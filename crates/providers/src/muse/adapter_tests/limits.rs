@@ -77,7 +77,7 @@ async fn approval_counts_only_nonempty_labels_and_rejects_seventeen() {
 }
 
 #[tokio::test]
-async fn first_warning_blocks_before_gap_fetch_and_is_acknowledged_once() {
+async fn first_warning_is_recorded_before_the_cursor_and_acknowledged_once() {
     let rig = Rig::new("").await;
     let path = ledger_path(rig.home.path());
     let ledger = Ledger::open(&path).unwrap();
@@ -98,6 +98,10 @@ async fn first_warning_blocks_before_gap_fetch_and_is_acknowledged_once() {
         .run(|path, b| match path {
             "/approvals" => normal(path, b),
             "/chat/history?limit=1" => (200, history(json!([push]))),
+            "/chat/history?limit=30" => (
+                200,
+                history(json!([{"seq":2,"event_name":"message.user"}, push])),
+            ),
             _ => panic!("unexpected request after warning: {path}"),
         })
         .await;

@@ -96,3 +96,51 @@ fn v3_index_collision_rolls_back_schema_and_preserves_v2_tasks() {
     let upgraded = Ledger::open(&path).unwrap();
     assert_eq!(upgraded.task(&old.id).unwrap(), Some(old));
 }
+
+#[test]
+fn v3_ledger_gains_keys_without_touching_its_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(&format!(
+        "{SCHEMA_V1}{SCHEMA_V2}{}{V1_ROWS} PRAGMA user_version=3;",
+        inbox::SCHEMA
+    ))
+    .unwrap();
+    insert_task(&conn, "alpha", "맛집 찾아줘").unwrap();
+    let rows = |conn: &Connection| -> Vec<String> {
+        conn.prepare(&format!(
+            "SELECT json_array(rowid, {TASK_COLUMNS}) FROM tasks
+             UNION ALL SELECT json_array(seq, task_id, kind, text, ts_ms) FROM events"
+        ))
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+    };
+    let before = rows(&conn);
+    drop(conn);
+
+    let ledger = Ledger::open(&path).unwrap();
+    assert_eq!(rows(&ledger.lock()), before);
+    let unkeyed: i64 = ledger
+        .lock()
+        .query_row(
+            "SELECT count(*) FROM tasks WHERE idempotency_key IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(unkeyed, 2);
+    let route = (Transport::Local, None);
+    let ask = |key| ledger.submit_once("alpha", route, "맛집 찾아줘", Some(key));
+    let first = ask("k").unwrap();
+    assert!(!first.existing);
+    assert!(ask("k").unwrap().existing);
+    // The database itself refuses a second row, whoever writes it.
+    let other = ask("other").unwrap().task;
+    let duplicate = idempotency::assign(&ledger.lock(), &other.id, "k");
+    assert!(matches!(duplicate, Err(Error::Ledger(_))));
+    assert_eq!(ledger.task(&first.task.id).unwrap(), Some(first.task));
+}

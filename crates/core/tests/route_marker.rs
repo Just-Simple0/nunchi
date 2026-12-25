@@ -324,6 +324,9 @@ async fn login_block_without_a_daemon_falls_back_to_a_marker() {
         let home = dir.path();
         drop(start(home));
         let db = refuse(home);
+        let version: u32 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
         if broken {
             db.pragma_update(None, "user_version", 99).unwrap();
         }
@@ -332,7 +335,7 @@ async fn login_block_without_a_daemon_falls_back_to_a_marker() {
             let source = block_login(home, agent, reason).await.unwrap();
             assert_eq!(source, BlockSource::Marker);
         }
-        db.pragma_update(None, "user_version", 3).unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
         accept(&db);
         let hub = start(home);
         assert_eq!(block(&hub, "demo").await.unwrap().reason, "warning; banned");

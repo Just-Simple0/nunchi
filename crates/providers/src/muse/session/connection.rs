@@ -60,6 +60,16 @@ impl Session {
     }
 }
 
+impl Rpc<'_> {
+    /// Opens a new connection if a failed request closed the last one.
+    pub async fn reconnect(&mut self, events: &mut TaskEvents<'_>) -> Result<(), ProviderError> {
+        if !self.gateway.is_open() {
+            self.gateway = open(self.tokens, self.session, events).await??;
+        }
+        Ok(())
+    }
+}
+
 pub(in crate::muse) async fn check_route(sink: &EventSink) -> Result<(), MuseError> {
     if !sink
         .state()
@@ -122,14 +132,15 @@ async fn open(
     };
     if pin != Some(remote) {
         let hex: String = remote.iter().map(|b| format!("{b:02x}")).collect();
-        if let Some(old) = stored {
-            events.emit(ProviderEvent::Progress(format!(
-                "서버 키 회전 {}→{}",
-                &old[..16],
-                &hex[..16]
-            )))?;
+        match stored {
+            Some(old) => {
+                let rotation = format!("서버 키 회전 {}→{}", &old[..16], &hex[..16]);
+                events
+                    .emit_with_state(ProviderEvent::Progress(rotation), &key, &hex)
+                    .await?;
+            }
+            None => sink.state().set(&key, &hex).await?,
         }
-        sink.state().set(&key, &hex).await?;
     }
     Ok(Ok(gateway))
 }

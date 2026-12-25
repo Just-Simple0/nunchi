@@ -127,3 +127,64 @@ async fn accepted_emits_are_recorded_and_later_ones_get_sink_closed() {
     assert_eq!(history[2].0, EventKind::Failed);
     assert_eq!(hub.task(&task.id).await.unwrap().state, TaskState::Failed);
 }
+
+/// Moves its cursor together with the event that tells about it.
+struct Joint;
+
+#[async_trait]
+impl Provider for Joint {
+    fn id(&self) -> &str {
+        "joint"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        capabilities()
+    }
+
+    async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        sink.emit(ProviderEvent::Delivered)?;
+        let moved = ProviderEvent::Progress(format!("moved to {}", task.prompt));
+        sink.emit_with_state(moved, "cursor", &task.prompt).await?;
+        let stored = sink.state().get("cursor").await?;
+        sink.emit(ProviderEvent::Reply(stored.unwrap_or_default()))
+    }
+}
+
+#[tokio::test]
+async fn an_event_and_its_state_are_stored_together_or_not_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let hub = Hub::new(Ledger::open(&path).unwrap(), vec![Arc::new(Joint)]).unwrap();
+    assert_eq!(reply(&hub, "joint", "1").await, "1");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let cursor = || {
+        Ledger::open(&path)
+            .unwrap()
+            .provider_state("joint", "cursor")
+    };
+    for (table, condition) in [
+        ("events", "NEW.text LIKE 'moved to%'"),
+        ("provider_state", "NEW.key = 'cursor'"),
+    ] {
+        db.execute_batch(&format!(
+            "CREATE TRIGGER refuse BEFORE INSERT ON {table} WHEN {condition}
+             BEGIN SELECT RAISE(ABORT,'refused'); END;"
+        ))
+        .unwrap();
+        let task = hub.submit("joint", "2").await.unwrap();
+        let done = hub.wait(&task.id, Duration::from_secs(10)).await.unwrap();
+        assert_eq!(done.state, TaskState::Failed, "{table}");
+        assert!(done.error.unwrap().contains("refused"), "{table}");
+        assert_eq!(cursor().unwrap().as_deref(), Some("1"), "{table}");
+        db.execute_batch("DROP TRIGGER refuse").unwrap();
+    }
+    let moves = hub
+        .history(&HistoryQuery {
+            search: Some("moved to".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(moves.len(), 1, "{moves:?}");
+}

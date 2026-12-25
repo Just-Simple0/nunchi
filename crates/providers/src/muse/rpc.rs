@@ -32,6 +32,7 @@ impl Rpc<'_> {
         body: &[u8],
     ) -> Result<Value, MuseError> {
         let path = format!("{}{query}", route.path);
+        self.gateway.written = false;
         timeout(Duration::from_secs(40), async {
             let mut woke = false;
             loop {
