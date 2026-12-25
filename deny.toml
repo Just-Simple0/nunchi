@@ -1,0 +1,24 @@
+# cargo-deny settings, used by .github/workflows/audit.yml.
+
+[advisories]
+# Vulnerabilities always fail. The workflow lowers unmaintained and unsound to
+# warnings, so "all" reports them for transitive crates without a red build.
+unmaintained = "all"
+unsound = "all"
+yanked = "warn"
+
+[licenses]
+# Only what the current Cargo.lock needs. Add a licence after reading its terms.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
