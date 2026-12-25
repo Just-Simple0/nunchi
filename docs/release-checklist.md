@@ -5,17 +5,17 @@
 ## 1. 코드
 | 확인 | 방법 | 최근 결과 |
 |---|---|---|
-| 네 게이트 통과 | `cargo fmt --all --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings`, `cargo build --workspace --locked`, `cargo test --workspace --locked` | 배포할 커밋에서 다시 확인 |
-| `main`의 CI 통과 | GitHub Actions `rust` | 배포할 커밋에서 다시 확인 |
-| 외부 라이브러리의 알려진 취약점 | `Cargo.lock`과 Dots 브리지의 `installed.txt`를 OSV에 조회. 취약점이 있는 옛 버전도 넣어 검사가 동작하는지 함께 확인 | 2026-12-25: Rust 348개, Python 63개에서 0건. `dots-bridge` 자체는 이 방법으로 확인하지 못함 |
-| 옮긴 코드의 출처와 고지 | `THIRD_PARTY_NOTICES.md` | 배포할 커밋에서 다시 확인 |
+| 네 게이트 통과 | `cargo fmt --all --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings`, `cargo build --workspace --locked`, `cargo test --workspace --locked` | 2026-12-25 `e03cf98`: 통과(테스트 471건) |
+| `main`의 CI 통과 | GitHub Actions `rust` | 2026-12-25 `e03cf98`: 통과 |
+| 외부 라이브러리의 알려진 취약점 | `Cargo.lock`과 Dots 브리지의 `installed.txt`를 OSV에 조회. 취약점이 있는 옛 버전도 넣어 검사가 동작하는지 함께 확인 | 2026-12-25 `e03cf98`: Rust 351개, Python 63개에서 0건. `dots-bridge` 자체는 이 방법으로 확인하지 못함 |
+| 옮긴 코드의 출처와 고지 | `THIRD_PARTY_NOTICES.md` | 2026-12-25 `e03cf98`: oheasy, openpickle, dots-bridge, htmx 항목이 있음 |
 
 ## 2. 시크릿
 | 확인 | 방법 | 최근 결과 |
 |---|---|---|
 | 형식이 알려진 토큰 | 저장소의 모든 기록, 운영 로그·설정·원장을 형식으로 검색 | 2026-12-25: 0건 |
-| nunchi가 만든 토큰과 키(형식 없음) | Keychain의 값과 비교하고 항목 이름과 개수만 출력 | 아직 |
-| 파일 권한 | 홈 `0700`, 설정·로그·원장 `0600` | 2026-12-25: 설치된 `d583755`는 원장이 `0644`. `921fdf8`부터 데몬이 `0600`으로 바꿔 |
+| nunchi가 만든 토큰과 키(형식 없음) | Keychain의 값과 비교하고 항목 이름과 개수만 출력. 심어 둔 가짜 값이 잡히는지도 확인 | 2026-12-25: nunchi 홈, 로그, 원장, 저장소의 모든 기록에서 0건. 붙여 넣은 Muse 쿠키가 저장소 밖 도구의 파일 1개에 남아 있어 휴지통으로 옮김(비우기는 사람이). 쿠키를 붙여 넣는 도구가 내용을 저장하는지 확인해 |
+| 파일 권한 | 홈 `0700`, 설정·로그·원장 `0600` | 2026-12-25 `e03cf98`: 운영 원장과 부속 파일이 `0600` |
 
 ## 3. 장애 격리
 자동 테스트가 지켜. 비서 하나가 멈추거나 이벤트를 쏟아낼 때, 데몬이나 inbox serve가 강제로 죽을 때, 경로 하나가 꺼졌을 때 나머지가 동작해야 해
@@ -24,7 +24,7 @@
 ## 4. 서명과 Keychain
 | 확인 | 방법 | 최근 결과 |
 |---|---|---|
-| 서명한 빌드의 Keychain 읽기·쓰기 | 임시 홈과 시험용 항목으로 확인. 운영 항목은 쓰지 않아 | 아직. 지금 설치본은 정식 서명이 없어(ad-hoc) |
+| 서명한 빌드의 Keychain 읽기·쓰기 | 임시 홈과 시험용 항목으로 확인. 운영 항목은 쓰지 않아 | 2026-12-25 `e03cf98`: Apple Development 인증서와 hardened runtime으로 서명해 만들기, 읽기, 교체, 삭제 통과. 서명 없는 빌드와 서로의 항목도 읽음. 운영 설치본은 서명 없는 빌드(ad-hoc) |
 
 공증(notarization)과 공개 배포는 이번 범위가 아니야.
 
@@ -41,9 +41,9 @@
 ## 6. 설치한 뒤
 | 확인 | 최근 결과 |
 |---|---|
-| 다시 로그인한 뒤 모든 프로세스가 저절로 뜸(#47) | 아직 |
-| 쓰는 비서마다 실계정 왕복 한 번 | 배포할 때 확인 |
-| 공개한 경로가 필요한 것뿐인지 사람이 확인(`tailscale funnel status`) | 배포할 때 확인 |
+| 다시 로그인한 뒤 모든 프로세스가 저절로 뜸(#47) | 2026-12-25: 재부팅 뒤 로그인하자 4개 모두 저절로 시작(`d583755`). `e03cf98`까지 자동 실행 코드는 그대로 |
+| 쓰는 비서마다 실계정 왕복 한 번 | 2026-12-25 `e03cf98`: Muse 통과. Pickle, Duet, Dots는 아직(Funnel을 닫아 둬서 답을 받을 수 없음. 열 때 확인) |
+| 공개한 경로가 필요한 것뿐인지 사람이 확인(`tailscale funnel status`) | 2026-12-25: 공개한 경로 없음 |
 
 ## 사람이 직접 하는 일
 경로 다시 켜기(`nunchi route enable`), `nunchi service uninstall`, Funnel 열고 닫기, 운영 키 교체, 승인 답변.
