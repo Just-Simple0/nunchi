@@ -21,6 +21,8 @@ struct Fake {
     /// Jobs whose label contains this never start.
     dead: Option<&'static str>,
     refuse_bootstrap: Option<&'static str>,
+    /// Jobs that end up loaded although their bootstrap reports a failure.
+    misreport_bootstrap: Option<&'static str>,
     refuse_bootout: Option<&'static str>,
 }
 
@@ -64,6 +66,7 @@ impl Host for Fake {
         ensure!(!hit(self.refuse_bootstrap, label), "refused");
         self.loaded.borrow_mut().insert(label.to_owned());
         self.start(label);
+        ensure!(!hit(self.misreport_bootstrap, label), "misreported");
         Ok(())
     }
     fn bootout(&self, label: &str) -> anyhow::Result<()> {
@@ -361,6 +364,63 @@ fn failed_fresh_install_removes_what_it_created() {
 }
 
 #[test]
+fn job_that_is_loaded_although_its_bootstrap_failed_is_left_running() {
+    // launchd reports the same whether this run loaded the job or someone else just did.
+    for had_plist in [false, true] {
+        let mut rig = Rig::new();
+        if had_plist {
+            rig.install(&["pickle"]).unwrap();
+            rig.fake.loaded.borrow_mut().clear();
+            rig.fake.take_calls();
+        }
+        rig.fake.misreport_bootstrap = Some("inbox.pickle");
+        let err = format!("{:#}", rig.install(&["pickle"]).unwrap_err());
+        assert_eq!(
+            rig.fake.take_calls(),
+            [
+                "bootstrap dev.nunchi.daemon",
+                "bootstrap dev.nunchi.inbox.pickle",
+                "bootout dev.nunchi.daemon"
+            ]
+        );
+        let service = rig.service();
+        let pickle = Job::Inbox("pickle".into());
+        let label = service.label(&pickle);
+        assert_eq!(*rig.fake.loaded.borrow(), BTreeSet::from([label.clone()]));
+        assert!(err.contains(&format!("{label} is loaded")), "{err}");
+        // The job still needs its plist and the binary, and a later install takes it over.
+        assert!(service.plist_path(&pickle).exists());
+        assert!(service.binary().exists());
+        rig.fake.misreport_bootstrap = None;
+        rig.install(&["pickle"]).unwrap();
+        assert!(rig.service().status().unwrap());
+    }
+}
+
+#[test]
+fn rolled_back_install_says_so_and_points_to_the_funnel() {
+    let advice = "tailscale funnel status";
+    for (dead, refuse_bootstrap) in [(Some("inbox.pickle"), None), (None, Some("inbox.pickle"))] {
+        let mut rig = Rig::new();
+        rig.fake.dead = dead;
+        rig.fake.refuse_bootstrap = refuse_bootstrap;
+        let err = format!("{:#}", rig.install(&["pickle"]).unwrap_err());
+        assert!(err.contains("rolled back"), "{err}");
+        assert!(err.contains(advice), "{err}");
+        assert!(err.contains(&rig.service().label(&Job::Daemon)), "{err}");
+    }
+    // Nothing was added, and launchd still holds every port.
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    rig.fake.dead = Some("daemon");
+    let err = format!("{:#}", rig.install(&["pickle"]).unwrap_err());
+    assert!(
+        !err.contains("rolled back") && !err.contains(advice),
+        "{err}"
+    );
+}
+
+#[test]
 fn failed_update_removes_only_the_added_job() {
     let mut rig = Rig::new();
     rig.install(&["duet"]).unwrap();
@@ -408,6 +468,30 @@ fn rollback_that_cannot_unload_keeps_the_files_of_the_job() {
 }
 
 #[test]
+fn rollback_names_each_job_it_could_not_stop_once() {
+    let mut rig = Rig::new();
+    rig.fake.dead = Some("inbox.pickle");
+    for (refuse_bootout, left) in [
+        ("dev.nunchi", vec![Job::Daemon, Job::Inbox("pickle".into())]),
+        ("inbox.pickle", vec![Job::Inbox("pickle".into())]),
+    ] {
+        rig.fake.refuse_bootout = Some(refuse_bootout);
+        let err = format!("{:#}", rig.install(&["pickle"]).unwrap_err());
+        let service = rig.service();
+        for job in &left {
+            let label = service.label(job);
+            assert_eq!(err.matches(&label).count(), 1, "{err}");
+            assert!(err.contains(&format!("could not stop {label}")), "{err}");
+        }
+        // Only the second run stops anything.
+        assert_eq!(err.contains("rolled back"), left.len() == 1, "{err}");
+        assert!(!err.contains("no job"), "{err}");
+        assert!(err.contains("tailscale funnel status"), "{err}");
+        rig.fake.loaded.borrow_mut().clear();
+    }
+}
+
+#[test]
 fn uninstall_keeps_a_job_that_did_not_stop_and_can_run_again() {
     let mut rig = Rig::new();
     rig.install(&["pickle", "duet"]).unwrap();
@@ -427,6 +511,40 @@ fn uninstall_keeps_a_job_that_did_not_stop_and_can_run_again() {
         assert!(!rig.service().binary().exists());
         assert!(rig.fake.home.join("config.toml").exists());
     }
+}
+
+#[test]
+fn uninstall_refuses_a_piped_confirmation_and_changes_nothing() {
+    const SENTINEL: &str = "NUNCHI_SERVICE_PIPED_CHILD";
+    if std::env::var_os(SENTINEL).is_some() {
+        let rig = Rig::new();
+        rig.install(&["pickle"]).unwrap();
+        rig.fake.take_calls();
+        let loaded = rig.fake.loaded.borrow().clone();
+        let before = rig.snapshot();
+        // `main` turns every error into exit code 1.
+        let err = execute(Command::Uninstall, &rig.service()).unwrap_err();
+        assert!(err.to_string().contains("interactive terminal"), "{err}");
+        assert_eq!(rig.fake.take_calls(), [""; 0]);
+        assert_eq!(*rig.fake.loaded.borrow(), loaded);
+        assert!(rig.snapshot() == before);
+        return;
+    }
+    // The answer is there to read, so only the terminal check can refuse it.
+    let (stdin, mut answer) = std::io::pipe().unwrap();
+    std::io::Write::write_all(&mut answer, b"yes\n").unwrap();
+    drop(answer);
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .env(SENTINEL, "1")
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .stdin(stdin)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && stdout.contains(" 1 passed"),
+        "{stdout}"
+    );
 }
 
 #[test]

@@ -33,6 +33,8 @@ struct Created {
     binary: bool,
     plists: Vec<Job>,
     loaded: Vec<Job>,
+    /// Its bootstrap failed. If it is loaded all the same, someone else may have loaded it.
+    refused: Option<Job>,
 }
 
 impl Service<'_> {
@@ -170,13 +172,14 @@ impl Service<'_> {
                 created.plists.push(planned.job.clone());
                 crate::write_private(&path, &planned.plist)?;
             }
-            created.loaded.push(planned.job.clone());
-            self.host.bootstrap(&path).with_context(|| {
-                format!(
+            if let Err(err) = self.host.bootstrap(&path) {
+                created.refused = Some(planned.job.clone());
+                return Err(err.context(format!(
                     "loading {} (is nunchi allowed in System Settings > General > Login Items?)",
                     planned.label
-                )
-            })?;
+                )));
+            }
+            created.loaded.push(planned.job.clone());
         }
         let ready = self.host.wait(RESTART_LIMIT, &mut || {
             let mut waiting = Vec::new();
@@ -220,25 +223,69 @@ impl Service<'_> {
     }
 
     /// Undoes what a failed install added and returns why it failed.
-    fn roll_back(&self, created: Created, mut cause: anyhow::Error) -> anyhow::Error {
-        let mut stuck = BTreeSet::new();
+    fn roll_back(&self, created: Created, cause: anyhow::Error) -> anyhow::Error {
+        let attempted = !created.loaded.is_empty() || created.refused.is_some();
+        let mut notes = Vec::new();
+        let mut stopped = Vec::new();
+        // Jobs that are or may be loaded still need their files.
+        let mut kept = BTreeSet::new();
         for job in created.loaded {
-            if let Err(err) = self.unload(&job) {
-                cause = cause.context(format!("cleaning up: {err:#}"));
-                stuck.insert(job);
+            match self.unload(&job) {
+                Ok(()) => stopped.push(self.label(&job)),
+                Err(err) => {
+                    notes.push(format!(
+                        "could not stop {} ({err:#}), so treat it as still loaded: check `nunchi \
+                         service status`, then install again or uninstall",
+                        self.label(&job)
+                    ));
+                    kept.insert(job);
+                }
             }
         }
-        for job in created.plists.iter().filter(|job| !stuck.contains(job)) {
+        if let Some(job) = created.refused {
+            let label = self.label(&job);
+            match self.host.loaded(&label) {
+                Ok(false) => {}
+                Ok(true) => {
+                    notes.push(format!(
+                        "{label} is loaded although loading it failed, so something else may have \
+                         started it and it was left running: check `nunchi service status`, then \
+                         install again or uninstall"
+                    ));
+                    kept.insert(job);
+                }
+                Err(err) => {
+                    notes.push(format!("cleaning up: {err:#}"));
+                    kept.insert(job);
+                }
+            }
+        }
+        for job in created.plists.iter().filter(|job| !kept.contains(job)) {
             if let Err(err) = self.remove_files(job) {
-                cause = cause.context(format!("cleaning up: {err:#}"));
+                notes.push(format!("cleaning up: {err:#}"));
             }
         }
         if created.binary
-            && stuck.is_empty()
+            && kept.is_empty()
             && let Err(err) = self.remove_binary()
         {
-            cause = cause.context(format!("cleaning up: {err:#}"));
+            notes.push(format!("cleaning up: {err:#}"));
         }
-        cause
+        if attempted {
+            if !stopped.is_empty() {
+                notes.push(format!("rolled back: stopped {}", stopped.join(", ")));
+            } else if kept.is_empty() {
+                notes.push("rolled back: this run had not started anything yet".to_owned());
+            }
+            notes.push(
+                "any process can take the port of an agent that is not running, so check \
+                 `tailscale funnel status` and close the Funnel paths to it"
+                    .to_owned(),
+            );
+        }
+        if notes.is_empty() {
+            return cause;
+        }
+        cause.context(notes.join("; "))
     }
 }
