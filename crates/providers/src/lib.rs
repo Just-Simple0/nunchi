@@ -96,11 +96,12 @@ pub fn server(agent: &str) -> Option<Server> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoginError {
+    /// Does not name what was typed: it may be a pasted token.
     #[error(
-        "unsupported: agent `{0}` has no login command; for the slack transport run \
-         `nunchi login slack`"
+        "unsupported: only `pickle`, `muse` and `slack` have a login; `slack` is for every agent \
+         with the slack transport"
     )]
-    Unsupported(String),
+    Unsupported,
     #[error(transparent)]
     Usage(#[from] clap::Error),
     #[error("{0}")]
@@ -115,16 +116,25 @@ pub async fn login(agent: &str, args: &[String], home: &Path) -> Result<(), Logi
         "pickle" => pickle::login::login(args, home).await,
         "muse" => muse::login::login(args, home).await,
         "slack" => slack::login::login(args, home).await,
-        _ => Err(LoginError::Unsupported(agent.to_owned())),
+        _ => Err(LoginError::Unsupported),
     }
 }
 
 pub async fn logout(agent: &str, home: &Path) -> Result<(), LoginError> {
+    logout_with(agent, home, Arc::new(keychain::Keychain)).await
+}
+
+/// `slack_store` holds the Slack bot token; a test passes its own.
+async fn logout_with(
+    agent: &str,
+    home: &Path,
+    slack_store: Arc<dyn keychain::SecretStore>,
+) -> Result<(), LoginError> {
     match agent {
         "pickle" => pickle::login::logout(home).await,
         "muse" => muse::login::logout(home).await,
-        "slack" => slack::login::logout(home).await,
-        _ => Err(LoginError::Unsupported(agent.to_owned())),
+        "slack" => slack::login::logout_from(slack_store, home).await,
+        _ => Err(LoginError::Unsupported),
     }
 }
 
