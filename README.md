@@ -9,7 +9,7 @@
 ## 먼저 알아 둘 것
 - **약관 위험:** Muse의 비공개 경로는 Meta 약관이 금지하는 자동 접근에 해당해서 계정이 제한되거나 정지될 수 있어. Pickle의 비공개 경로도 약관이 금지하고, 2026-12-19부터 새 로그인이 막혀 있어. 본인 계정의 위험을 감수할 때만 써.
 - **공개 주소:** Pickle, Duet, Dots의 공식 경로는 이 Mac의 일부 주소를 인터넷에 열어야 해. 열고 닫는 건 네가 직접 해.
-- **기록:** 맡긴 글과 답은 암호화하지 않고 저장해. 파일은 너만 읽을 수 있지만, nunchi를 MCP로 연결한 에이전트도 기록을 읽을 수 있어. Muse 앱에서 따로 나눈 대화의 답이 함께 저장될 수도 있어([#67](https://github.com/Just-Simple0/nunchi/issues/67)).
+- **기록:** 맡긴 글과 답은 암호화하지 않고 저장해. 파일은 너만 읽을 수 있지만, nunchi를 MCP로 연결한 에이전트는 기록을 읽고 비서에게 일을 맡길 수 있어. Slack 경로를 쓰면 맡긴 글과 답이 Slack에도 남아서 채널 구성원이 볼 수 있어. Muse 앱에서 따로 나눈 대화의 답이 함께 저장될 수도 있어([#67](https://github.com/Just-Simple0/nunchi/issues/67)).
 - **범위:** 혼자 쓰는 macOS만 생각하고 만들었어. 미리 빌드한 파일은 배포하지 않고, 직접 빌드한 파일은 정식 서명이 없어.
 
 ## 빌드
@@ -21,7 +21,7 @@ cd nunchi
 cargo build --release --locked -p nunchi-cli
 ```
 
-실행 파일은 `target/release/nunchi`야.
+실행 파일은 `target/release/nunchi`야. 아래 시험에 쓰는 터미널 말고 다른 곳에서는 `nunchi` 대신 이 파일의 전체 경로를 써.
 
 ## 5분 만에 써 보기
 계정 없이 내장 `echo`로 시험해. 임시 폴더를 쓰니 실제 설정에 영향이 없어. 저장소 루트에서 실행해.
@@ -43,19 +43,19 @@ unset NUNCHI_HOME
 ```
 
 ## 비서 연결하기
-설정은 `~/.nunchi/config.toml`에 써. 파일이 없으면 `echo`만 떠. 비서마다 경로를 하나 고르고, 설정을 바꾸면 데몬을 다시 시작해.
+설정은 `~/.nunchi/config.toml`에 써. 파일이 없으면 `echo`만 떠. 비서마다 경로를 하나 고르고, 설정을 바꾸면 데몬을 다시 시작해. 공식 경로는 그 비서의 서버(`serve`)도 함께 다시 시작해야 해. `nunchi service`로 켰다면 같은 `install` 명령을 다시 실행하면 돼. 포트를 바꿀 때는 [pickle-inbox.md](docs/providers/pickle-inbox.md)를 먼저 봐.
 
 | 비서 | 경로 | 준비할 것 | 답이 오는 때 | 문서 |
 |---|---|---|---|---|
-| Pickle | 공식(inbox) | 공개 주소, 예약 작업 | 5분마다 가져가 | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
+| Pickle | 공식(inbox) | 공개 주소, 예약 작업 | 예약 작업이 가져갈 때(가장 짧게 5분마다). 하루 사용량을 다 쓰면 다음 날까지 늦어질 수 있어 | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
 | Duet | 공식(inbox) | 공개 주소, 커넥터 | Duet의 예약에 맞춰(지금은 매시 한 번) | [duet.md](docs/providers/duet.md) |
 | Dots | 공식(브리지) | 공개 주소, Python 3.11 이상, 플러그인 | 보내면 바로 알려 줘. 구독이 만료되면 다시 부탁해야 해 | [dots.md](docs/providers/dots.md) |
-| Muse | 비공개 | 브라우저 쿠키로 로그인 | 보내면 바로 | [muse.md](docs/providers/muse.md) |
+| Muse | 비공개 | 브라우저 쿠키로 로그인 | 보내면 바로 시작해. 짧은 답도 1분쯤 걸려 | [muse.md](docs/providers/muse.md) |
 | 네 비서 모두 | Slack | Slack 봇, 비서마다 전용 채널 | 멘션이면 바로, 아니면 비서가 채널을 확인할 때 | [slack.md](docs/providers/slack.md) |
 
 Pickle의 비공개 경로는 [pickle.md](docs/providers/pickle.md)에 있지만 지금은 새로 로그인할 수 없어.
 
-비서가 계정 정지나 경고 신호를 보내면 nunchi가 그 경로를 끄고, 네가 확인한 뒤에만 다시 켜. 상태는 `nunchi route list`로 봐.
+Muse와 Pickle의 비공개 경로에서는 계정 정지나 경고로 보이는 신호를 받으면 nunchi가 그 경로를 끄고, 네가 확인한 뒤에만 다시 켜. 공식 경로와 Slack에는 이런 자동 차단이 없으니 비서 앱의 알림을 직접 확인해. 경로 상태는 데몬이 떠 있을 때 `nunchi route list`로 봐.
 
 ## MCP로 쓰기
 Claude Code에는 이렇게 등록해. 경로는 네 실행 파일의 절대 경로로 바꿔.
@@ -82,7 +82,7 @@ nunchi web
 한 번만 쓸 수 있는 로그인 주소가 나와. 이 Mac의 브라우저로 열어. 채팅, 작업 목록, 승인함, 검색이 있어. 자세한 건 [web.md](docs/web.md)를 봐.
 
 ## 로그인할 때 자동으로 켜기
-데몬과 공식 경로 서버를 macOS LaunchAgent로 등록해. 먼저 `config.toml`을 만들고, 터미널에서 켠 데몬은 꺼. 이름은 공식 경로를 쓰는 비서만 적어. Muse는 데몬 안에서 돌아서 적지 않아.
+데몬과 공식 경로 서버를 macOS LaunchAgent로 등록해. 먼저 각 문서대로 비서를 준비하고 `config.toml`을 만들어. 터미널에서 켠 데몬과 서버는 꺼. 이름은 공식 경로를 쓰는 비서만 적어. Muse는 데몬 안에서 돌아서 적지 않아.
 
 ```bash
 nunchi service install pickle duet dots
@@ -95,7 +95,7 @@ nunchi service status
 | 내용 | 위치 |
 |---|---|
 | 설정 | `~/.nunchi/config.toml` |
-| 작업과 답 | `~/.nunchi/ledger.db`. Dots의 메시지는 `~/.nunchi/dots/data`에도 남아 |
+| 작업과 답 | `~/.nunchi/ledger.db`. Dots의 메시지와 연결 정보는 `~/.nunchi/dots/data`에도 남아 |
 | 자동 실행 로그 | `~/.nunchi/logs` |
 | 로그인 값과 토큰 | macOS Keychain의 `nunchi` 항목 |
 
