@@ -121,7 +121,7 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
     timeQuestion(target);
     withdraw();
   }
-  if (target.id === "send-result") untickDone(target);
+  if (target.id === "send-result") dealWith(target);
   if (target.id === "agents") settleBoxes();
   if (target.id === "agent") {
     settle(target);
@@ -190,20 +190,37 @@ function settleBoxes() {
   document.querySelector("#composer button").disabled = !offered.length || (gone && !ticks.length);
 }
 
-/** Unticks who got the text, or may have, so that pressing again is only for the others. Only
- *  then is the server told that the answer was seen, and asks no more about them. */
-function untickDone(result) {
-  const done = [...result.querySelectorAll("[data-done]")].map((mark) => mark.dataset.done);
-  // One answer is announced more than once; after the first time none of them is ticked.
-  if (!ticks.some((agent) => done.includes(agent))) return;
-  ticks = ticks.filter((agent) => !done.includes(agent));
-  gone = false;
-  settleBoxes();
+/** Makes sure that pressing again unchanged does not reach anyone who got the text, or may
+ *  have: the sent text goes, or the ticks of those agents. Only then was the answer seen. */
+function dealWith(result) {
   const ack = result.querySelector("[data-ack]");
+  // htmx announces one answer more than once.
+  if (ack?.dataset.state) return;
+  const done = [...result.querySelectorAll("[data-done]")].map((mark) => mark.dataset.done);
+  const left = ticks.filter((agent) => !done.includes(agent));
+  if (left.length < ticks.length) {
+    ticks = left;
+    gone = false;
+    settleBoxes();
+  }
   if (!ack) return;
+  const prompt = document.getElementById("prompt");
+  // It went to everyone. Whatever was typed while the request was on its way stays.
+  if (!done.length && prompt.value === sentText) prompt.value = "";
+  ack.dataset.state = "held";
+  acknowledge();
+}
+
+/** Tells the server that the answer on this page was seen, so that it asks no more about the
+ *  same words. Held while nobody is looking, and again if the request fails, until the next
+ *  return to the tab. Replaced by another answer before that, the server just asks once more. */
+function acknowledge() {
+  const ack = document.querySelector("[data-ack]");
+  if (ack?.dataset.state !== "held" || document.hidden || typeof htmx === "undefined") return;
+  ack.dataset.state = "sending";
   // htmx itself gets to new markup only later.
   htmx.process(ack);
-  htmx.trigger(ack, "nunchi-unticked");
+  htmx.trigger(ack, "nunchi-seen");
 }
 
 /** Says beside the button what there is to know about the assistants, if anything. */
@@ -361,8 +378,8 @@ document.addEventListener("submit", (event) => {
 document.addEventListener("htmx:beforeRequest", (event) => {
   const { elt: element, xhr } = event.detail;
   xhr.sent = ++requests;
-  // Neither a poll nor an acknowledgement goes out while nobody is looking.
-  if (element.matches("[data-poll], [data-ack]") && document.hidden) event.preventDefault();
+  // No poll goes out while nobody is looking.
+  if (element.hasAttribute("data-poll") && document.hidden) event.preventDefault();
   if (element.id === "composer") {
     const nobody = document.getElementById("agents") && !ticks.length;
     if (nobody) say("choose");
@@ -465,6 +482,7 @@ document.addEventListener("htmx:afterRequest", ({ detail }) => {
     else if (status && status !== 200) complain(t("못_보냈어.", "Not sent."));
     return;
   }
+  if (element.hasAttribute("data-ack")) element.dataset.state = status === 204 ? "done" : "held";
   // Only the polled regions say how the server and the daemon are.
   if (!status || !element.hasAttribute("data-poll")) return;
   // The latest answer for the log decides: what was read, or a notice saying it was not.
@@ -494,9 +512,6 @@ function recall(read) {
 }
 
 document.addEventListener("sent", () => {
-  const prompt = document.getElementById("prompt");
-  // Keep whatever was typed while the request was on its way.
-  if (prompt.value === sentText) prompt.value = "";
   toBottom();
   htmx.trigger("#live", "refresh");
 });
@@ -521,16 +536,19 @@ document.addEventListener("keydown", (event) => {
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
   writeElapsed();
-  for (const element of document.querySelectorAll("[data-poll], [data-ack]")) {
+  for (const element of document.querySelectorAll("[data-poll]")) {
     htmx.trigger(element, "refresh");
   }
-  // One held back while nobody was looking: `untickDone` has been there already.
-  const ack = document.querySelector("#send-result [data-ack]");
-  if (ack) htmx.trigger(ack, "nunchi-unticked");
+  acknowledge();
   refreshPicker();
 });
 
 writeTimes(document);
+// A page that arrives with its answer passed a reply on. Its form is only for those who did
+// not get it, so there is nothing to deal with first.
+const arrived = document.querySelector("[data-ack]");
+if (arrived) arrived.dataset.state = "held";
+acknowledge();
 setInterval(refreshPicker, 3_000);
 if (document.querySelector("[data-overview]")) {
   setInterval(() => {

@@ -10,6 +10,7 @@ use reqwest::{Response, header};
 
 use super::harness::{Daemon, HOSTILE, Web, freeze, jump, leap, unanswering};
 use super::rooms::{post, start};
+use super::several::only_the_script_says_it_was_seen;
 use crate::Lang;
 use crate::send::{MAX_PROMPT_CHARS, lock};
 
@@ -107,6 +108,7 @@ async fn what_is_sent_is_the_preview_and_both_tasks_link_to_each_other() {
 
         let done = text(submit(&web, &path(&source), &fields).await, 200).await;
         assert_eq!(done.matches("/task?id=").count(), 3, "{done}");
+        only_the_script_says_it_was_seen(&done);
         let tasks = daemon.tasks().await;
         assert_eq!(tasks.len(), 3);
         for sent in &tasks[..2] {

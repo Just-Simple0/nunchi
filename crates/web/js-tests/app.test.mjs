@@ -129,7 +129,7 @@ class Element {
 }
 
 /** A chat page with the script running in it. */
-function page(lang = "ko", overview = false, { loaded = true, room = false, passing = false } = {}) {
+function page(lang = "ko", overview = false, { loaded = true, room = false, passing = false, arrived = false, hidden = false } = {}) {
   const button = new Element("button", { type: "submit" });
   const result = new Element("div", { id: "send-result" });
   const prompt = new Element("textarea", { id: "prompt" });
@@ -154,6 +154,8 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
     );
   }
 
+  if (arrived) body.append(new Element("span", { "data-ack": "f" }));
+
   const listeners = new Map();
   const frames = [];
   const triggered = [];
@@ -162,7 +164,7 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
   const listen = (type, listener) =>
     listeners.set(type, [...(listeners.get(type) ?? []), listener]);
   const document = {
-    hidden: false,
+    hidden,
     documentElement: { lang, style: { setProperty() {} }, scrollHeight: 0 },
     addEventListener: listen,
     getElementById: (id) => body.querySelector("#" + id),
@@ -210,6 +212,14 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
     clock.now = at;
     paint();
   };
+  /** The answer that says a task went, with the agents to untick where only some got it. */
+  const went = (...marks) => {
+    const ack = new Element("span", { "data-ack": "f" });
+    result.replaceChildren(...marks.map((agent) => new Element("span", { "data-done": agent })), ack);
+    // htmx announces it again for the form id that comes with it.
+    for (let n = 0; n < 2; n += 1) emit("htmx:afterSwap", { detail: { target: result } });
+    return ack;
+  };
   /** A click made at `at` and handled now. Says whether a request went out. */
   const press = (at) => {
     const xhr = { status: 0, getResponseHeader: () => null };
@@ -241,7 +251,7 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
   const said = () => result.textContent.replaceAll("\u00a0", " ");
   return {
     button, result, composer, live, body, document, clock, triggered,
-    emit, paint, question, press, answer, poll, said, intervals,
+    emit, paint, question, went, press, answer, poll, said, intervals,
   };
 }
 
@@ -468,25 +478,6 @@ test("an answer overtaken by 'the daemon is off' does not say it is back", () =>
   assert.doesNotMatch(ui.said(), /아까/);
   ui.answer(ui.live, ui.poll(), 200);
   assert.match(ui.said(), /아까/);
-});
-
-test("the answer is acknowledged once the hidden tab is looked at", () => {
-  const ui = page();
-  const ack = new Element("span", { "data-ack": "f" });
-  ui.result.append(ack);
-  const request = () =>
-    ui.emit("htmx:beforeRequest", {
-      detail: { elt: ack, xhr: {}, requestConfig: { elt: ack } },
-      preventDefault() {
-        this.prevented = true;
-      },
-    }).prevented ?? false;
-  ui.document.hidden = true;
-  assert.equal(request(), true);
-  ui.document.hidden = false;
-  ui.emit("visibilitychange", {});
-  assert.ok(ui.triggered.some(([target, name]) => target === ack && name === "refresh"));
-  assert.equal(request(), false);
 });
 
 /** The picker of a chat page. New markup selects its first option, which chooses nobody. */
@@ -743,7 +734,7 @@ test("a choice the browser restored is not the reader's, a page that comes back 
 test("the choice stays after a send", () => {
   const ui = picking(["echo", "duet"], "duet");
   assert.ok(ui.press(1));
-  ui.emit("sent", {});
+  ui.went();
   assert.equal(ui.prompt.value, "");
   ui.refresh("echo", "duet", "muse");
   assert.equal(ui.picker.value, "duet");
@@ -780,7 +771,7 @@ test("a refresh and a send keep the reader's ticks and make no others", () => {
   assert.deepEqual(ui.now(), ["muse", "duet"], "a tick nobody made is not kept");
   assert.equal(ui.note(), "");
   assert.ok(ui.press(1));
-  ui.emit("sent", {});
+  ui.went();
   ui.refresh("duet", "muse");
   assert.deepEqual(ui.now(), ["duet", "muse"]);
   assert.deepEqual(ui.ways(), OPEN);
@@ -863,28 +854,100 @@ test("after a partial send only the ones that did not get it stay ticked", () =>
   assert.deepEqual(all.now(), ["echo", "duet"]);
 });
 
-test("after a partial send the answer is acknowledged once the boxes are unticked", () => {
-  const ui = ticking(["echo", "duet"], ["echo", "duet"]);
-  const answered = (...marks) => {
-    const ack = new Element("span", { "data-ack": "f" });
-    ui.triggered.length = 0;
-    ui.result.replaceChildren(
-      ...marks.map((agent) => new Element("span", { "data-done": agent })), ack);
-    ui.emit("htmx:afterSwap", { detail: { target: ui.result } });
-    return ack;
+/** What the page asked the server to take as seen, with what was still in it at that moment. */
+function acknowledged(ui) {
+  const seen = [];
+  const push = ui.triggered.push;
+  ui.triggered.push = (call) => {
+    if (call[1] === "nunchi-seen") seen.push([ui.prompt.value, ui.now?.() ?? null]);
+    return push.call(ui.triggered, call);
   };
-  const own = () => ui.triggered.splice(0).filter(([, name]) => name === "nunchi-unticked");
-  const ack = answered("echo");
-  assert.deepEqual(ui.now(), ["duet"]);
-  // htmx listens for the event only once it has seen the new element.
-  assert.deepEqual(ui.triggered, [[ack, "processed"], [ack, "nunchi-unticked"]]);
-  ui.triggered.length = 0;
-  ui.emit("htmx:afterSwap", { detail: { target: ui.result } });
-  assert.deepEqual(own(), [], "htmx announces the swap again for the new form id");
+  return seen;
+}
+
+const ROOM = () => ticking(["echo", "duet"], ["echo", "duet"]);
+const ONE = () => picking(["echo", "duet"], "duet");
+
+test("an answer is acknowledged once, after what would send it again is gone", () => {
+  const both = ["echo", "duet"];
+  for (const [make, marks, meanwhile, text, left] of [
+    [ONE, [], () => {}, "", null],
+    [ONE, [], (ui) => (ui.prompt.value = "other"), "other", null],
+    [ROOM, [], () => {}, "", both],
+    [ROOM, [], (ui) => (ui.prompt.value = "other"), "other", both],
+    [ROOM, [], (ui) => ui.tick("echo", false), "", ["duet"]],
+    [ROOM, ["echo"], () => {}, "draft", ["duet"]],
+    [ROOM, ["echo"], (ui) => (ui.prompt.value = "other"), "other", ["duet"]],
+    [ROOM, ["echo"], (ui) => ui.tick("echo", false), "draft", ["duet"]],
+    [ROOM, ["echo"], (ui) => both.forEach((agent) => ui.tick(agent, false)), "draft", []],
+  ]) {
+    for (const hidden of [false, true]) {
+      const ui = make();
+      const seen = acknowledged(ui);
+      const back = () => ui.emit("visibilitychange", {});
+      assert.ok(ui.press(1));
+      meanwhile(ui);
+      ui.document.hidden = hidden;
+      const ack = ui.went(...marks);
+      if (hidden) {
+        assert.deepEqual(seen, [], "nobody has seen it");
+        ui.document.hidden = false;
+        back();
+      }
+      assert.deepEqual(seen, [[text, left]]);
+      back();
+      assert.equal(seen.length, 1, "it is on its way");
+      ui.answer(ack, {}, 204);
+      back();
+      back();
+      assert.equal(seen.length, 1, "it has arrived");
+    }
+  }
+});
+
+test("an acknowledgement that failed goes again at the next return to the tab", () => {
+  for (const status of [0, 503]) {
+    const ui = ROOM();
+    const seen = acknowledged(ui);
+    ui.press(1);
+    const ack = ui.went();
+    ui.answer(ack, {}, status);
+    assert.equal(seen.length, 1);
+    ui.emit("visibilitychange", {});
+    assert.equal(seen.length, 2);
+    ui.answer(ack, {}, 204);
+    ui.emit("visibilitychange", {});
+    assert.equal(seen.length, 2);
+  }
+});
+
+test("pressing again before the acknowledgement went leaves the first send asked about", () => {
+  const ui = ROOM();
+  const seen = acknowledged(ui);
+  ui.press(1);
+  ui.document.hidden = true;
+  ui.went();
+  ui.document.hidden = false;
+  ui.prompt.value = "draft";
+  assert.ok(ui.press(2));
+  ui.question(3);
   ui.emit("visibilitychange", {});
-  assert.deepEqual(own(), [[ack, "nunchi-unticked"]], "held back in a hidden tab, it goes now");
-  answered();
-  assert.deepEqual(own(), [], "a full success is acknowledged by htmx itself");
+  assert.deepEqual(seen, []);
+  assert.ok(ui.result.querySelector("[data-question]"));
+});
+
+test("a page that arrives with its answer acknowledges it once somebody looks", () => {
+  for (const hidden of [false, true]) {
+    const ui = page("ko", false, { arrived: true, hidden });
+    const seen = () => ui.triggered.filter(([, name]) => name === "nunchi-seen").length;
+    assert.equal(seen(), hidden ? 0 : 1);
+    ui.document.hidden = false;
+    ui.emit("visibilitychange", {});
+    assert.equal(seen(), 1);
+    ui.answer(ui.document.querySelector("[data-ack]"), {}, 204);
+    ui.emit("visibilitychange", {});
+    assert.equal(seen(), 1);
+  }
 });
 
 test("the picker is asked for once when a return, a recovery and the timer meet", () => {

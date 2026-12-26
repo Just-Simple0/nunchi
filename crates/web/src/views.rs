@@ -30,7 +30,7 @@ use crate::send::{MAX_FORM_BYTES, acknowledge, forget, send};
 use crate::{App, Lang, guard};
 
 pub(crate) use composer::{
-    check_the_list, full, none_sent, question, results, said, seen, send_failed, sent,
+    check_the_list, full, none_sent, question, results, said, send_failed, sent,
 };
 
 /// Room for a name and ten agents, also where both are far too long.

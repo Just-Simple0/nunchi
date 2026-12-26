@@ -32,6 +32,13 @@ async fn trip(lang: Lang) -> (Daemon, Web) {
     (daemon, web)
 }
 
+/// No event htmx or an older script fires: those leave the text and the choice in place.
+pub fn only_the_script_says_it_was_seen(body: &str) {
+    let ack = body.split_once("data-ack").unwrap().1;
+    let ack = ack.split_once('>').unwrap().0;
+    assert!(ack.contains(r#"hx-trigger="nunchi-seen""#), "{ack}");
+}
+
 /// Whom the page script takes off the next press.
 fn done(body: &str) -> Vec<&str> {
     body.split(r#"data-done=""#)
@@ -76,7 +83,7 @@ async fn one_press_makes_one_task_for_each_and_the_same_form_makes_no_more() {
         assert!(sent, "{body}");
         assert_eq!(body.matches("Sent. ").count(), 2, "{body}");
         assert!(done(body).is_empty());
-        assert!(body.contains(r#"hx-trigger="load, refresh""#), "{body}");
+        only_the_script_says_it_was_seen(body);
     }
     let repeated = |(body, _): &&(String, bool)| body.contains("data-repeat");
     assert_eq!([&one, &two, &three].into_iter().filter(repeated).count(), 2);
@@ -192,9 +199,7 @@ async fn one_that_cannot_be_sent_to_does_not_hold_back_the_other() {
         assert!(body.contains(off) && body.contains(sent), "{body}");
         assert!(body.contains("suspended"), "why it was refused");
         assert_eq!(done(&body), ["helper"], "only the other stays ticked");
-        // Neither htmx by itself nor an older script says that this was seen.
-        assert!(body.contains(r#"hx-trigger="nunchi-unticked""#), "{body}");
-        assert!(!body.contains(r#"hx-trigger="load"#), "{body}");
+        only_the_script_says_it_was_seen(&body);
         let tasks = daemon.tasks().await;
         assert_eq!((tasks.len(), &*tasks[0].agent), (1, "helper"));
         // It was certainly not sent, so it is not asked about; the other one is.
@@ -251,11 +256,22 @@ async fn an_edited_press_says_what_became_of_the_earlier_one() {
     let (edited, sent) = press(&web, &form, &BOTH, "second").await;
     assert!(!sent && edited.contains("current task was not sent"));
     assert!(edited.contains("suspended") && done(&edited).is_empty());
-    assert!(
-        !edited.contains("data-ack"),
-        "nobody was unticked: {edited}"
-    );
+    assert!(!edited.contains("data-ack"), "{edited}");
     assert_eq!(daemon.tasks().await.len(), 1);
+}
+
+#[tokio::test]
+async fn the_same_text_for_fewer_on_a_used_form_is_still_asked_about() {
+    let (daemon, web) = trip(Lang::En).await;
+    let form = issue(&web);
+    press(&web, &form, &BOTH, "find").await;
+    // The answer got lost, and one of them was unticked before pressing again.
+    let (used, sent) = press(&web, &form, &["helper"], "find").await;
+    assert!(!sent && used.contains("current task was not sent"));
+    assert!(!used.contains("data-ack"), "{used}");
+    let (again, _) = press(&web, &field(&used, "form"), &["helper"], "find").await;
+    assert!(again.contains("data-question"), "{again}");
+    assert_eq!(daemon.tasks().await.len(), 2);
 }
 
 #[tokio::test]

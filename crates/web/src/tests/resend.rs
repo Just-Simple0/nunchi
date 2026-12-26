@@ -8,6 +8,7 @@ use reqwest::{Response, header};
 
 use super::harness::{Daemon, Web, answering, freeze, leap, outlast, unanswering};
 use super::requests::fake_daemon;
+use super::several::only_the_script_says_it_was_seen;
 use crate::send::MAX_UNCONFIRMED;
 
 /// What one answer to the form says, as a browser would act on it.
@@ -124,6 +125,7 @@ async fn the_same_text_from_another_form_is_asked_about_first() {
 async fn an_acknowledged_send_can_be_repeated_at_once() {
     let (daemon, web) = start().await;
     let first = elsewhere(&web, "helper", "once").await;
+    only_the_script_says_it_was_seen(&first.body);
     assert_eq!(acknowledge(&web, &first.acknowledges().unwrap()).await, 204);
     assert!(elsewhere(&web, "helper", "once").await.sent);
     assert_eq!(daemon.tasks().await.len(), 2);
@@ -404,12 +406,13 @@ async fn a_double_click_on_the_question_is_asked_again() {
 }
 
 #[tokio::test]
-async fn an_edited_press_on_a_form_that_was_sent_acknowledges_the_first_text() {
+async fn an_edited_press_on_a_form_that_was_sent_leaves_the_first_text_asked_about() {
     let (daemon, web) = start().await;
     let form = issue(&web);
     press(&web, &form, "helper", "once").await;
     let edited = press(&web, &form, "helper", "edited").await;
-    assert_eq!(edited.acknowledges().as_deref(), Some(form.as_str()));
+    assert!(edited.acknowledges().is_none(), "{}", edited.body);
+    assert!(elsewhere(&web, "helper", "once").await.asks());
     assert_eq!(daemon.tasks().await.len(), 1);
 }
 

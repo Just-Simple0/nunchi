@@ -345,15 +345,10 @@ pub(crate) async fn send(
             None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         },
         Answer::Used(first) => {
-            // Edited after a lost answer: the box keeps the text that was not sent.
-            // After a partial result nothing here takes off who got it, so they stay asked about.
-            let went = |sent: &Sent| matches!(sent, Sent::Yes(_));
-            let shown = first
-                .as_ref()
-                .is_some_and(|results| results.iter().all(|(_, sent)| went(sent)));
+            // Edited after a lost answer: the box keeps the text that was not sent. It may be
+            // the same text for fewer agents, so the first send stays asked about.
             let why = not_sent(lang, &app.secrets.base, first.as_ref());
-            let answer = views::send_failed(why, fresh().as_deref());
-            html! { (answer) @if shown { (views::seen(&app.secrets, &form)) } }.into_response()
+            views::send_failed(why, fresh().as_deref()).into_response()
         }
         Answer::Done { results, repeated } => views::sent(
             lang,
