@@ -1,7 +1,5 @@
-//! Handing a task to an agent from the chat form, exactly once per form.
+//! Handing a task to one or more agents, exactly once per form and agent.
 
-use std::collections::VecDeque;
-use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,392 +7,319 @@ use axum::extract::{Form, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
-use nunchi_core::Error;
 use nunchi_core::model::AskOptions;
 use serde::Deserialize;
-use tokio::sync::OnceCell;
-use tokio::time::Instant;
+use tokio::time::{Instant, timeout_at};
 
-use crate::auth::{random, same};
+use crate::auth::same;
 use crate::views;
 use crate::{App, Lang};
 use axum::Extension;
+
+mod forms;
+#[cfg(test)]
+pub(crate) use forms::MAX_UNCONFIRMED;
+use forms::{Answered, Question, Stop, Words};
+pub(crate) use forms::{Forms, Results, Sent};
 
 /// Longest prompt the form takes, in characters.
 pub(crate) const MAX_PROMPT_CHARS: usize = 100_000;
 /// Room for `MAX_PROMPT_CHARS` of percent-encoded Korean plus the other fields.
 pub(crate) const MAX_FORM_BYTES: usize = 1 << 20;
-/// Forms remembered; an older one has to be sent again with the fresh id it gets back.
-const MAX_FORMS: usize = 256;
-/// Sends no browser has confirmed seeing the answer to. None is ever forgotten to make
-/// room: at this many, nothing new is taken until an acknowledgement or a refusal frees a
-/// place, or the server is restarted.
-pub(crate) const MAX_UNCONFIRMED: usize = 1024;
-/// A question has to be on screen this long to have been read: a confirmation that comes
-/// sooner is the rest of a double click, and is asked again.
-const READ_TIME: Duration = Duration::from_secs(1);
+/// How long each of several sends may take before the others are answered for without it.
+/// Leaves time to draw the page before `ANSWER_WITHIN`.
+pub(crate) const EACH_WITHIN: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Sent {
-    Yes,
-    /// The request left and no readable answer came back, so the task may or may not exist.
-    Unknown,
+/// The reply a press passes on.
+#[derive(Clone, Hash)]
+pub(crate) struct Relayed {
+    /// The task whose reply it is.
+    pub source: String,
+    pub note: String,
 }
 
-/// Filled once a task was sent: a fingerprint of the agent and text it was sent with, and
-/// how that went. The text itself is not kept.
-type Cell = Arc<OnceCell<(u64, Sent)>>;
-
-struct Slot {
-    id: String,
-    cell: Cell,
-    /// The question this id was handed out to answer.
-    asked: Option<Question>,
+/// One press of a send button.
+#[derive(Clone, Default)]
+pub(crate) struct Press {
+    /// The one-time id of the form.
+    pub form: String,
+    /// Everyone the text goes to, each once.
+    pub agents: Vec<String>,
+    pub room: Option<String>,
+    pub text: String,
+    pub relayed: Option<Relayed>,
 }
 
-#[derive(Clone, Copy)]
-struct Question {
-    fingerprint: u64,
-    /// Sends recorded before this one were what the question was about.
-    covers: u64,
-    at: Instant,
+impl Press {
+    /// Everything a preview showed. Any other press is not what was read.
+    fn preview(&self, forms: &Forms) -> u64 {
+        forms.fingerprint((&self.agents, &self.room, &self.text, &self.relayed))
+    }
+
+    /// What counts as the same words. Each preview of a reply has its own code in the text,
+    /// so a relayed reply goes by its source and the note.
+    fn words(&self, forms: &Forms) -> Words {
+        let print = |agents: &[&String]| match &self.relayed {
+            Some(relayed) => forms.fingerprint((agents, true, relayed)),
+            None => forms.fingerprint((agents, false, &self.text)),
+        };
+        let mut everyone: Vec<&String> = self.agents.iter().collect();
+        everyone.sort_unstable();
+        Words {
+            press: print(&everyone),
+            each: self
+                .agents
+                .iter()
+                .map(|agent| (agent.clone(), print(&[agent])))
+                .collect(),
+        }
+    }
 }
 
-/// What a post says about the question its form id was handed out for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Answered {
-    No,
-    TooSoon,
-    /// Yes, about the sends recorded before this count.
-    Yes(u64),
-}
-
-struct Unconfirmed {
-    form: String,
-    fingerprint: u64,
-    /// Which send this is, counting from the start.
-    number: u64,
-    /// The earlier sends of the same words that its sender was asked about.
-    covers: u64,
-    /// Once the send is over, so that only its answer is missing: which one to end this was,
-    /// counting from the start.
-    over: Option<u64>,
-}
-
-/// Why a send did not get an answer about a task.
-enum Stop {
-    /// The same words may already have been handed over: the sends recorded before this count.
-    Ask(u64),
-    /// Too many sends are unconfirmed to remember one more.
+/// What came of a press.
+pub(crate) enum Answer {
+    /// This server does not know the form's id.
+    Stale,
+    /// The form was already used for something else, with these results if it is done.
+    Used(Option<Results>),
+    /// Something went, or may have. `repeated` when an earlier press of this form did it.
+    Done { results: Results, repeated: bool },
+    /// Certainly nothing went to anyone, so the form may be used again.
+    Refused(Results),
+    /// Nothing went: these agents may already have the words. The id sends them anyway.
+    Ask(Vec<String>, Option<String>),
+    /// Too many sends are unconfirmed; nothing went.
     Full,
-    Daemon(Error),
 }
 
-/// The one-time ids of the forms this server handed out, and the sends nobody has seen the
-/// answer to. A second post of the same form repeats the answer instead of the task, and
-/// the same words from another form are asked about first.
-#[derive(Default)]
-pub(crate) struct Forms {
-    slots: VecDeque<Slot>,
-    /// Each send whose answer no browser has shown: on its way, of unknown outcome, or sent
-    /// and not yet acknowledged.
-    unconfirmed: Vec<Unconfirmed>,
-    recorded: u64,
-    finished: u64,
-    fingerprints: RandomState,
-    /// Makes `issue` fail, which only a broken random source would otherwise do.
-    #[cfg(test)]
-    pub(crate) exhausted: bool,
-    /// Makes a send panic once it is recorded.
-    #[cfg(test)]
-    pub(crate) panics: bool,
-}
-
-impl Forms {
-    pub fn issue(&mut self) -> std::io::Result<String> {
-        self.issue_for(None)
-    }
-
-    fn issue_for(&mut self, asked: Option<Question>) -> std::io::Result<String> {
-        #[cfg(test)]
-        if self.exhausted {
-            return Err(std::io::Error::other("no more form ids"));
-        }
-        let id = random()?;
-        if self.slots.len() == MAX_FORMS {
-            self.slots.pop_front();
-        }
-        self.slots.push_back(Slot {
-            id: id.clone(),
-            cell: Cell::default(),
-            asked,
-        });
-        Ok(id)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn issued(&self) -> usize {
-        self.slots.len()
-    }
-
-    /// The form's cell, and whether this post answers the question asked about these words.
-    /// Any post spends the question, so changed words start afresh.
-    fn open(&mut self, id: &str, fingerprint: u64) -> Option<(Cell, Answered)> {
-        let slot = self.slots.iter_mut().find(|slot| slot.id == id)?;
-        let answered = match slot.asked.take() {
-            Some(asked) if asked.fingerprint == fingerprint => {
-                if asked.at.elapsed() < READ_TIME {
-                    Answered::TooSoon
-                } else {
-                    Answered::Yes(asked.covers)
-                }
-            }
-            _ => Answered::No,
-        };
-        Some((slot.cell.clone(), answered))
-    }
-
-    /// The words this form is sending, or sent without anyone seeing the answer.
-    fn sending(&self, id: &str) -> Option<u64> {
-        self.unconfirmed
-            .iter()
-            .find(|send| send.form == id)
-            .map(|send| send.fingerprint)
-    }
-
-    /// Records a send that is about to go to the daemon, or says why it must not.
-    fn begin(&mut self, id: &str, fingerprint: u64, answered: Answered) -> Result<(), Stop> {
-        let covers = match answered {
-            Answered::Yes(covers) => covers,
-            // A question asked too soon to have been read is asked again, whatever has
-            // been acknowledged since.
-            Answered::TooSoon => return Err(Stop::Ask(self.recorded)),
-            Answered::No => {
-                if self
-                    .unconfirmed
-                    .iter()
-                    .any(|send| send.fingerprint == fingerprint)
-                {
-                    return Err(Stop::Ask(self.recorded));
-                }
-                0
-            }
-        };
-        if self.unconfirmed.len() >= MAX_UNCONFIRMED {
-            return Err(Stop::Full);
-        }
-        self.unconfirmed.push(Unconfirmed {
-            form: id.to_owned(),
-            fingerprint,
-            number: self.recorded,
-            covers,
-            over: None,
-        });
-        self.recorded += 1;
-        #[cfg(test)]
-        assert!(!self.panics, "the send task fails after recording");
-        Ok(())
-    }
-
-    /// The send is over and the daemon may have taken it.
-    fn finish(&mut self, id: &str) {
-        for send in self.unconfirmed.iter_mut().filter(|send| send.form == id) {
-            if send.over.is_none() {
-                send.over = Some(self.finished);
-                self.finished += 1;
-            }
-        }
-    }
-
-    /// How many sends are over with their answer unseen, and the number that bounds them.
-    pub(crate) fn unseen(&self) -> (usize, u64) {
-        let over = self.unconfirmed.iter().filter(|send| send.over.is_some());
-        (over.count(), self.finished)
-    }
-
-    /// Forgets, at the owner's request, the unseen sends that ended before `upto`: the ones
-    /// the page counted. Nothing is sent, and a send that was still on its way then is kept,
-    /// even if it has ended since.
-    fn forget(&mut self, upto: u64) -> usize {
-        let before = self.unconfirmed.len();
-        self.unconfirmed
-            .retain(|send| send.over.is_none_or(|ended| ended >= upto));
-        before - self.unconfirmed.len()
-    }
-
-    /// The daemon did not take this send.
-    fn refused(&mut self, id: &str) {
-        self.unconfirmed.retain(|send| send.form != id);
-    }
-
-    /// A browser showed the answer to this form. The sends its sender had been asked about
-    /// are settled with it; any made since then are not.
-    fn acknowledge(&mut self, id: &str) {
-        let Some(at) = self.unconfirmed.iter().position(|send| send.form == id) else {
-            return;
-        };
-        let shown = self.unconfirmed.remove(at);
-        self.unconfirmed
-            .retain(|send| !(send.number < shown.covers && send.fingerprint == shown.fingerprint));
-    }
-}
-
-#[derive(Deserialize)]
-pub(crate) struct SendForm {
-    csrf: String,
-    form: String,
-    agent: String,
-    prompt: String,
-    /// The room the form is in.
-    room: Option<String>,
-}
-
-pub(crate) async fn send(
-    Extension(lang): Extension<Lang>,
-    State(app): State<Arc<App>>,
-    Form(input): Form<SendForm>,
-) -> Response {
-    if !same(&app.secrets.csrf, &input.csrf) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let prompt = input.prompt.replace("\r\n", "\n");
-    if prompt.trim().is_empty() {
-        return views::send_failed(
-            views::said(lang, "보낼 내용을 적어 줘.", "Enter a task to send."),
-            None,
-        )
-        .into_response();
-    }
-    if prompt.chars().count() > MAX_PROMPT_CHARS {
-        return views::send_failed(
-            views::said(
-                lang,
-                "내용이 너무 길어. 10만 자 아래로 줄여 줘.",
-                "Too long. Shorten the task to 100,000 characters or fewer.",
-            ),
-            None,
-        )
-        .into_response();
-    }
-    let (opened, fingerprint) = {
-        let mut forms = lock(&app);
-        let fingerprint = forms.fingerprints.hash_one((&input.agent, &prompt));
-        (forms.open(&input.form, fingerprint), fingerprint)
+/// Sends what was pressed. Whether any agent has to be asked about is settled for all of
+/// them before anything goes to one.
+pub(crate) async fn press(app: &Arc<App>, press: Press) -> Answer {
+    let press = Arc::new(press);
+    let (opened, words, preview) = {
+        let mut forms = lock(app);
+        let words = press.words(&forms);
+        let preview = press.relayed.is_some().then(|| press.preview(&forms));
+        (forms.open(&press.form, words.press), words, preview)
     };
     let Some((cell, answered)) = opened else {
-        return match lock(&app).issue() {
-            Ok(fresh) => views::send_failed(
-                views::said(lang, "이 화면은 오래됐어. 작업 목록에 없는지 확인하고 다시 눌러 줘.", "This form is out of date. Check that the task isn't in the task list before pressing Send again."),
-                Some(&fresh),
-            )
-            .into_response(),
-            Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-        };
+        return Answer::Stale;
     };
     // Other words than the ones this form is still sending: they have not gone anywhere, and
     // waiting for the first send would only end in an unclear answer.
-    let other_words = lock(&app)
-        .sending(&input.form)
-        .is_some_and(|words| words != fingerprint);
+    let other_words = lock(app)
+        .sending(&press.form)
+        .is_some_and(|sending| sending != words.press);
     if other_words && !cell.initialized() {
-        let fresh = lock(&app).issue().ok();
-        let why = not_sent(lang, &app.secrets.base, Sent::Unknown);
-        return views::send_failed(why, fresh.as_deref()).into_response();
+        return Answer::Used(None);
     }
-    // Spawned: a browser that goes away must not leave a half-sent task to be sent again.
+    let pressed = words.press;
     let sender = app.clone();
-    let (agent, form, room) = (input.agent, input.form.clone(), input.room);
+    let sent = press.clone();
+    // Spawned: a browser that goes away must not leave a half-sent task to be sent again.
     let outcome = tokio::spawn(async move {
         let mut repeated = true;
         let filled = cell
             .get_or_try_init(|| {
                 repeated = false;
-                async {
-                    lock(&sender).begin(&form, fingerprint, answered)?;
-                    let options = AskOptions {
-                        room_id: room.as_deref(),
-                        ..Default::default()
-                    };
-                    match sender.client.ask_with(&agent, &prompt, options).await {
-                        Ok(_) => {
-                            lock(&sender).finish(&form);
-                            Ok((fingerprint, Sent::Yes))
-                        }
-                        // Certainly no task was recorded: the same form may be sent again.
-                        Err(err) if !err.is_outcome_unknown() => {
-                            lock(&sender).refused(&form);
-                            Err(Stop::Daemon(err))
-                        }
-                        Err(_) => {
-                            lock(&sender).finish(&form);
-                            Ok((fingerprint, Sent::Unknown))
-                        }
-                    }
-                }
+                deliver(&sender, sent, words, answered)
             })
             .await
-            .copied();
-        filled.map(|(first, sent)| (first, sent, repeated))
+            .cloned();
+        filled.map(|(first, results)| (first, results, repeated))
     })
     .await;
     match outcome {
-        Ok(Ok((first, sent, repeated))) => {
-            // The task is sent: failing to issue the next id must not read as "not sent".
-            let fresh = lock(&app).issue().ok();
-            if first == fingerprint {
-                views::sent(
-                    lang,
-                    &app.secrets,
-                    sent,
-                    &input.form,
-                    fresh.as_deref(),
-                    repeated,
-                )
-            } else {
-                // Edited after a lost answer: the box keeps the text that was not sent.
-                let shown = (sent == Sent::Yes).then(|| views::seen(&app.secrets, &input.form));
-                let answer =
-                    views::send_failed(not_sent(lang, &app.secrets.base, sent), fresh.as_deref());
-                html! { (answer) @if let Some(shown) = shown { (shown) } }.into_response()
-            }
-        }
-        Ok(Err(Stop::Ask(covers))) => {
+        Ok(Ok((first, results, _))) if first != pressed => Answer::Used(Some(results)),
+        Ok(Ok((_, results, repeated))) => Answer::Done { results, repeated },
+        Ok(Err(Stop::Refused(results))) => Answer::Refused(results),
+        Ok(Err(Stop::Full)) => Answer::Full,
+        Ok(Err(Stop::Ask(covers, about))) => {
             let question = Question {
-                fingerprint,
+                press: pressed,
                 covers,
+                about: about.clone(),
                 at: Instant::now(),
             };
-            let confirm = lock(&app).issue_for(Some(question)).ok();
-            views::question(lang, &app.secrets.base, confirm.as_deref()).into_response()
+            let confirm = lock(app).issue_for(Some(question), preview).ok();
+            Answer::Ask(about, confirm)
         }
-        Ok(Err(Stop::Full)) => views::full(lang, &app.secrets.base).into_response(),
-        Ok(Err(Stop::Daemon(Error::DaemonUnavailable(_)))) => views::send_while_off(lang),
-        Ok(Err(Stop::Daemon(err @ Error::Connect(_)))) => {
-            views::send_unconnected(lang, &err.to_string()).into_response()
-        }
-        Ok(Err(Stop::Daemon(Error::RequestTooLarge(_)))) => views::send_failed(
-            views::said(
-                lang,
-                "내용이 너무 길어서 못 보냈어. 줄여서 다시 눌러 줘.",
-                "Not sent. The task is too long. Shorten it and press Send again.",
-            ),
-            None,
-        )
-        .into_response(),
-        Ok(Err(Stop::Daemon(err))) => views::send_refused(lang, &err.to_string()).into_response(),
-        // The task may have gone before the failure.
+        // The tasks may have gone before the failure.
         Err(_) => {
-            lock(&app).finish(&input.form);
-            let fresh = lock(&app).issue().ok();
-            views::sent(
-                lang,
-                &app.secrets,
-                Sent::Unknown,
-                &input.form,
-                fresh.as_deref(),
-                false,
-            )
+            lock(app).abandon(&press.form);
+            let unknown = |agent: &String| (agent.clone(), Sent::Unknown);
+            Answer::Done {
+                results: press.agents.iter().map(unknown).collect(),
+                repeated: false,
+            }
         }
+    }
+}
+
+/// An id that sends exactly this preview.
+pub(crate) fn issue_preview(app: &App, press: &Press) -> std::io::Result<String> {
+    let mut forms = lock(app);
+    let preview = press.preview(&forms);
+    forms.issue_for(None, Some(preview))
+}
+
+/// Whether this press sends exactly the preview its form id came with.
+pub(crate) fn is_previewed(app: &App, press: &Press) -> bool {
+    let forms = lock(app);
+    forms.previewed(&press.form, press.preview(&forms))
+}
+
+/// Hands the words to every agent at once, so that none waits for another.
+async fn deliver(
+    app: &Arc<App>,
+    press: Arc<Press>,
+    words: Words,
+    answered: Answered,
+) -> Result<(u64, Results), Stop> {
+    let numbers = lock(app).begin(&press.form, &words, answered)?;
+    let within = Instant::now() + EACH_WITHIN;
+    // A single send from the composer waits for as long as the page does, whose script says
+    // what became of it.
+    let bounded = press.agents.len() > 1 || press.relayed.is_some();
+    let sends: Vec<_> = numbers
+        .iter()
+        .enumerate()
+        .map(|(index, &number)| tokio::spawn(hand_over(app.clone(), press.clone(), index, number)))
+        .collect();
+    let mut results = Vec::new();
+    for ((agent, &number), send) in press.agents.iter().zip(&numbers).zip(sends) {
+        let ended = if bounded {
+            timeout_at(within, send).await.ok()
+        } else {
+            Some(send.await)
+        };
+        let sent = match ended {
+            Some(Ok(sent)) => sent,
+            Some(Err(_)) => {
+                lock(app).finish(number);
+                Sent::Unknown
+            }
+            // It goes on by itself, and may still arrive.
+            None => Sent::Unknown,
+        };
+        if matches!(sent, Sent::Unknown) {
+            lock(app).doubt(number);
+        }
+        results.push((agent.clone(), sent));
+    }
+    let results: Results = results.into();
+    if results.iter().all(|(_, sent)| matches!(sent, Sent::No(_))) {
+        return Err(Stop::Refused(results));
+    }
+    Ok((words.press, results))
+}
+
+async fn hand_over(app: Arc<App>, press: Arc<Press>, index: usize, number: u64) -> Sent {
+    let agent = &press.agents[index];
+    let key = format!("{}-{:016x}", press.form, lock(&app).fingerprint(agent));
+    let options = AskOptions {
+        idempotency_key: Some(&key),
+        room_id: press.room.as_deref(),
+        source_task_id: press.relayed.as_ref().map(|relayed| &*relayed.source),
+    };
+    match app.client.ask_with(agent, &press.text, options).await {
+        Ok(submission) => {
+            lock(&app).finish(number);
+            Sent::Yes(submission.task.id)
+        }
+        // Certainly no task was recorded: the same form may be sent again.
+        Err(err) if !err.is_outcome_unknown() => {
+            lock(&app).refused(number);
+            Sent::No(Arc::new(err))
+        }
+        Err(_) => {
+            lock(&app).finish(number);
+            Sent::Unknown
+        }
+    }
+}
+
+/// Browsers send every line break of a form as CRLF.
+pub(crate) fn line_feeds(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+pub(crate) async fn send(
+    Extension(lang): Extension<Lang>,
+    State(app): State<Arc<App>>,
+    Form(fields): Form<Vec<(String, String)>>,
+) -> Response {
+    let mut allowed = false;
+    let mut input = Press::default();
+    for (field, value) in fields {
+        match field.as_str() {
+            "csrf" => allowed = same(&app.secrets.csrf, &value),
+            "form" => input.form = value,
+            // One for each box that is ticked.
+            "agent" if !input.agents.contains(&value) => input.agents.push(value),
+            "prompt" => input.text = line_feeds(&value),
+            "room" => input.room = Some(value),
+            _ => {}
+        }
+    }
+    if !allowed {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let turned_down = |ko, en| views::send_failed(views::said(lang, ko, en), None).into_response();
+    if input.text.trim().is_empty() {
+        return turned_down("보낼 내용을 적어 줘.", "Enter a task to send.");
+    }
+    if input.text.chars().count() > MAX_PROMPT_CHARS {
+        return turned_down(
+            "내용이 너무 길어. 10만 자 아래로 줄여 줘.",
+            "Too long. Shorten the task to 100,000 characters or fewer.",
+        );
+    }
+    if input.agents.is_empty() {
+        return turned_down(
+            "안 보냈어. 받을 비서를 골라 줘.",
+            "Not sent. Choose at least one assistant.",
+        );
+    }
+    let (form, chosen) = (input.form.clone(), input.agents.len());
+    let answer = press(&app, input).await;
+    // The task may be sent: failing to issue the next id must not read as "not sent".
+    let fresh = || lock(&app).issue().ok();
+    match answer {
+        Answer::Stale => match fresh() {
+            Some(fresh) => views::send_failed(
+                views::said(lang, "이 화면은 오래됐어. 작업 목록에 없는지 확인하고 다시 눌러 줘.", "This form is out of date. Check that the task isn't in the task list before pressing Send again."),
+                Some(&fresh),
+            )
+            .into_response(),
+            None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        },
+        Answer::Used(first) => {
+            // Edited after a lost answer: the box keeps the text that was not sent.
+            let went = |sent: &Sent| matches!(sent, Sent::Yes(_));
+            let shown = first
+                .as_ref()
+                .is_some_and(|results| results.iter().any(|(_, sent)| went(sent)));
+            let why = not_sent(lang, &app.secrets.base, first.as_ref());
+            let answer = views::send_failed(why, fresh().as_deref());
+            html! { (answer) @if shown { (views::seen(&app.secrets, &form)) } }.into_response()
+        }
+        Answer::Done { results, repeated } => views::sent(
+            lang,
+            &app.secrets,
+            &results,
+            &form,
+            fresh().as_deref(),
+            repeated,
+        ),
+        Answer::Refused(results) => {
+            views::none_sent(lang, &app.secrets.base, &results).into_response()
+        }
+        Answer::Ask(about, confirm) => {
+            let named = if chosen > 1 { &about[..] } else { &[] };
+            views::question(lang, &app.secrets.base, named, confirm.as_deref()).into_response()
+        }
+        Answer::Full => views::full(lang, &app.secrets.base).into_response(),
     }
 }
 
@@ -431,12 +356,17 @@ pub(crate) async fn forget(State(app): State<Arc<App>>, Form(input): Form<Forget
     Redirect::to(&format!("{}/tasks?forgot={forgot}", app.secrets.base)).into_response()
 }
 
-fn not_sent(lang: Lang, base: &str, first: Sent) -> Html {
+/// The text now in the box did not go: `first` is what came of the one before it.
+fn not_sent(lang: Lang, base: &str, first: Option<&Results>) -> Html {
     match first {
-        Sent::Yes => {
+        Some(results) if results.iter().all(|(_, sent)| matches!(sent, Sent::Yes(_))) => {
             views::said(lang, "앞의 글은 이미 보냈어. 지금 글은 안 보냈어. 확인하고 다시 눌러 줘.", "The previous task was sent. The current task was not sent. Check it and press Send again.")
         }
-        Sent::Unknown => views::check_the_list(
+        Some(results) if results.len() > 1 => html! {
+            (views::said(lang, "지금 글은 안 보냈어. 앞의 글은 이렇게 됐어.", "The current task was not sent. This is what happened to the previous one."))
+            (views::results(lang, base, results))
+        },
+        _ => views::check_the_list(
             lang,
             base,
             lang.bound("앞의 글은 보냈는지 확인하지 못했고, 지금 글은 안 보냈어. ", "Could not confirm whether the previous task was sent. The current task was not sent. "),
@@ -446,102 +376,4 @@ fn not_sent(lang: Lang, base: &str, first: Sent) -> Html {
 
 pub(crate) fn lock(app: &App) -> std::sync::MutexGuard<'_, Forms> {
     app.forms.lock().unwrap_or_else(|err| err.into_inner())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const WORDS: u64 = 7;
-
-    fn ask(forms: &mut Forms, form: &str, answered: Answered) -> String {
-        let Err(Stop::Ask(covers)) = forms.begin(form, WORDS, answered) else {
-            panic!("expected a question");
-        };
-        forms
-            .issue_for(Some(Question {
-                fingerprint: WORDS,
-                covers,
-                at: Instant::now(),
-            }))
-            .unwrap()
-    }
-
-    /// Presses the confirming id once it has been on screen for `after`.
-    async fn confirm(forms: &mut Forms, question: &str, after: Duration) -> Answered {
-        tokio::time::advance(after).await;
-        forms.open(question, WORDS).unwrap().1
-    }
-
-    fn pending(forms: &Forms) -> Vec<&str> {
-        forms.unconfirmed.iter().map(|send| &*send.form).collect()
-    }
-
-    /// One send nobody has seen the answer to, and a question about it for `tabs` tabs.
-    fn asked(tabs: usize) -> (Forms, Vec<String>) {
-        let mut forms = Forms::default();
-        assert!(forms.begin("first", WORDS, Answered::No).is_ok());
-        let questions = (0..tabs)
-            .map(|_| ask(&mut forms, "other", Answered::No))
-            .collect();
-        (forms, questions)
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_confirmation_needs_a_second_to_read_the_question() {
-        let (mut forms, mut questions) = asked(1);
-        let mut question = questions.remove(0);
-        let almost = READ_TIME - Duration::from_millis(1);
-        // Clicking on and on never gets through: each question starts its own second.
-        for _ in 0..5 {
-            let answered = confirm(&mut forms, &question, almost).await;
-            assert_eq!(answered, Answered::TooSoon);
-            question = ask(&mut forms, &question, answered);
-        }
-        assert_eq!(pending(&forms), ["first"]);
-        let answered = confirm(&mut forms, &question, READ_TIME).await;
-        assert!(forms.begin(&question, WORDS, answered).is_ok());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_hasty_confirmation_is_asked_again_even_after_an_acknowledgement() {
-        let (mut forms, questions) = asked(1);
-        forms.acknowledge("first");
-        let answered = confirm(&mut forms, &questions[0], Duration::ZERO).await;
-        assert!(matches!(
-            forms.begin(&questions[0], WORDS, answered),
-            Err(Stop::Ask(_))
-        ));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn one_confirmed_send_does_not_settle_another_confirmed_since_the_question() {
-        let (mut forms, questions) = asked(2);
-        for question in &questions {
-            let answered = confirm(&mut forms, question, READ_TIME).await;
-            assert!(forms.begin(question, WORDS, answered).is_ok());
-        }
-        // The second tab's send is shown; the first tab's stays unknown, the original is settled.
-        forms.acknowledge(&questions[1]);
-        assert_eq!(pending(&forms), [&*questions[0]]);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_late_acknowledgement_of_the_first_send_keeps_the_confirmed_one() {
-        let (mut forms, questions) = asked(1);
-        let answered = confirm(&mut forms, &questions[0], READ_TIME).await;
-        assert!(forms.begin(&questions[0], WORDS, answered).is_ok());
-        forms.acknowledge("first");
-        assert_eq!(pending(&forms), [&*questions[0]]);
-    }
-
-    #[test]
-    fn forgetting_keeps_a_send_that_is_still_on_its_way() {
-        let mut forms = Forms::default();
-        assert!(forms.begin("over", WORDS, Answered::No).is_ok());
-        forms.finish("over");
-        assert!(forms.begin("flying", WORDS + 1, Answered::No).is_ok());
-        assert_eq!(forms.forget(forms.unseen().1), 1);
-        assert_eq!(pending(&forms), ["flying"]);
-    }
 }

@@ -67,6 +67,19 @@ pub struct Task {
     /// The room it was sent from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomRef>,
+    /// The task whose reply it passes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TaskRef>,
+    /// The tasks that pass on its reply, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passed_to: Vec<TaskRef>,
+}
+
+/// Another task, and the agent it was sent to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRef {
+    pub id: String,
+    pub agent: String,
 }
 
 /// What a request for a task may name beside the agent and the prompt.
@@ -75,6 +88,8 @@ pub struct AskOptions<'a> {
     pub idempotency_key: Option<&'a str>,
     /// The room to send the task from; the agent has to be in it.
     pub room_id: Option<&'a str>,
+    /// The completed task whose reply the prompt passes on; it has to be in the same room.
+    pub source_task_id: Option<&'a str>,
 }
 
 /// The answer to a request for a task.
@@ -276,6 +291,12 @@ pub struct Event {
     /// The room its task was sent from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomRef>,
+    /// The task whose reply its task passes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TaskRef>,
+    /// This is the reply its completed task stored as the result, not a later one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_result: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -78,8 +78,12 @@ async fn english_pages_and_polled_regions_keep_original_data() {
     }
     daemon.archive("old").await;
     daemon.record(&failed.id, ProviderEvent::Failed("offline".into()));
+    let done = daemon.ask("helper", "done").await;
+    daemon.record(&done.id, ProviderEvent::Reply("finished".into()));
     for path in [
         "/chat",
+        &format!("/pass?id={}", done.id),
+        &format!("/pass?id={}", failed.id),
         "/chat?agent=mailbox",
         "/tasks",
         "/tasks?filter=completed",

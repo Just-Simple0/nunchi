@@ -85,6 +85,7 @@ async fn a_request_an_older_daemon_does_not_know_asks_for_a_restart() {
         "unknown variant `tasks`, expected `agents`",
         "unknown field `idempotency_key`, expected `agent` or `prompt`",
         "unknown field `room_id`, expected one of `agent`, `prompt`, `idempotency_key`",
+        "unknown field `source_task_id`, expected one of `agent`, `prompt`, `idempotency_key`, `room_id`",
         "unknown variant `create_room`, expected one of `agents`, `ask`",
     ] {
         let data = format!("malformed request: {refusal}");
@@ -117,7 +118,7 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
     let client = Client::new(socket);
     let daemon = async {
         let mut lines = Vec::new();
-        for _ in 0..6 {
+        for _ in 0..7 {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut line = String::new();
             BufReader::new(&mut stream)
@@ -143,6 +144,11 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
             ..Default::default()
         };
         client.ask_with("a", "x", in_room).await.unwrap_err();
+        let passed_on = AskOptions {
+            source_task_id: Some("t"),
+            ..Default::default()
+        };
+        client.ask_with("a", "x", passed_on).await.unwrap_err();
         let tasks = TaskQuery {
             limit: 20,
             ..Default::default()
@@ -158,6 +164,7 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\"}}\n",
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\",\"idempotency_key\":\"k\"}}\n",
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\",\"room_id\":\"r\"}}\n",
+            "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\",\"source_task_id\":\"t\"}}\n",
             "{\"v\":3,\"body\":{\"op\":\"tasks\",\"agent\":null,\"limit\":20}}\n",
         ]
     );

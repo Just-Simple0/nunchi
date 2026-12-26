@@ -126,6 +126,8 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
     }));
     withdraw();
   }
+  if (target.id === "send-result") untickDone(target);
+  if (target.id === "agents") settleBoxes();
   if (target.id === "agent") {
     settle(target);
   } else if (target.hasAttribute("data-stick") && keep) {
@@ -140,19 +142,27 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
 
 // The agent the reader picked on this page. Nothing else chooses one.
 let picked = "";
-// Whether the agent picked last has left the list.
+// The same for a room, which has a box for each agent: the ones the reader ticked.
+let ticks = [];
+// Whether an agent chosen last has left the list.
 let gone = false;
 let pickerAsked = -Infinity;
 
 const anyAgent = (picker) => [...picker.options].some((option) => option.value);
+const boxes = () => [...document.querySelectorAll("#agents input")];
 
-/** Asks for the picker's options, but not while the daemon is off: neither on a page drawn
- *  like that, until `reopen`, nor after a later answer said so, until `heard` hears otherwise.
- *  The timer, a return to the tab and a recovery that fall together ask once. */
+/** Whom a press would send to now, as one value to compare. */
+const chosen = () => document.getElementById("agents")
+  ? JSON.stringify([...ticks].sort())
+  : document.getElementById("agent")?.value;
+
+/** Asks for the picker's options or a room's boxes, but not while the daemon is off: neither
+ *  on a page drawn like that, until `reopen`, nor after a later answer said so, until `heard`
+ *  hears otherwise. The timer, a return to the tab and a recovery that fall together ask once. */
 function refreshPicker() {
-  const picker = document.getElementById("agent");
+  const picker = document.getElementById("agent") ?? document.getElementById("agents");
   if (!picker || document.hidden || typeof htmx === "undefined") return;
-  if (latest.daemon === "off" || picker.form.querySelector("button[data-offline]")) return;
+  if (latest.daemon === "off" || document.querySelector("#composer button[data-offline]")) return;
   if (performance.now() - pickerAsked < 1000) return;
   pickerAsked = performance.now();
   htmx.trigger(picker, "nunchi-agents");
@@ -167,19 +177,54 @@ function settle(picker) {
   }
   picker.value = picked;
   withdraw();
-  const said = !anyAgent(picker)
-    ? t("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings.")
-    : gone
-      ? t("고른 비서가 목록에서 빠졌어. 받을 비서를 다시_골라.", "The assistant you chose is no longer available here. Choose one again.")
-      : "";
   // With nothing picked yet the button stays open: pressing it, the browser points at the picker.
-  picker.form.querySelector("button").disabled = Boolean(said);
+  picker.form.querySelector("button").disabled = say(!anyAgent(picker) ? "none" : gone ? "gone" : "");
+}
+
+/** Ticks the boxes the reader ticked while they are offered and no others, and says beside
+ *  the button what has changed. */
+function settleBoxes() {
+  const offered = boxes().map((box) => box.value);
+  const left = ticks.filter((agent) => offered.includes(agent));
+  if (left.length < ticks.length) gone = true;
+  ticks = left;
+  for (const box of boxes()) box.checked = ticks.includes(box.value);
+  withdraw();
+  say(!offered.length ? "none" : gone ? (ticks.length ? "fewer" : "gone") : "");
+  // With nothing ticked yet the button stays open: pressing it says what to do.
+  document.querySelector("#composer button").disabled = !offered.length || (gone && !ticks.length);
+}
+
+/** Unticks who got the text, or may have, so that pressing again is only for the others. */
+function untickDone(result) {
+  const done = [...result.querySelectorAll("[data-done]")].map((mark) => mark.dataset.done);
+  if (!done.length || !document.getElementById("agents")) return;
+  ticks = ticks.filter((agent) => !done.includes(agent));
+  gone = false;
+  settleBoxes();
+}
+
+/** Says beside the button what there is to know about the assistants, if anything. */
+function say(why) {
+  const said = {
+    none: t("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings."),
+    gone: t("고른 비서가 목록에서 빠졌어. 받을 비서를 다시_골라.", "The assistant you chose is no longer available here. Choose one again."),
+    fewer: t("고른 비서가 목록에서 빠졌어. 지금 골라진 비서에게만_보내.", "An assistant you chose is no longer available here. Only the ones still checked will get this."),
+    choose: t("받을 비서를 하나_이상_골라.", "Choose at least one assistant."),
+  }[why] ?? "";
   const note = document.getElementById("agent-note");
   // The same words are not written again, so they are read out once.
   if (note.textContent !== bound(said)) note.textContent = bound(said);
+  return Boolean(said);
 }
 
 document.addEventListener("change", ({ target }) => {
+  if (boxes().includes(target)) {
+    ticks = ticks.filter((agent) => agent !== target.value);
+    if (target.checked) ticks.push(target.value);
+    gone = false;
+    settleBoxes();
+  }
   if (target.id !== "agent") return;
   picked = target.value;
   gone = false;
@@ -190,7 +235,9 @@ document.addEventListener("change", ({ target }) => {
 // still has the reader's own.
 addEventListener("pageshow", ({ persisted }) => {
   const picker = document.getElementById("agent");
-  if (picker && !persisted) picker.value = picked;
+  if (persisted) return;
+  if (picker) picker.value = picked;
+  for (const box of boxes()) box.checked = ticks.includes(box.value);
 });
 
 // In the messages below "_" joins words that must stay on one line, and backticks mark a
@@ -287,8 +334,9 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   // Neither a poll nor an acknowledgement goes out while nobody is looking.
   if (element.matches("[data-poll], [data-ack]") && document.hidden) event.preventDefault();
   if (element.id === "composer") {
-    const picker = document.getElementById("agent");
-    if (picker && !picked) {
+    const nobody = document.getElementById("agents") && !ticks.length;
+    if (nobody) say("choose");
+    if (nobody || (document.getElementById("agent") && !picked)) {
       pressedAt = null;
       event.preventDefault();
       return;
@@ -305,7 +353,7 @@ document.addEventListener("htmx:beforeRequest", (event) => {
       return;
     }
     sentText = element.elements.prompt.value;
-    sentTo = picker?.value;
+    sentTo = chosen();
     sentForm = document.getElementById("form-id").value;
     document.getElementById("send-result").textContent = t("보내는 중…", "Sending…");
     // Not `disabled`: that would drop the focus. htmx drops a second submit by itself.
@@ -330,11 +378,11 @@ function complain(message, className = "error-text") {
   document.getElementById("send-result").replaceChildren(line(message, className));
 }
 
-/** Takes back the question once its agent is not the chosen one. The id that would confirm it
- *  goes with it, so choosing that agent again asks again. */
+/** Takes back the question once it is not about whom the reader has chosen. The id that would
+ *  confirm it goes with it, so choosing them again asks again. */
 function withdraw() {
   const question = document.querySelector("#send-result [data-question]");
-  if (!question || document.getElementById("agent")?.value === sentTo) return;
+  if (!question || chosen() === sentTo) return;
   document.getElementById("form-id").value = sentForm;
   askedAt = -Infinity;
   // The question was asked because an earlier press may have sent this text.

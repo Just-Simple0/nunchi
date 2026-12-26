@@ -7,7 +7,7 @@ use reqwest::{Response, header, redirect};
 use super::harness::{Daemon, HOSTILE, Web, unanswering};
 use crate::Lang;
 
-async fn start(lang: Lang) -> (Daemon, Web) {
+pub(super) async fn start(lang: Lang) -> (Daemon, Web) {
     let daemon = Daemon::start().await;
     let mut web = Web::with_language(daemon.socket(), Some(lang), None).await;
     // What a form answers with is looked at before it is followed.
@@ -29,13 +29,13 @@ async fn rooms(daemon: &Daemon, archived: bool) -> Vec<Room> {
 }
 
 /// The value of the hidden field `name` on a page.
-fn field(page: &str, name: &str) -> String {
+pub(super) fn field(page: &str, name: &str) -> String {
     let (_, rest) = page.split_once(&format!(r#"name="{name}""#)).unwrap();
     let (_, rest) = rest.split_once(r#"value=""#).unwrap();
     rest.split_once('"').unwrap().0.to_owned()
 }
 
-async fn post(web: &Web, path: &str, fields: &[(&str, &str)]) -> Response {
+pub(super) async fn post(web: &Web, path: &str, fields: &[(&str, &str)]) -> Response {
     let csrf = web.app.secrets.csrf.clone();
     let mut all = vec![("csrf", csrf.as_str())];
     all.extend(fields);
@@ -99,7 +99,7 @@ async fn a_room_sends_to_its_own_assistants_in_their_order() {
     let choices = web.page("/part/agents?room=trip").await;
     let place = |id: &str| choices.find(&format!(r#"value="{id}""#)).unwrap();
     assert!(place("mailbox") < place("helper"));
-    assert_eq!(choices.matches("<option").count(), 3, "and nobody");
+    assert_eq!(choices.matches(r#"type="checkbox""#).count(), 2);
     let page = web.page("/room?id=trip").await;
     assert!(
         page.contains("mailbox</strong> · "),

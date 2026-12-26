@@ -18,7 +18,7 @@ use super::composer::{self, To};
 use super::layout::{Agents, Section, frame, navigation};
 use super::rooms;
 use super::{
-    IdQuery, bind, empty, failure, fragment, maybe_handled_warning, query_value, recorded,
+    IdQuery, bind, empty, failure, fragment, maybe_handled_warning, pass, query_value, recorded,
     state_badge, time, transport_label, unavailable,
 };
 use crate::data::{self, Unavailable};
@@ -321,6 +321,8 @@ fn message(
         // Excluded from the query; listed so a new kind cannot slip in unnoticed.
         EventKind::Approval | EventKind::ApprovalResolved => return html! {},
     };
+    // An archived room takes no new task, so its replies cannot be passed on.
+    let archived = matches!(scope, Scope::Room(room) if room.archived_ms.is_some());
     html! {
         li id={ "event-" (event.seq) } class=(class) {
             @if event.kind == EventKind::Failed {
@@ -335,6 +337,9 @@ fn message(
                 (meta(lang, base, event, &who, room, text.is_some()))
                 @if let Some(text) = text {
                     div class="text" { (text) }
+                }
+                @if event.is_result && !archived {
+                    div class="meta" { (pass::link(lang, base, &format!("event-pass-{}", event.seq), &event.task_id)) }
                 }
             }
         }
@@ -356,6 +361,11 @@ fn meta(
             @if link {
                 a id={ "event-task-" (event.seq) } href={ (base) "/task?id=" (query_value(&event.task_id)) } {
                     (lang.t("작업 보기", "View task"))
+                }
+                @if let Some(source) = event.source.as_ref().filter(|_| event.kind == EventKind::Submitted) {
+                    a id={ "event-source-" (event.seq) } href={ (base) "/task?id=" (query_value(&source.id)) } {
+                        (lang.t("출처: ", "From ")) (pass::reply_of(lang, &source.agent))
+                    }
                 }
                 @if let Some(room) = room {
                     a class="room-link" id={ "event-room-" (event.seq) } href={ (base) "/room?id=" (query_value(&room.id)) } {

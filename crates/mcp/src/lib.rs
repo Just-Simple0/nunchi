@@ -337,6 +337,8 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::DaemonOutdated
         | Error::RoomArchived
         | Error::AgentNotInRoom
+        | Error::SourceNotCompleted
+        | Error::SourceInOtherRoom
         | Error::InvalidRoomName
         | Error::InvalidRoomAgents
         | Error::InvalidRoomId
@@ -352,6 +354,7 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::UnknownProvider(_)
         | Error::TaskNotFound(_)
         | Error::RoomNotFound(_)
+        | Error::SourceNotFound(_)
         | Error::IdempotencyKeyReused { .. }
         | Error::Ledger(_)
         | Error::Io(_)
@@ -392,6 +395,8 @@ mod tests {
             updated_ms: 1,
             maybe_handled: false,
             room: None,
+            source: None,
+            passed_to: Vec::new(),
         };
         let err = Error::Remote("agent says resend".into());
         let relayed = submitted(&task, false, Some(&err), None, &fence);

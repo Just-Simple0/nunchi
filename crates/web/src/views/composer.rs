@@ -6,12 +6,13 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
+use nunchi_core::Error;
 use nunchi_core::model::AgentInfo;
 use serde::Deserialize;
 
 use crate::auth::Secrets;
 use crate::data::{self, Unavailable};
-use crate::send::Sent;
+use crate::send::{Results, Sent};
 use crate::{App, Lang};
 use axum::Extension;
 
@@ -39,10 +40,6 @@ pub(super) fn form(
     let base = &secrets.base;
     // Only the form that picks an agent can have none to pick.
     let empty = !matches!(to, To::Agent(_)) && agents.is_some_and(<[AgentInfo]>::is_empty);
-    let part = match to {
-        To::Any | To::Agent(_) => "/part/agents".to_owned(),
-        To::Room(id) => format!("/part/agents?room={}", query_value(id)),
-    };
     html! {
         form id="composer" method="post" action={ (base) "/send" }
             hx-post={ (base) "/send" } hx-target="#send-result" hx-swap="innerHTML"
@@ -52,18 +49,30 @@ pub(super) fn form(
             @if let To::Room(id) = to {
                 input type="hidden" name="room" value=(id);
             }
-            @if let To::Agent(id) = to {
-                input type="hidden" name="agent" value=(id);
-            } @else {
-                label for="agent" { (lang.t("받을 비서", "Assistant")) }
-                // Only the reader chooses: see `options`. A browser that restores the page
-                // must not choose either, and could go by the place in the list.
-                select id="agent" name="agent" required autocomplete="off" data-poll
-                    hx-get={ (base) (part) } hx-trigger="nunchi-agents" hx-sync="this:drop"
-                    hx-swap="innerHTML" {
-                    @match agents {
-                        Some(agents) => (options(lang, agents)),
-                        None => option value="" disabled selected { (lang.t("비서 목록 없음", "Assistant list unavailable")) },
+            // Only the reader chooses: see `options` and `boxes`. A browser that restores the
+            // page must not choose either, and could go by the place in the list.
+            @match to {
+                To::Agent(id) => input type="hidden" name="agent" value=(id);,
+                To::Any => {
+                    label for="agent" { (lang.t("받을 비서", "Assistant")) }
+                    select id="agent" name="agent" required autocomplete="off" data-poll
+                        hx-get={ (base) "/part/agents" } hx-trigger="nunchi-agents" hx-sync="this:drop"
+                        hx-swap="innerHTML" {
+                        @match agents {
+                            Some(agents) => (options(lang, agents)),
+                            None => option value="" disabled selected { (lang.t("비서 목록 없음", "Assistant list unavailable")) },
+                        }
+                    }
+                }
+                To::Room(id) => {
+                    span class="label" id="agents-label" { (lang.t("받을 비서", "Assistants")) }
+                    div id="agents" class="choices" role="group" aria-labelledby="agents-label" data-poll
+                        hx-get={ (base) "/part/agents?room=" (query_value(id)) }
+                        hx-trigger="nunchi-agents" hx-sync="this:drop" hx-swap="innerHTML" {
+                        @match agents {
+                            Some(agents) => (boxes(lang, agents)),
+                            None => span class="hint" { (lang.t("비서 목록 없음", "Assistant list unavailable")) },
+                        }
                     }
                 }
             }
@@ -109,6 +118,21 @@ fn options(lang: Lang, agents: &[AgentInfo]) -> Html {
     }
 }
 
+/// A box for each agent, never ticked. Sent like that, the server refuses it.
+fn boxes(lang: Lang, agents: &[AgentInfo]) -> Html {
+    html! {
+        @if agents.is_empty() {
+            span class="hint" { (lang.t("비서 없음", "No assistants")) }
+        }
+        @for agent in agents {
+            label class="choice" {
+                input type="checkbox" id={ "to-" (query_value(&agent.id)) } name="agent" value=(agent.id) autocomplete="off";
+                span { (agent.id) }
+            }
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct AgentsQuery {
     room: Option<String>,
@@ -127,6 +151,7 @@ pub(crate) async fn agents_part(
     Query(query): Query<AgentsQuery>,
 ) -> Response {
     match choices(&app, query.room.as_deref()).await {
+        Ok(agents) if query.room.is_some() => boxes(lang, &agents).into_response(),
         Ok(agents) => options(lang, &agents).into_response(),
         // 503 tells the page script that the daemon is off, so nothing else may answer it.
         // Either way the options on screen stay; the page's own notice says what is wrong.
@@ -140,33 +165,108 @@ pub(crate) async fn agents_part(
 pub(crate) fn sent(
     lang: Lang,
     secrets: &Secrets,
-    outcome: Sent,
+    results: &Results,
     form: &str,
     fresh: Option<&str>,
     repeated: bool,
 ) -> Response {
-    match outcome {
-        Sent::Yes => (
-            [("hx-trigger", "sent")],
-            html! {
-                @if repeated {
-                    span data-repeat { (lang.bound("아까 맡겼어. 새로 보내지 않았어.", "Already sent. Not sent again.")) }
-                } @else {
-                    (lang.t("맡겼어.", "Sent."))
-                }
-                @match fresh {
-                    Some(fresh) => (next_form(fresh)),
-                    None => (lang.bound(" 다음 일은 새로 고친 뒤에 맡겨.", " Refresh before sending another task.")),
-                }
-                (seen(secrets, form))
-            },
-        )
-            .into_response(),
-        Sent::Unknown => html! {
-            span class="error-text" { (check_the_list(lang, &secrets.base, lang.bound("보냈는지 확인하지 못했어. ", "Could not confirm whether the task was sent. "))) }
-            @if let Some(fresh) = fresh { (next_form(fresh)) }
+    let went = |sent: &Sent| matches!(sent, Sent::Yes(_));
+    let all = results.iter().all(|(_, sent)| went(sent));
+    let answer = html! {
+        @if repeated && all {
+            span data-repeat { (lang.bound("아까 맡겼어. 새로 보내지 않았어.", "Already sent. Not sent again.")) }
+        } @else if repeated {
+            span data-repeat { (lang.bound("아까 누른 결과야. 새로 보내지 않았어.", "This is the earlier result. Nothing new was sent.")) }
         }
-        .into_response(),
+        @match &results[..] {
+            [(_, Sent::Unknown)] => span class="error-text" { (unconfirmed(lang, &secrets.base)) },
+            [_] => @if !repeated { (lang.t("맡겼어.", "Sent.")) },
+            _ => {
+                (self::results(lang, &secrets.base, results))
+                // The page script unticks these, so that pressing again is for the others.
+                @if !all {
+                    @for (agent, _) in results.iter().filter(|(_, sent)| !matches!(sent, Sent::No(_))) {
+                        span data-done=(agent) {}
+                    }
+                }
+            },
+        }
+        @match fresh {
+            Some(fresh) => (next_form(fresh)),
+            None => (lang.bound(" 다음 일은 새로 고친 뒤에 맡겨.", " Refresh before sending another task.")),
+        }
+        @if results.iter().any(|(_, sent)| went(sent)) { (seen(secrets, form)) }
+    };
+    // The box is cleared only when the text went to everyone.
+    match all {
+        true => ([("hx-trigger", "sent")], answer).into_response(),
+        false => answer.into_response(),
+    }
+}
+
+fn unconfirmed(lang: Lang, base: &str) -> Html {
+    let unknown = lang.bound(
+        "보냈는지 확인하지 못했어. ",
+        "Could not confirm whether the task was sent. ",
+    );
+    check_the_list(lang, base, unknown)
+}
+
+/// What happened with each agent.
+pub(crate) fn results(lang: Lang, base: &str, results: &Results) -> Html {
+    html! {
+        ul class="results" {
+            @for (agent, sent) in results.iter() {
+                li {
+                    strong { (agent) }
+                    div {
+                        @match sent {
+                            Sent::Yes(task) => {
+                                (lang.t("맡겼어. ", "Sent. "))
+                                a href={ (base) "/task?id=" (query_value(task)) } { (lang.t("작업 보기", "View task")) }
+                            },
+                            Sent::Unknown => span class="error-text" { (unconfirmed(lang, base)) },
+                            Sent::No(err) => (not_taken(lang, err)),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The answer when certainly nobody got the text.
+pub(crate) fn none_sent(lang: Lang, base: &str, results: &Results) -> Html {
+    let off = |(_, sent): &(String, Sent)| matches!(sent, Sent::No(err) if matches!(**err, Error::DaemonUnavailable(_)));
+    match &results[..] {
+        [(_, Sent::No(err)), rest @ ..] if rest.is_empty() || results.iter().all(off) => {
+            not_taken(lang, err)
+        }
+        _ => self::results(lang, base, results),
+    }
+}
+
+/// Why certainly no task was made.
+fn not_taken(lang: Lang, err: &Error) -> Html {
+    match err {
+        // The page script says so differently once the daemon is back.
+        Error::DaemonUnavailable(_) => html! {
+            span class="error-text" data-was-off { (lang.bound("데몬이 꺼져 있어서 못 보냈어.", "Not sent. The daemon is off.")) }
+        },
+        // The socket is there and could not be opened, so the daemon never saw the task.
+        Error::Connect(_) => html! {
+            span class="error-text" { (lang.bound("데몬에 연결하지 못해서 못 보냈어.", "Not sent. Could not connect to the daemon.")) }
+            (recorded(lang.t("오류 내용 (원문)", "Error (original)"), &err.to_string()))
+        },
+        Error::RequestTooLarge(_) => send_failed(
+            said(
+                lang,
+                "내용이 너무 길어서 못 보냈어. 줄여서 다시 눌러 줘.",
+                "Not sent. The task is too long. Shorten it and press Send again.",
+            ),
+            None,
+        ),
+        err => refused(lang, &err.to_string()),
     }
 }
 
@@ -182,11 +282,23 @@ pub(crate) fn seen(secrets: &Secrets, form: &str) -> Html {
 }
 
 /// The same words may already have been handed over. `confirm` is the form id that sends
-/// them anyway.
-pub(crate) fn question(lang: Lang, base: &str, confirm: Option<&str>) -> Html {
+/// them anyway. `named` are the agents it is about, where the text goes to several.
+pub(crate) fn question(lang: Lang, base: &str, named: &[String], confirm: Option<&str>) -> Html {
+    let names = named.join(", ");
     html! {
         span class="warn-text" data-question {
             @match lang {
+                Lang::Ko if !named.is_empty() => {
+                    (bind("아무에게도 안 보냈어. ")) strong { (names) }
+                    (bind("에게는 이 글을 이미 맡겼을 수 있어. "))
+                    a href={ (base) "/tasks" } { (bind("작업 목록")) }
+                    (bind("을 먼저 확인해. 그래도 고른 비서 모두에게 맡기려면 다시 눌러."))
+                },
+                Lang::En if !named.is_empty() => {
+                    "Nothing was sent. This task may already have been sent to " strong { (names) } ". Check the "
+                    a href={ (base) "/tasks" } { "task list" }
+                    " first. Press Send again to send it to everyone you chose anyway."
+                },
                 Lang::Ko => {
                     (bind("이 글은 이미 맡겼을 수 있어. "))
                     a href={ (base) "/tasks" } { (bind("작업 목록")) }
@@ -223,7 +335,7 @@ pub(crate) fn full(lang: Lang, base: &str) -> Html {
 }
 
 /// The daemon answered and did not take the task.
-pub(crate) fn send_refused(lang: Lang, reason: &str) -> Html {
+fn refused(lang: Lang, reason: &str) -> Html {
     if let Some(why) = rooms::refusal(lang, reason) {
         return send_failed(
             html! { (lang.bound("못 보냈어. ", "Not sent. ")) (why) },
@@ -252,22 +364,6 @@ pub(crate) fn check_the_list(lang: Lang, base: &str, before: String) -> Html {
             },
             Lang::En => { "Check the " a href={ (base) "/tasks" } { "task list" } " first." },
         }
-    }
-}
-
-/// The daemon was off. The page script says so differently once it is back.
-pub(crate) fn send_while_off(lang: Lang) -> Response {
-    html! {
-        span class="error-text" data-was-off { (lang.bound("데몬이 꺼져 있어서 못 보냈어.", "Not sent. The daemon is off.")) }
-    }
-    .into_response()
-}
-
-/// The socket is there and could not be opened, so the daemon never saw the task.
-pub(crate) fn send_unconnected(lang: Lang, reason: &str) -> Html {
-    html! {
-        span class="error-text" { (lang.bound("데몬에 연결하지 못해서 못 보냈어.", "Not sent. Could not connect to the daemon.")) }
-        (recorded(lang.t("오류 내용 (원문)", "Error (original)"), reason))
     }
 }
 

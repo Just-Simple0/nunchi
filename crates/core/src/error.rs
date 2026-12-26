@@ -42,7 +42,7 @@ pub enum Error {
     IdempotencyKeyReused {
         agent: String,
         task_id: String,
-        /// `prompt` or `room`.
+        /// `prompt`, `room` or `source`.
         differs: &'static str,
     },
     #[error(
@@ -58,6 +58,12 @@ pub enum Error {
     RoomArchived,
     #[error("this agent is not in the room; nothing was sent")]
     AgentNotInRoom,
+    #[error("the task `{0}` whose reply is passed on was not found; nothing was sent")]
+    SourceNotFound(String),
+    #[error("only the reply of a completed task can be passed on; nothing was sent")]
+    SourceNotCompleted,
+    #[error("a reply can be passed on only inside its own room; nothing was sent")]
+    SourceInOtherRoom,
     #[error("invalid room name: use 1 to 80 characters, without line breaks or control characters")]
     InvalidRoomName,
     #[error("invalid room agents: choose 1 to 10 different agents")]

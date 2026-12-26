@@ -2,7 +2,7 @@
 
 use nunchi_core::Error;
 use nunchi_core::ipc::{ApprovalPage, Client};
-use nunchi_core::model::{Event, HistoryQuery, TaskPage, TaskQuery};
+use nunchi_core::model::{Event, HistoryQuery, Task, TaskPage, TaskQuery};
 use nunchi_core::room::{Room, RoomPage, RoomQuery};
 
 /// Why the daemon could not answer.
@@ -68,6 +68,16 @@ pub(crate) async fn room(client: &Client, id: &str) -> Result<Option<Room>, Unav
         ..Default::default()
     };
     Ok(rooms(client, query).await?.rooms.pop())
+}
+
+/// One task, or `None` when there is none with this id.
+pub(crate) async fn task(client: &Client, id: &str) -> Result<Option<Task>, Unavailable> {
+    // The daemon reports errors as text, so its own wording of this one is compared whole.
+    let not_found = Error::TaskNotFound(id.to_owned()).to_string();
+    match client.status(id).await {
+        Err(Error::Remote(message)) if message == not_found => Ok(None),
+        found => Ok(Some(found?)),
+    }
 }
 
 pub(crate) async fn tasks(client: &Client, query: TaskQuery) -> Result<TaskPage, Unavailable> {

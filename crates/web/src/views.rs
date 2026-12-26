@@ -8,6 +8,7 @@ mod approvals;
 mod chat;
 mod composer;
 mod layout;
+mod pass;
 mod rooms;
 mod search;
 mod tasks;
@@ -29,8 +30,7 @@ use crate::send::{MAX_FORM_BYTES, acknowledge, forget, send};
 use crate::{App, Lang, guard};
 
 pub(crate) use composer::{
-    check_the_list, full, question, said, seen, send_failed, send_refused, send_unconnected,
-    send_while_off, sent,
+    check_the_list, full, none_sent, question, results, said, seen, send_failed, sent,
 };
 
 /// Room for a name and ten agents, also where both are far too long.
@@ -64,6 +64,12 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route(
             "/send",
             post(send).layer(DefaultBodyLimit::max(MAX_FORM_BYTES)),
+        )
+        .route(
+            "/pass",
+            get(pass::page)
+                .post(pass::act)
+                .layer(DefaultBodyLimit::max(pass::MAX_PASS_FORM_BYTES)),
         )
         // Each form posts to its own page, so asking for that page again shows what is stored.
         .merge(

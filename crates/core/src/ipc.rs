@@ -57,6 +57,9 @@ pub enum Request {
         /// Added later still, and refused by an older daemon in the same way.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         room_id: Option<String>,
+        /// Added after `room_id`, likewise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_task_id: Option<String>,
     },
     Status {
         task_id: String,
@@ -333,10 +336,12 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             prompt,
             idempotency_key,
             room_id,
+            source_task_id,
         } => {
             let options = AskOptions {
                 idempotency_key: idempotency_key.as_deref(),
                 room_id: room_id.as_deref(),
+                source_task_id: source_task_id.as_deref(),
             };
             hub.submit_with(&agent, &prompt, options)
                 .await
@@ -429,6 +434,7 @@ impl Client {
             prompt: prompt.to_owned(),
             idempotency_key: options.idempotency_key.map(str::to_owned),
             room_id: options.room_id.map(str::to_owned),
+            source_task_id: options.source_task_id.map(str::to_owned),
         };
         let (task, existing) = match self.call(&request).await? {
             Reply::Task(task) => (task, false),
