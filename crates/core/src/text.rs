@@ -1,4 +1,5 @@
-//! Cleaning text an agent wrote before anyone else reads it.
+//! Characters a reader cannot see. Text an agent wrote loses them before anyone else reads it;
+//! a room name that has one is refused.
 
 /// Drops control characters except line feed and tab, plus bidi controls, invisible and
 /// tag characters that can hide or reorder text in the reader's view. Unicode line
@@ -14,6 +15,14 @@ pub fn sanitize(text: &str) -> String {
             _ => Some(ch),
         })
         .collect()
+}
+
+/// Whether a name may not have this character. Differs from what [`sanitize`] drops in two
+/// ways: line feeds, tabs and line separators are refused, and so is the blank U+2800. The
+/// emoji characters U+200D and U+FE0F are not judged alone: the name looks at what is around
+/// them first.
+pub(crate) fn is_hidden_in_name(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{2800}') || is_invisible(ch)
 }
 
 /// Unicode's Default_Ignorable_Code_Point plus the annotation marks U+FFF9..FFFB. U+FE0F
@@ -66,5 +75,15 @@ mod tests {
             sanitize("a\u{2010}b\u{2011}c\u{2012}d\u{2013}e\u{2212}f\u{FE63}g\u{FF0D}h"),
             "a-b-c-d-e-f-g-h"
         );
+    }
+
+    #[test]
+    fn names_and_text_differ_only_where_they_say_so() {
+        for ch in '\0'..=char::MAX {
+            let dropped = sanitize(&ch.to_string()).is_empty();
+            let refused_only = matches!(ch, '\n' | '\t' | '\u{2028}' | '\u{2029}' | '\u{2800}');
+            assert_eq!(is_hidden_in_name(ch), dropped || refused_only, "{ch:?}");
+            assert!(!(dropped && refused_only), "{ch:?}");
+        }
     }
 }

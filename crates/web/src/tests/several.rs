@@ -155,6 +155,26 @@ async fn if_one_may_have_the_text_nothing_goes_and_the_question_covers_that_set_
 }
 
 #[tokio::test]
+async fn a_confirmation_asks_again_when_another_of_them_got_the_text_meanwhile() {
+    let (daemon, web) = trip(Lang::En).await;
+    press(&web, &issue(&web), &["mailbox"], "once").await;
+    let (question, _) = press(&web, &issue(&web), &BOTH, "once").await;
+    assert!(!question.contains("<strong>helper</strong>"), "{question}");
+    let (_, sent) = press(&web, &issue(&web), &["helper"], "once").await;
+    assert!(sent, "from another tab");
+    leap(Duration::from_secs(1));
+
+    let (again, sent) = press(&web, &field(&question, "form"), &BOTH, "once").await;
+    assert!(again.contains("data-question") && !sent, "{again}");
+    assert!(again.contains("<strong>helper, mailbox</strong>"));
+    assert_eq!(daemon.tasks().await.len(), 2, "nobody got it again");
+    leap(Duration::from_secs(1));
+    let (_, sent) = press(&web, &field(&again, "form"), &BOTH, "once").await;
+    assert!(sent);
+    assert_eq!(daemon.tasks().await.len(), 4);
+}
+
+#[tokio::test]
 async fn one_that_cannot_be_sent_to_does_not_hold_back_the_other() {
     for (lang, off, sent) in [
         (Lang::Ko, "못\u{a0}보냈어", "맡겼어."),
