@@ -17,6 +17,7 @@ use super::missing_page;
 use super::run::is_running;
 use crate::auth::same;
 use crate::data;
+use crate::send::{Switched, issue_switch, switch};
 use crate::views::layout::{Section, shell};
 use crate::views::{IdQuery, query_value, unavailable};
 use crate::{App, Lang};
@@ -30,9 +31,9 @@ pub(in crate::views) fn path(relay: &Relay) -> String {
     stops.join(" → ")
 }
 
-/// The part of the page that edits a room. `typed` is what a refused form held.
-pub(super) fn settings(lang: Lang, app: &App, room: &Room, typed: Option<&Relay>) -> Html {
-    let relay = typed.unwrap_or(&room.relay);
+/// The part of the page that edits a room. `relay` is what its form holds: what is
+/// stored, or what was typed into a refused one.
+pub(super) fn settings(lang: Lang, app: &App, room: &Room, relay: &Relay) -> Html {
     let action = format!(
         "{}/room/relay?id={}",
         app.secrets.base,
@@ -92,11 +93,23 @@ pub(super) fn settings(lang: Lang, app: &App, room: &Room, typed: Option<&Relay>
     }
 }
 
-/// The page that turns the automatic mode on, after saying what can go wrong.
-async fn review(lang: Lang, app: &App, room: &Room, relay: &Relay) -> Html {
+/// The page that turns the automatic mode on, after saying what can go wrong. Its id does so
+/// once, for exactly the room, the order and the number shown here.
+async fn review(
+    lang: Lang,
+    app: &App,
+    room: &Room,
+    relay: &Relay,
+    problem: Option<Html>,
+) -> Response {
     let base = &app.secrets.base;
+    let Ok(id) = issue_switch(app, &room.id, relay) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let failed = problem.is_some();
     let tasks = u16::from(relay.hand_overs) + 1;
     let body = html! {
+        @if let Some(problem) = problem { (problem) }
         dl class="facts" {
             dt { (lang.t("방", "Room")) } dd { (room.name) }
             dt { (lang.t("순서", "Order")) } dd id="review-path" { (path(relay)) }
@@ -123,6 +136,7 @@ async fn review(lang: Lang, app: &App, room: &Room, relay: &Relay) -> Html {
         }
         form class="actions" method="post" action={ (base) "/room/relay?id=" (query_value(&room.id)) } {
             input type="hidden" name="csrf" value=(app.secrets.csrf);
+            input type="hidden" name="form" value=(id);
             @for agent in &relay.order { input type="hidden" name="agent" value=(agent); }
             input type="hidden" name="hand_overs" value=(relay.hand_overs);
             button type="submit" name="step" value="on" { (lang.t("자동으로 넘기기 켜기", "Turn on automatic mode")) }
@@ -130,7 +144,11 @@ async fn review(lang: Lang, app: &App, room: &Room, relay: &Relay) -> Html {
         }
     };
     let title = lang.t("자동으로 넘기기", "Automatic mode");
-    shell(lang, app, Section::Room(&room.id), title, body).await
+    let page = shell(lang, app, Section::Room(&room.id), title, body).await;
+    match failed {
+        true => refused(page),
+        false => page.into_response(),
+    }
 }
 
 /// The settings are part of the page that edits the room.
@@ -145,7 +163,7 @@ pub(crate) async fn act(
     Query(query): Query<IdQuery>,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Response {
-    let (mut allowed, mut step) = (false, String::new());
+    let (mut allowed, mut step, mut id) = (false, String::new(), String::new());
     let mut relay = Relay {
         automatic: true,
         ..Default::default()
@@ -154,6 +172,7 @@ pub(crate) async fn act(
         match field.as_str() {
             "csrf" => allowed = same(&app.secrets.csrf, &value),
             "step" => step = value,
+            "form" => id = value,
             "agent" if !value.is_empty() => relay.order.push(value),
             // Zero is refused like any other number out of range.
             "hand_overs" => relay.hand_overs = value.parse().unwrap_or(0),
@@ -167,50 +186,66 @@ pub(crate) async fn act(
         room_id: query.id.clone(),
         ..Default::default()
     };
-    match step.as_str() {
-        "off" => change.automatic = Some(false),
-        "on" => {
-            change.automatic = Some(true);
-            change.order = Some(relay.order.clone());
-            change.hand_overs = Some(relay.hand_overs);
+    // What a daemon that was asked did not do, and whether an earlier press asked it.
+    let (mut failed, mut before) = (None, false);
+    if step == "off" {
+        change.automatic = Some(false);
+        match app.client.change_room(change).await {
+            Ok(room) => return to_room(&app, &room.id),
+            Err(err) => failed = Some(err),
         }
-        _ => {
-            let room = match data::room(&app.client, &query.id).await {
-                Ok(Some(room)) => room,
-                Ok(None) => return missing_page(lang, &app).await,
-                Err(why) => {
-                    let title = lang.t("자동으로 넘기기", "Automatic mode");
-                    let body = unavailable(lang, &why);
-                    return refused(shell(lang, &app, Section::Room(&query.id), title, body).await);
-                }
-            };
-            if step == "edit" {
-                return edit_again(lang, &app, room, &relay, None)
-                    .await
-                    .into_response();
-            }
-            return match relay.check(&room.agents) {
-                Ok(()) => review(lang, &app, &room, &relay).await.into_response(),
-                // Worded as the daemon would report it.
-                Err(err) => {
-                    let problem = not_saved(lang, Error::Remote(err.to_string()));
-                    refused(edit_again(lang, &app, room, &relay, Some(problem)).await)
-                }
-            };
+    } else if step == "on" {
+        change.automatic = Some(true);
+        change.order = Some(relay.order.clone());
+        change.hand_overs = Some(relay.hand_overs);
+        let client = app.client.clone();
+        let change = async move { client.change_room(change).await };
+        match switch(&app, &id, (&query.id, &relay), change).await {
+            Switched::Now(Ok(room)) => return to_room(&app, &room.id),
+            Switched::Now(Err(err)) => failed = Some(err),
+            Switched::Before => before = true,
+            Switched::Unconfirmed => {}
         }
     }
-    let err = match app.client.change_room(change).await {
-        Ok(room) => return to_room(&app, &room.id),
-        Err(err) => err,
+    let title = lang.t("자동으로 넘기기", "Automatic mode");
+    let problem = failed.map(|err| not_saved(lang, err));
+    let room = match data::room(&app.client, &query.id).await {
+        Ok(Some(room)) => room,
+        Ok(None) => return missing_page(lang, &app).await,
+        Err(why) => {
+            let body = problem.unwrap_or_else(|| unavailable(lang, &why));
+            return refused(shell(lang, &app, Section::Room(&query.id), title, body).await);
+        }
     };
-    let problem = not_saved(lang, err);
-    match data::room(&app.client, &query.id).await {
-        Ok(Some(room)) if room.archived_ms.is_none() => {
-            refused(edit_again(lang, &app, room, &relay, Some(problem)).await)
-        }
-        _ => {
-            let title = lang.t("자동으로 넘기기", "Automatic mode");
-            refused(shell(lang, &app, Section::Room(&query.id), title, problem).await)
-        }
+    if room.archived_ms.is_some() {
+        let archived = || not_saved(lang, Error::Remote(Error::RoomArchived.to_string()));
+        let body = problem.unwrap_or_else(archived);
+        return refused(shell(lang, &app, Section::Room(&query.id), title, body).await);
     }
+    // A second press of the button that turned it on.
+    if before && room.relay == relay {
+        return to_room(&app, &room.id);
+    }
+    if problem.is_some() {
+        return refused(edit_again(lang, &app, &room, &relay, problem).await);
+    }
+    if step == "edit" {
+        return edit_again(lang, &app, &room, &relay, None)
+            .await
+            .into_response();
+    }
+    if let Err(err) = relay.check(&room.agents) {
+        // Worded as the daemon would report it.
+        let problem = not_saved(lang, Error::Remote(err.to_string()));
+        return refused(edit_again(lang, &app, &room, &relay, Some(problem)).await);
+    }
+    let unconfirmed = (step == "on").then(|| {
+        html! {
+            p class="notice error" role="alert" {
+                (lang.bound("아무것도 바꾸지 않았어. 확인 화면에서 본 설정과 다르거나 그 화면이 오래됐어. 아래 내용을 읽고 다시 눌러 줘.",
+                    "Nothing was changed. This is not what a confirmation page showed, or that page is out of date. Read this and press again."))
+            }
+        }
+    });
+    review(lang, &app, &room, &relay, unconfirmed).await
 }

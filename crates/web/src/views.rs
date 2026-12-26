@@ -30,7 +30,7 @@ use crate::send::{MAX_FORM_BYTES, acknowledge, forget, send};
 use crate::{App, Lang, guard};
 
 pub(crate) use composer::{
-    check_the_list, full, none_sent, question, results, said, send_failed, sent,
+    check_the_list, full, none_sent, question, results, said, send_failed, sent, way_back,
 };
 pub(crate) use rooms::run::offer_stop;
 

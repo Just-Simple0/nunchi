@@ -5,13 +5,13 @@ use std::time::Duration;
 
 use nunchi_core::provider::ProviderEvent;
 use nunchi_core::room::{Room, RoomQuery};
-use nunchi_core::run::RunStop;
-use reqwest::header;
+use nunchi_core::run::{Relay, RunStop};
+use reqwest::{Response, header};
 
-use super::harness::{Daemon, Web, leap, unanswering};
+use super::harness::{Daemon, HOSTILE, Web, leap, unanswering};
 use super::rooms::{field, post, start};
 use crate::Lang;
-use crate::send::lock;
+use crate::send::{issue_switch, lock};
 
 const BOTH: [&str; 2] = ["helper", "mailbox"];
 const SETTINGS: &str = "/room/relay?id=trip";
@@ -30,11 +30,32 @@ fn chosen<'a>(step: &'a str, order: &[&'a str], hand_overs: &'a str) -> Vec<(&'a
     fields
 }
 
+/// The page that confirms these settings, asked for as the settings form does.
+async fn review(web: &Web, order: &[&str], hand_overs: &str) -> String {
+    let review = post(web, SETTINGS, &chosen("review", order, hand_overs)).await;
+    assert_eq!(review.status(), 200);
+    review.text().await.unwrap()
+}
+
+/// Presses the button of that page, with these values.
+async fn confirm(web: &Web, page: &str, order: &[&str], hand_overs: &str) -> Response {
+    let id = field(page, "form");
+    let mut fields = chosen("on", order, hand_overs);
+    fields.push(("form", &id));
+    post(web, SETTINGS, &fields).await
+}
+
+/// Turns the automatic mode on, or changes it, the only way there is.
+async fn turn_on(web: &Web, order: &[&str], hand_overs: &str) {
+    let page = review(web, order, hand_overs).await;
+    let on = confirm(web, &page, order, hand_overs).await;
+    assert_eq!(on.status(), 303);
+}
+
 async fn automatic(lang: Lang) -> (Daemon, Web) {
     let (daemon, web) = start(lang).await;
     daemon.room("trip", "Busan trip", &BOTH).await;
-    let on = post(&web, SETTINGS, &chosen("on", &["mailbox", "helper"], "3")).await;
-    assert_eq!(on.status(), 303);
+    turn_on(&web, &["mailbox", "helper"], "3").await;
     (daemon, web)
 }
 
@@ -74,9 +95,7 @@ async fn automatic_mode_is_turned_on_only_from_the_page_that_says_what_can_go_wr
         assert!(!edit.contains(r#"value="on""#));
 
         let order = ["mailbox", "helper"];
-        let review = post(&web, SETTINGS, &chosen("review", &order, "3")).await;
-        assert_eq!(review.status(), 200);
-        let review = review.text().await.unwrap();
+        let review = review(&web, &order, "3").await;
         assert!(review.contains("mailbox → helper → mailbox → helper"));
         for (ko, en) in [
             ("숨은 지시", "hidden instructions"),
@@ -90,7 +109,7 @@ async fn automatic_mode_is_turned_on_only_from_the_page_that_says_what_can_go_wr
             "a review changes nothing"
         );
 
-        let on = post(&web, SETTINGS, &chosen("on", &order, "3")).await;
+        let on = confirm(&web, &review, &order, "3").await;
         assert_eq!(on.status(), 303);
         let relay = room(&daemon).await.relay;
         assert!(relay.automatic && relay.order == order && relay.hand_overs == 3);
@@ -182,7 +201,7 @@ async fn a_page_that_shows_another_order_or_number_starts_nothing() {
     let (daemon, web) = automatic(Lang::En).await;
     for (order, hand_overs) in [(["helper", "mailbox"], "3"), (["mailbox", "helper"], "4")] {
         let page = web.page("/room?id=trip").await;
-        post(&web, SETTINGS, &chosen("on", &order, hand_overs)).await;
+        turn_on(&web, &order, hand_overs).await;
         let refused = send(&web, &composer(&page, "plan")).await;
         assert!(refused.contains("Refresh and check"), "{refused}");
     }
@@ -246,7 +265,7 @@ async fn the_form_of_an_automatic_room_sends_only_what_its_page_showed() {
     let (daemon, web) = automatic(Lang::En).await;
     let shown = composer(&web.page("/room?id=trip").await, "plan");
     // The room now does what the changed posts below say, so only the form's id tells.
-    post(&web, SETTINGS, &chosen("on", &["helper", "mailbox"], "10")).await;
+    turn_on(&web, &["helper", "mailbox"], "10").await;
     let mut turned = with(&with(&shown, "agent", Some("helper")), "path", None);
     turned.extend(["helper", "mailbox"].map(|agent| ("path".into(), agent.into())));
     let composers = lock(&web.app).issue().unwrap();
@@ -271,7 +290,7 @@ async fn the_form_of_an_automatic_room_sends_only_what_its_page_showed() {
     assert_eq!(room(&daemon).await.run, None);
 
     // None of that used the form up, and it starts what it showed once the room does that.
-    post(&web, SETTINGS, &chosen("on", &["mailbox", "helper"], "3")).await;
+    turn_on(&web, &["mailbox", "helper"], "3").await;
     assert!(send(&web, &shown).await.contains("Sent."));
     let run = room(&daemon).await.run.unwrap();
     assert_eq!((run.task.agent.as_str(), run.hand_overs), ("mailbox", 3));
@@ -302,7 +321,7 @@ async fn boxes_opened_before_the_room_became_automatic_send_only_to_the_ticked_o
     let (daemon, web) = start(Lang::En).await;
     daemon.room("trip", "Busan trip", &BOTH).await;
     let mut boxes = composer(&web.page("/room?id=trip").await, "plan");
-    post(&web, SETTINGS, &chosen("on", &["mailbox", "helper"], "3")).await;
+    turn_on(&web, &["mailbox", "helper"], "3").await;
     assert!(send(&web, &boxes).await.contains("Choose at least one"));
     boxes.push(("agent".into(), "helper".into()));
     // An order added to that form is not one its page showed.
@@ -345,8 +364,122 @@ async fn a_daemon_that_does_not_know_automatic_rooms_has_to_be_restarted() {
     });
     let web = Web::with_language(socket, Some(Lang::En), None).await;
     web.log_in().await;
-    let refused = post(&web, SETTINGS, &chosen("on", &BOTH, "3")).await;
+    let relay = Relay {
+        automatic: true,
+        order: BOTH.map(str::to_owned).to_vec(),
+        hand_overs: 3,
+    };
+    let id = issue_switch(&web.app, "trip", &relay).unwrap();
+    let mut fields = chosen("on", &BOTH, "3");
+    fields.push(("form", &id));
+    let refused = post(&web, SETTINGS, &fields).await;
     assert_eq!(refused.status(), 422);
     let refused = refused.text().await.unwrap();
     assert!(refused.contains("Not saved.") && refused.contains("daemon is too old"));
+}
+
+#[tokio::test]
+async fn only_what_a_confirmation_page_showed_is_turned_on() {
+    let (daemon, web) = start(Lang::En).await;
+    for id in ["trip", "work"] {
+        daemon.room(id, id, &BOTH).await;
+    }
+    let order = ["mailbox", "helper"];
+    let page = review(&web, &order, "3").await;
+    let id = field(&page, "form");
+    let composers = lock(&web.app).issue().unwrap();
+    for (path, id, order, hand_overs) in [
+        (SETTINGS, "", order, "3"),
+        (SETTINGS, &*"0".repeat(64), order, "3"),
+        (SETTINGS, &composers, order, "3"),
+        (SETTINGS, &id, ["helper", "mailbox"], "3"),
+        (SETTINGS, &id, order, "4"),
+        ("/room/relay?id=work", &id, order, "3"),
+    ] {
+        let mut fields = chosen("on", &order, hand_overs);
+        fields.push(("form", id));
+        let refused = post(&web, path, &fields).await;
+        assert_eq!(refused.status(), 422, "{path} {order:?} {hand_overs}");
+        let refused = refused.text().await.unwrap();
+        assert!(refused.contains("Nothing was changed."), "{refused}");
+        assert!(refused.contains("hidden instructions"), "the whole page");
+        assert!(refused.contains(&format!("{} → {}", order[0], order[1])));
+        assert_eq!(room(&daemon).await.relay, Relay::default());
+    }
+    // None of that used the id up, and the page shown instead confirms what it shows.
+    assert_eq!(confirm(&web, &page, &order, "3").await.status(), 303);
+    let direct = post(&web, SETTINGS, &chosen("on", &["helper", "mailbox"], "8")).await;
+    let shown = direct.text().await.unwrap();
+    assert_eq!(room(&daemon).await.relay.hand_overs, 3);
+    let turned = confirm(&web, &shown, &["helper", "mailbox"], "8").await;
+    assert_eq!(turned.status(), 303);
+    let relay = room(&daemon).await.relay;
+    assert_eq!((relay.order[0].as_str(), relay.hand_overs), ("helper", 8));
+}
+
+#[tokio::test]
+async fn a_confirmation_works_once_and_a_double_press_is_harmless() {
+    let (daemon, web) = start(Lang::En).await;
+    daemon.room("trip", "Busan trip", &BOTH).await;
+    let order = ["mailbox", "helper"];
+    let page = review(&web, &order, "3").await;
+    let (one, two) = tokio::join!(
+        confirm(&web, &page, &order, "3"),
+        confirm(&web, &page, &order, "3")
+    );
+    assert_eq!((one.status().as_u16(), two.status().as_u16()), (303, 303));
+    // Nor does one that comes late end what has begun since.
+    let composed = composer(&web.page("/room?id=trip").await, "plan");
+    assert!(send(&web, &composed).await.contains("Sent."));
+    assert_eq!(confirm(&web, &page, &order, "3").await.status(), 303);
+    assert_eq!(room(&daemon).await.run.unwrap().stop, None);
+
+    // Switching back takes one press and no id. The old one does not undo it.
+    let off = post(&web, SETTINGS, &[("step", "off")]).await;
+    assert_eq!(off.status(), 303);
+    let late = confirm(&web, &page, &order, "3").await;
+    assert_eq!(late.status(), 422);
+    assert!(late.text().await.unwrap().contains("Nothing was changed."));
+    assert!(!room(&daemon).await.relay.automatic);
+}
+
+#[tokio::test]
+async fn a_confirmation_of_an_assistant_that_left_meanwhile_is_refused_by_the_daemon() {
+    let (daemon, web) = start(Lang::En).await;
+    daemon.room("trip", "Busan trip", &BOTH).await;
+    let page = review(&web, &BOTH, "3").await;
+    let fields = [("name", "Busan trip"), ("agent", "helper")];
+    post(&web, "/room/edit?id=trip", &fields).await;
+    let refused = confirm(&web, &page, &BOTH, "3").await;
+    assert_eq!(refused.status(), 422);
+    let refused = refused.text().await.unwrap();
+    assert!(refused.contains("at least two different assistants"));
+    assert!(!room(&daemon).await.relay.automatic);
+}
+
+#[tokio::test]
+async fn the_edit_page_says_what_ends_a_run_and_the_same_assistants_do_not() {
+    let (daemon, web) = automatic(Lang::En).await;
+    let warning = "Adding or removing an assistant of this room";
+    let edit = "/room/edit?id=trip";
+    assert!(!web.page(edit).await.contains(warning));
+    let composed = composer(&web.page("/room?id=trip").await, "plan");
+    assert!(send(&web, &composed).await.contains("Sent."));
+    assert!(web.page(edit).await.contains(warning));
+    let mut fields = vec![
+        ("name", "Jeju trip"),
+        ("agent", BOTH[0]),
+        ("agent", BOTH[1]),
+    ];
+    assert_eq!(post(&web, edit, &fields).await.status(), 303);
+    let renamed = room(&daemon).await;
+    assert_eq!(
+        (&*renamed.name, renamed.run.unwrap().stop),
+        ("Jeju trip", None)
+    );
+    fields.push(("agent", HOSTILE));
+    assert_eq!(post(&web, edit, &fields).await.status(), 303);
+    let changed = room(&daemon).await;
+    assert_eq!(changed.run.unwrap().stop, Some(RunStop::Changed));
+    assert!(changed.relay.automatic, "the order still holds");
 }

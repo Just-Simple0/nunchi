@@ -454,11 +454,6 @@ fn a_change_of_who_gets_replies_ends_the_run_and_other_changes_do_not() {
             Some(RunStop::Changed),
             false,
         ),
-        (
-            with(|c| c.agents = Some(strings(&["c", "b", "a"]))),
-            None,
-            true,
-        ),
         (with(|c| c.name = Some("work".into())), None, true),
         (with(|c| c.hand_overs = Some(3)), None, true),
     ] {
@@ -470,6 +465,62 @@ fn a_change_of_who_gets_replies_ends_the_run_and_other_changes_do_not() {
         assert_eq!(room(&ledger), changed);
         assert_eq!(pass(&ledger).is_some(), why.is_none(), "{change:?}");
     }
+}
+
+#[test]
+fn any_change_of_the_rooms_agents_ends_the_run_and_saving_the_same_ones_does_not() {
+    let changed = Some(RunStop::Changed);
+    for (agents, name, why, automatic_after) in [
+        // `c` is in the room and not in the order.
+        (Some(&["a", "b"][..]), None, changed, true),
+        (Some(&["a", "b", "c", "d"]), None, changed, true),
+        (Some(&["a", "b", "d"]), None, changed, true),
+        (Some(&["c", "b", "a"]), None, changed, true),
+        (Some(&["a", "c"]), None, changed, false),
+        (Some(&["a", "b", "c"]), None, None, true),
+        // What the page that edits a room sends for a new name alone.
+        (Some(&["a", "b", "c"]), Some("work"), None, true),
+        (None, Some("work"), None, true),
+    ] {
+        let ledger = automatic(&["a", "b", "c"], 3);
+        let order = RoomChange {
+            order: Some(strings(&["a", "b"])),
+            ..change()
+        };
+        ledger.change_room(&order, |_| true).unwrap();
+        reply(&ledger, &begin(&ledger), "one");
+        // The hub has already found the reply that is due.
+        let due = ledger.due_runs().unwrap().remove(0);
+        let edit = RoomChange {
+            agents: agents.map(strings),
+            name: name.map(str::to_owned),
+            ..change()
+        };
+        let room = ledger.change_room(&edit, |_| true).unwrap();
+        assert_eq!(room.run.unwrap().stop, why, "{edit:?}");
+        assert_eq!(room.relay.automatic, automatic_after, "{edit:?}");
+        let routes = [("b".to_owned(), LOCAL)].into();
+        let made = ledger.hand_over(&due, &routes, |_, _| false).unwrap();
+        assert_eq!(made.is_some(), why.is_none(), "{edit:?}");
+        assert_eq!(count(&ledger), 1 + u32::from(why.is_none()), "{edit:?}");
+    }
+}
+
+#[test]
+fn the_agents_change_and_the_run_ends_together_or_neither_does() {
+    let ledger = automatic(&["a", "b"], 3);
+    begin(&ledger);
+    let refuse = "CREATE TRIGGER refuse BEFORE UPDATE OF stop ON runs
+                  BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    ledger.lock().execute_batch(refuse).unwrap();
+    let before = room(&ledger);
+    let joined = RoomChange {
+        agents: Some(strings(&["a", "b", "c"])),
+        ..change()
+    };
+    let failed = ledger.change_room(&joined, |_| true);
+    assert!(matches!(failed, Err(Error::Ledger(_))));
+    assert_eq!(room(&ledger), before);
 }
 
 #[test]

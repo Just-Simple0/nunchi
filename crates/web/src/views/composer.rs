@@ -389,6 +389,18 @@ fn refused(lang: Lang, reason: &str) -> Html {
     }
 }
 
+/// From an answer that is a page of its own to where the text was written.
+pub(crate) fn way_back(lang: Lang, base: &str, room: Option<&str>) -> Html {
+    html! {
+        p {
+            @match room {
+                Some(id) => a href={ (base) "/room?id=" (query_value(id)) } { (lang.t("방으로 돌아가기", "Back to the room")) },
+                None => a href={ (base) "/chat" } { (lang.t("채팅으로 돌아가기", "Back to chat")) },
+            }
+        }
+    }
+}
+
 /// One of the dashboard's own sentences, kept readable across lines.
 pub(crate) fn said(lang: Lang, ko: &str, en: &str) -> Html {
     html! { (lang.bound(ko, en)) }

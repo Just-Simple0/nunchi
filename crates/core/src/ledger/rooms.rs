@@ -72,7 +72,7 @@ impl Ledger {
 
     /// Only an agent that joins has to be registered: one that is gone may stay in its room.
     /// A room that loses an agent of its order goes back to passing replies on by hand. Any
-    /// change to how it passes them on, and archiving it, ends its run.
+    /// change to its agents or to how it passes replies on, and archiving it, ends its run.
     pub(crate) fn change_room(
         &self,
         change: &RoomChange,
@@ -104,6 +104,10 @@ impl Ledger {
         if let Some(name) = &change.name {
             room.name = clean_name(name)?.to_owned();
         }
+        let members_changed = change
+            .agents
+            .as_ref()
+            .is_some_and(|new| *new != room.agents);
         if let Some(agents) = &change.agents {
             check_agents(agents)?;
             check_registered(agents, &room.agents, &registered)?;
@@ -121,7 +125,7 @@ impl Ledger {
             runs::end(&tx, &room.id, RunStop::Archived)?;
         } else if before.automatic && change.automatic == Some(false) {
             runs::end(&tx, &room.id, RunStop::Switched)?;
-        } else if room.relay != before {
+        } else if members_changed || room.relay != before {
             runs::end(&tx, &room.id, RunStop::Changed)?;
         }
         if change.agents.is_some() || room.relay.order != before.order {

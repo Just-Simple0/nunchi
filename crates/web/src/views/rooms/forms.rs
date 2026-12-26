@@ -13,6 +13,7 @@ use nunchi_core::room::{NewRoom, Room, RoomChange};
 use nunchi_core::run::Relay;
 use serde::Deserialize;
 
+use super::run::is_running;
 use super::{missing_page, refusal, relay};
 use crate::auth::{random, same};
 use crate::data::{self, Unavailable};
@@ -58,11 +59,11 @@ struct Draft {
 }
 
 impl Draft {
-    fn of(room: Room) -> Self {
+    fn of(room: &Room) -> Self {
         Self {
-            id: room.id,
-            name: room.name,
-            agents: room.agents,
+            id: room.id.clone(),
+            name: room.name.clone(),
+            agents: room.agents.clone(),
         }
     }
 
@@ -208,20 +209,20 @@ pub(crate) async fn create(
 pub(super) async fn edit_again(
     lang: Lang,
     app: &App,
-    room: Room,
+    room: &Room,
     typed: &Relay,
     problem: Option<Html>,
 ) -> Html {
-    let settings = relay::settings(lang, app, &room, Some(typed));
-    edit_form(lang, app, &Draft::of(room), problem, settings).await
+    edit_form(lang, app, &Draft::of(room), Some((room, typed)), problem).await
 }
 
+/// `stored` is the room and how its form passes replies on, unless the room cannot be read.
 async fn edit_form(
     lang: Lang,
     app: &App,
     draft: &Draft,
+    stored: Option<(&Room, &Relay)>,
     problem: Option<Html>,
-    settings: Html,
 ) -> Html {
     let base = &app.secrets.base;
     let id = query_value(&draft.id);
@@ -229,6 +230,10 @@ async fn edit_form(
     let agents = app.client.agents().await.unwrap_or_default();
     let body = html! {
         @if let Some(problem) = problem { (problem) }
+        @if stored.is_some_and(|(room, _)| is_running(room)) {
+            p class="notice warn" { (lang.bound("지금 자동으로 넘기는 중이야. 이 방의 비서를 더하거나 빼거나 방을 보관하면 그건 멈춰. 이름만 바꾸면 계속돼.",
+                "Replies are being passed on right now. Adding or removing an assistant of this room, or archiving it, stops that. Changing only the name does not.")) }
+        }
         form class="room-form" method="post" action={ (base) "/room/edit?id=" (id) } {
             input type="hidden" name="csrf" value=(app.secrets.csrf);
             (fields(lang, draft, &agents))
@@ -237,7 +242,7 @@ async fn edit_form(
                 a class="more" href={ (base) "/room?id=" (id) } { (lang.t("취소", "Cancel")) }
             }
         }
-        (settings)
+        @if let Some((room, relay)) = stored { (relay::settings(lang, app, room, relay)) }
         h2 { (lang.t("방 보관", "Archive room")) }
         p { (lang.bound("보관하면 새 일을 맡길 수 없고 메뉴에서 빠져. 대화는 그대로 남고, 언제든 되돌릴 수 있어.",
             "An archived room takes no new tasks and leaves the menu. Its conversation stays, and you can restore it at any time.")) }
@@ -276,8 +281,8 @@ pub(crate) async fn edit_page(
         // Restoring comes first, and the room's own page offers that.
         Ok(Some(room)) if room.archived_ms.is_some() => to_room(&app, &room.id),
         Ok(Some(room)) => {
-            let settings = relay::settings(lang, &app, &room, None);
-            edit_form(lang, &app, &Draft::of(room), None, settings)
+            let stored = Some((&room, &room.relay));
+            edit_form(lang, &app, &Draft::of(&room), stored, None)
                 .await
                 .into_response()
         }
@@ -317,12 +322,9 @@ pub(crate) async fn edit(
         Ok(room) => to_room(&app, &room.id),
         Err(err) => {
             let problem = Some(not_saved(lang, err));
-            // Left out while the room cannot be read.
-            let settings = match data::room(&app.client, &draft.id).await {
-                Ok(Some(room)) => relay::settings(lang, &app, &room, None),
-                _ => html! {},
-            };
-            refused(edit_form(lang, &app, &draft, problem, settings).await)
+            let room = data::room(&app.client, &draft.id).await.ok().flatten();
+            let stored = room.as_ref().map(|room| (room, &room.relay));
+            refused(edit_form(lang, &app, &draft, stored, problem).await)
         }
     }
 }

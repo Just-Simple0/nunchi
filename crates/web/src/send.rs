@@ -3,8 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::to_bytes;
 use axum::extract::{Form, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
 use nunchi_core::model::AskOptions;
@@ -24,6 +25,8 @@ mod forms;
 pub(crate) use forms::MAX_UNCONFIRMED;
 use forms::{Answered, Question, Stop, Words};
 pub(crate) use forms::{Forms, Results, Sent};
+mod switch;
+pub(crate) use switch::{Switched, issue_switch, switch};
 
 /// Longest prompt the form takes, in characters.
 pub(crate) const MAX_PROMPT_CHARS: usize = MAX_CHARS;
@@ -316,11 +319,28 @@ const NOBODY: (&str, &str) = (
     "Not sent. Choose at least one assistant.",
 );
 
+/// Without the page script the answer is a page of its own, and gets a way back.
 pub(crate) async fn send(
     Extension(lang): Extension<Lang>,
     State(app): State<Arc<App>>,
+    headers: HeaderMap,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Response {
+    let room = fields.iter().find(|(field, _)| field == "room");
+    let back = views::way_back(lang, &app.secrets.base, room.map(|(_, id)| &**id));
+    let answer = answer(lang, app, fields).await;
+    if headers.contains_key("hx-request") || answer.status() != StatusCode::OK {
+        return answer;
+    }
+    let (parts, body) = answer.into_parts();
+    let Ok(body) = to_bytes(body, usize::MAX).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let body = [&body[..], back.into_string().as_bytes()].concat();
+    Response::from_parts(parts, body.into())
+}
+
+async fn answer(lang: Lang, app: Arc<App>, fields: Vec<(String, String)>) -> Response {
     let mut allowed = false;
     let mut input = Press::default();
     let mut receivers = Ok(());
