@@ -54,6 +54,7 @@ struct Slot {
     /// The question this id was handed out to answer.
     asked: Option<Question>,
     /// Fingerprint of the preview this id came with; nothing else may be sent with it.
+    /// `None` for the composer's.
     preview: Option<u64>,
 }
 
@@ -160,17 +161,19 @@ impl Forms {
         self.fingerprints.hash_one(of)
     }
 
-    /// Whether this id came with exactly this preview.
-    pub(super) fn previewed(&self, id: &str, preview: u64) -> bool {
-        self.slots
-            .iter()
-            .any(|slot| slot.id == id && slot.preview == Some(preview))
-    }
-
     /// The form's cell, and whether this post answers the question asked about these words.
-    /// Any post spends the question, so changed words start afresh.
-    pub(super) fn open(&mut self, id: &str, press: u64) -> Option<(Cell, Answered)> {
-        let slot = self.slots.iter_mut().find(|slot| slot.id == id)?;
+    /// Any post spends the question, so changed words start afresh. An id is unknown to a post
+    /// of another kind: the composer's to a preview, a preview's to all but that very preview.
+    pub(super) fn open(
+        &mut self,
+        id: &str,
+        press: u64,
+        preview: Option<u64>,
+    ) -> Option<(Cell, Answered)> {
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|slot| slot.id == id && slot.preview == preview)?;
         let answered = match slot.asked.take() {
             Some(asked) if asked.press == press => {
                 if asked.at.elapsed() < READ_TIME {
@@ -348,7 +351,7 @@ mod tests {
     /// Presses the confirming id once it has been on screen for `after`.
     async fn confirm(forms: &mut Forms, question: &str, after: Duration) -> Answered {
         tokio::time::advance(after).await;
-        forms.open(question, WORDS).unwrap().1
+        forms.open(question, WORDS, None).unwrap().1
     }
 
     fn pending(forms: &Forms) -> Vec<&str> {

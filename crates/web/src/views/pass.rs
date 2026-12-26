@@ -18,7 +18,7 @@ use super::{IdQuery, empty, query_value, rooms, unavailable};
 use crate::auth::{random, same};
 use crate::data::{self, Unavailable};
 use crate::send::{
-    Answer, MAX_PROMPT_CHARS, Press, Relayed, Sent, is_previewed, issue_preview, line_feeds, press,
+    Answer, MAX_PROMPT_CHARS, Press, Relayed, Sent, issue_preview, line_feeds, press,
 };
 use crate::{App, Lang};
 
@@ -155,9 +155,7 @@ pub(crate) async fn act(
                 note: draft.note.clone(),
             }),
         };
-        if is_previewed(&app, &pressed)
-            && let Some(answer) = deliver(lang, &app, pressed).await
-        {
+        if let Some(answer) = deliver(lang, &app, pressed).await {
             return answer;
         }
         problem = Some(html! {
@@ -400,8 +398,8 @@ fn exactly(lang: Lang, app: &App, press: &Press, form: &str, author: Option<&str
     }
 }
 
-/// Sends the previewed text and says how it went. `None` when the preview is no longer
-/// known, and nothing went.
+/// Sends the previewed text and says how it went. `None` when this is not the preview its
+/// form id came with, or that is no longer known, and nothing went.
 async fn deliver(lang: Lang, app: &Arc<App>, pressed: Press) -> Option<Response> {
     let base = &app.secrets.base;
     let mut left = pressed.clone();

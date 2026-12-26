@@ -8,6 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
 use nunchi_core::model::AskOptions;
+use nunchi_core::relay::clean_note;
 use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
 
@@ -57,10 +58,12 @@ impl Press {
     }
 
     /// What counts as the same words. Each preview of a reply has its own code in the text,
-    /// so a relayed reply goes by its source and the note.
+    /// so a relayed reply goes by its source and the note as it is sent.
     fn words(&self, forms: &Forms) -> Words {
         let print = |agents: &[&String]| match &self.relayed {
-            Some(relayed) => forms.fingerprint((agents, true, relayed)),
+            Some(Relayed { source, note }) => {
+                forms.fingerprint((agents, true, source, clean_note(note)))
+            }
             None => forms.fingerprint((agents, false, &self.text)),
         };
         let mut everyone: Vec<&String> = self.agents.iter().collect();
@@ -78,7 +81,7 @@ impl Press {
 
 /// What came of a press.
 pub(crate) enum Answer {
-    /// This server does not know the form's id.
+    /// This server does not know the form's id, or not for this kind of press.
     Stale,
     /// The form was already used for something else, with these results if it is done.
     Used(Option<Results>),
@@ -100,7 +103,8 @@ pub(crate) async fn press(app: &Arc<App>, press: Press) -> Answer {
         let mut forms = lock(app);
         let words = press.words(&forms);
         let preview = press.relayed.is_some().then(|| press.preview(&forms));
-        (forms.open(&press.form, words.press), words, preview)
+        let opened = forms.open(&press.form, words.press, preview);
+        (opened, words, preview)
     };
     let Some((cell, answered)) = opened else {
         return Answer::Stale;
@@ -161,12 +165,6 @@ pub(crate) fn issue_preview(app: &App, press: &Press) -> std::io::Result<String>
     let mut forms = lock(app);
     let preview = press.preview(&forms);
     forms.issue_for(None, Some(preview))
-}
-
-/// Whether this press sends exactly the preview its form id came with.
-pub(crate) fn is_previewed(app: &App, press: &Press) -> bool {
-    let forms = lock(app);
-    forms.previewed(&press.form, press.preview(&forms))
 }
 
 /// Hands the words to every agent at once, so that none waits for another.

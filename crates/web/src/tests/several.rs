@@ -257,3 +257,21 @@ async fn nothing_goes_with_nobody_chosen() {
     assert!(!sent && body.contains("Choose at least one assistant"));
     assert!(daemon.tasks().await.is_empty());
 }
+
+#[tokio::test]
+async fn an_empty_assistant_stores_nothing_from_all_chats_or_a_room() {
+    let (daemon, web) = trip(Lang::En).await;
+    for room in [None, Some("trip")] {
+        for agent in [None, Some("")] {
+            let id = issue(&web);
+            let mut fields = vec![("form", &*id), ("prompt", "find")];
+            fields.extend(room.map(|room| ("room", room)));
+            fields.extend(agent.map(|agent| ("agent", agent)));
+            let answer = post(&web, "/send", &fields).await;
+            assert!(!answer.headers().contains_key("hx-trigger"));
+            let body = answer.text().await.unwrap();
+            assert!(body.contains("Not sent."), "{room:?} {agent:?} {body}");
+        }
+    }
+    assert!(daemon.tasks().await.is_empty());
+}

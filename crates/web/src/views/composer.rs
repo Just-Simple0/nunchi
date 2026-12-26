@@ -16,7 +16,7 @@ use crate::send::{Results, Sent};
 use crate::{App, Lang};
 use axum::Extension;
 
-use super::{UNREAD, bind, query_value, recorded, rooms};
+use super::{UNREAD, bind, outdated, query_value, recorded, rooms};
 
 /// Who a composer can send to.
 #[derive(Clone, Copy)]
@@ -237,11 +237,16 @@ pub(crate) fn results(lang: Lang, base: &str, results: &Results) -> Html {
 
 /// The answer when certainly nobody got the text.
 pub(crate) fn none_sent(lang: Lang, base: &str, results: &Results) -> Html {
-    let off = |(_, sent): &(String, Sent)| matches!(sent, Sent::No(err) if matches!(**err, Error::DaemonUnavailable(_)));
+    // What is wrong with the daemon itself is said once.
+    let all = |wrong: fn(&Error) -> bool| {
+        results
+            .iter()
+            .all(|(_, sent)| matches!(sent, Sent::No(err) if wrong(err)))
+    };
+    let daemon = all(|err| matches!(err, Error::DaemonUnavailable(_)))
+        || all(|err| matches!(err, Error::DaemonOutdated));
     match &results[..] {
-        [(_, Sent::No(err)), rest @ ..] if rest.is_empty() || results.iter().all(off) => {
-            not_taken(lang, err)
-        }
+        [(_, Sent::No(err)), rest @ ..] if rest.is_empty() || daemon => not_taken(lang, err),
         _ => self::results(lang, base, results),
     }
 }
@@ -257,6 +262,11 @@ fn not_taken(lang: Lang, err: &Error) -> Html {
         Error::Connect(_) => html! {
             span class="error-text" { (lang.bound("데몬에 연결하지 못해서 못 보냈어.", "Not sent. Could not connect to the daemon.")) }
             (recorded(lang.t("오류 내용 (원문)", "Error (original)"), &err.to_string()))
+        },
+        Error::DaemonOutdated => html! {
+            div class="error-text" data-outdated {
+                (outdated(lang, "데몬이 이전 버전이라 못 보냈어.", "Not sent. The daemon is too old for this."))
+            }
         },
         Error::RequestTooLarge(_) => send_failed(
             said(

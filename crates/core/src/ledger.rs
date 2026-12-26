@@ -1004,6 +1004,18 @@ mod tests {
     }
 
     #[test]
+    fn a_late_reply_does_not_replace_the_result() {
+        let (ledger, _dir) = ledger();
+        let task = ledger.create_task("pickle", "book a table").unwrap();
+        for reply in ["booked", "booked elsewhere"] {
+            let reply = ProviderEvent::Reply(reply.into());
+            ledger.record(&task.id, &reply).unwrap();
+        }
+        let stored = ledger.task(&task.id).unwrap().unwrap();
+        assert_eq!(stored.result.as_deref(), Some("booked"));
+    }
+
+    #[test]
     fn reopening_keeps_tasks() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ledger.db");

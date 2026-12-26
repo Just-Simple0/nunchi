@@ -169,6 +169,20 @@ fn restart_risk(lang: Lang) -> Html {
     html! { p class="restart-risk" { (lang.bound("다시 켜면 진행 중인 일이 끊길 수 있어.", "Restarting the daemon may interrupt tasks in progress.")) } }
 }
 
+/// What an older daemon could not do, and how to get a new one.
+fn outdated(lang: Lang, ko: &str, en: &str) -> Html {
+    html! {
+        p {
+            (lang.bound(ko, en))
+            @match lang {
+                Lang::Ko => { (bind(" 새로 빌드한 ")) (command("nunchi daemon")) "으로 다시\u{a0}켜." },
+                Lang::En => { " Restart it with the new build of " (command("nunchi daemon")) "." },
+            }
+        }
+        (restart_risk(lang))
+    }
+}
+
 /// What a polled region shows when the daemon takes its request and never answers.
 pub(crate) fn silent_notice(lang: Lang) -> Html {
     html! {
@@ -303,14 +317,7 @@ fn unavailable(lang: Lang, why: &Unavailable) -> Html {
                 }
             },
             Unavailable::Outdated => div class="notice error" role="alert" {
-                p {
-                    @match lang {
-                        Lang::Ko => { (bind("데몬이 이전 버전이라 이 화면을 못 보여 줘. 새로 빌드한 "))
-                            (command("nunchi daemon")) "으로 다시\u{a0}켜." },
-                        Lang::En => { "The daemon is too old to show this page. Restart it with the new build of " (command("nunchi daemon")) "." },
-                    }
-                }
-                (restart_risk(lang))
+                (outdated(lang, "데몬이 이전 버전이라 이 화면을 못 보여 줘.", "The daemon is too old to show this page."))
             },
             Unavailable::Mismatch(message) => div class="notice error" role="alert" {
                 p { (unread) }

@@ -18,6 +18,11 @@ pub struct Passed<'a> {
     pub reply: &'a str,
 }
 
+/// The note as [`message`] sends it.
+pub fn clean_note(note: &str) -> String {
+    sanitize(note).trim().to_owned()
+}
+
 /// The whole text to send: the note, what the reply may be used for, then the reply between
 /// two lines that carry a nonce. `nonce` is asked again while the text already holds what it
 /// gave, so nothing in the reply can pass for the end of it. Nothing is cut.
@@ -27,8 +32,7 @@ pub fn message(
     mut nonce: impl FnMut() -> std::io::Result<String>,
 ) -> std::io::Result<String> {
     let author = passed.author;
-    let (note, reply) = (sanitize(passed.note), sanitize(passed.reply));
-    let note = note.trim();
+    let (note, reply) = (clean_note(passed.note), sanitize(passed.reply));
     let nonce = loop {
         let nonce = nonce()?;
         if !reply.contains(&nonce) && !note.contains(&nonce) {

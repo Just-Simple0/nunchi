@@ -6,10 +6,10 @@ use nunchi_core::model::Task;
 use nunchi_core::provider::ProviderEvent;
 use reqwest::{Response, header};
 
-use super::harness::{Daemon, HOSTILE, Web, freeze, leap};
+use super::harness::{Daemon, HOSTILE, Web, freeze, leap, unanswering};
 use super::rooms::{post, start};
 use crate::Lang;
-use crate::send::MAX_PROMPT_CHARS;
+use crate::send::{MAX_PROMPT_CHARS, lock};
 
 type Fields = Vec<(String, String)>;
 
@@ -336,6 +336,141 @@ async fn a_double_submit_sends_once_and_the_same_reply_is_asked_about() {
     let new = form(&preview(&web, &source, &["mailbox"], "other").await);
     let sent = text(submit(&web, &to, &new).await, 200).await;
     assert!(!sent.contains("data-question"));
+}
+
+#[tokio::test]
+async fn a_note_that_is_sent_the_same_is_asked_about() {
+    let (daemon, web) = start(Lang::En).await;
+    let source = answered(&daemon, "helper", "the reply").await;
+    for (note, sent) in [
+        ("a note", 2),
+        ("  a note \n", 2),
+        ("a\u{200B} note\u{202E}", 2),
+        ("another note", 3),
+    ] {
+        let fields = form(&preview(&web, &source, &["mailbox"], note).await);
+        let answer = text(submit(&web, &path(&source), &fields).await, 200).await;
+        let asks = !matches!(note, "a note" | "another note");
+        assert_eq!(answer.contains("data-question"), asks, "{note:?}");
+        assert_eq!(daemon.tasks().await.len(), sent, "{note:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_form_id_sends_nothing_over_the_other_route() {
+    let (daemon, web) = start(Lang::En).await;
+    daemon
+        .room("trip", "Busan trip", &["helper", "mailbox"])
+        .await;
+    let source = daemon.ask_in("trip", "helper", "question").await;
+    daemon.record(&source.id, ProviderEvent::Reply("the reply".into()));
+    let to = path(&source);
+    let new = async |note| form(&preview(&web, &source, &["mailbox"], note).await);
+    text(submit(&web, &to, &new("once").await).await, 200).await;
+    let question = text(submit(&web, &to, &new("once").await).await, 200).await;
+    assert!(question.contains("data-question"));
+    let (asked, plain) = (form(&question), new("other").await);
+    leap(Duration::from_secs(1));
+
+    for archived in [false, true] {
+        if archived {
+            daemon.archive("trip").await;
+        }
+        let before = daemon.tasks().await.len();
+        for fields in [&plain, &asked] {
+            for prompt in [value(fields, "text"), "something else"] {
+                for room in [None, Some("trip")] {
+                    let mut composed = vec![
+                        ("form", value(fields, "form")),
+                        ("agent", "mailbox"),
+                        ("prompt", prompt),
+                    ];
+                    composed.extend(room.map(|room| ("room", room)));
+                    let answer = post(&web, "/send", &composed).await;
+                    assert!(!answer.headers().contains_key("hx-trigger"));
+                    let answer = text(answer, 200).await;
+                    assert!(answer.contains("form is out of date"), "{answer}");
+                }
+            }
+        }
+        let mut composers = new_id(&plain, &lock(&web.app).issue().unwrap());
+        if !archived {
+            text(submit(&web, &to, &composers).await, 422).await;
+        }
+        composers.retain(|(name, _)| name != "room");
+        text(submit(&web, &to, &composers).await, 422).await;
+        assert_eq!(daemon.tasks().await.len(), before, "archived: {archived}");
+        if !archived {
+            // None of that used them up.
+            for fields in [&plain, &asked] {
+                let sent = text(submit(&web, &to, fields).await, 200).await;
+                assert!(sent.contains("Sent."), "{sent}");
+            }
+            assert_eq!(daemon.tasks().await.len(), before + 2);
+        }
+    }
+}
+
+/// The same post with another form id.
+fn new_id(fields: &Fields, id: &str) -> Fields {
+    let mut fields = fields.clone();
+    fields
+        .iter_mut()
+        .find(|(name, _)| name == "form")
+        .unwrap()
+        .1 = id.into();
+    fields
+}
+
+#[tokio::test]
+async fn a_daemon_that_does_not_know_the_source_has_to_be_restarted() {
+    let daemon = Daemon::start().await;
+    let source = answered(&daemon, "helper", "the reply").await;
+    let source = daemon.client().status(&source.id).await.unwrap();
+    let line = |kind: &str, data: serde_json::Value| -> &'static str {
+        let body = serde_json::json!({"v": 3, "body": {"type": kind, "data": data}});
+        format!("{body}\n").leak()
+    };
+    let agents = daemon.client().agents().await.unwrap();
+    let agents = line("agents", serde_json::json!(agents));
+    let task = line("task", serde_json::json!(source));
+    let unknown = line(
+        "error",
+        "malformed request: unknown field `source_task_id`, expected one of `agent`, `prompt`"
+            .into(),
+    );
+    for (lang, said, original) in [
+        (Lang::Ko, "데몬이 이전 버전이라 못\u{a0}보냈어.", "원문"),
+        (Lang::En, "Not sent. The daemon is too old", "(original)"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let socket = home.path().join("old.sock");
+        let _asked = unanswering(&socket, move |line| {
+            let request: serde_json::Value = serde_json::from_str(line).unwrap();
+            Some(match request["body"]["op"].as_str().unwrap() {
+                "agents" => agents,
+                "status" => task,
+                _ => unknown,
+            })
+        });
+        let web = Web::with_language(socket, Some(lang), None).await;
+        web.log_in().await;
+        let mut answers = Vec::new();
+        for to in [&["helper"][..], &["helper", "mailbox"]] {
+            let fields = form(&preview(&web, &source, to, "").await);
+            answers.push(text(submit(&web, &path(&source), &fields).await, 200).await);
+            // A send from a room can meet a daemon without rooms.
+            let id = lock(&web.app).issue().unwrap();
+            let mut fields = vec![("form", &*id), ("room", "trip"), ("prompt", "x")];
+            fields.extend(to.iter().map(|&agent| ("agent", agent)));
+            answers.push(text(post(&web, "/send", &fields).await, 200).await);
+        }
+        for answer in answers {
+            assert_eq!(answer.matches(said).count(), 1, "{answer}");
+            assert!(answer.contains("nunchi daemon</code>") && answer.contains("restart-risk"));
+            assert!(!answer.contains(original), "{answer}");
+        }
+    }
 }
 
 #[tokio::test]
