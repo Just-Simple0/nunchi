@@ -50,6 +50,9 @@ enum Command {
     Mcp,
     /// Serve the web dashboard on this computer
     Web {
+        /// Override browser and terminal language (ko or en).
+        #[arg(long, value_name = "ko|en")]
+        lang: Option<nunchi_web::Lang>,
         /// Port to listen on; without it a free one is picked. Another local program that
         /// held a fixed port earlier can leave a page in the browser that reads the login code.
         #[arg(long, default_value_t = 0)]
@@ -213,7 +216,7 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                 .await
                 .map_err(|err| anyhow::anyhow!(err))
         }
-        Command::Web { port } => Ok(nunchi_web::run(client, port).await?),
+        Command::Web { port, lang } => Ok(nunchi_web::run(client, port, lang).await?),
         Command::Agents => {
             for agent in client.agents().await? {
                 let caps = agent.capabilities;
@@ -527,7 +530,7 @@ mod tests {
     #[test]
     fn web_picks_a_free_port_unless_one_is_given() {
         let port = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
-            Command::Web { port } => port,
+            Command::Web { port, .. } => port,
             _ => panic!("not the web command"),
         };
         assert_eq!(port(&["nunchi", "web"]), 0);

@@ -6,6 +6,8 @@
 mod auth;
 mod data;
 mod guard;
+mod lang;
+pub use lang::Lang;
 mod send;
 mod serve;
 mod views;
@@ -28,6 +30,7 @@ use tokio::signal::unix::{SignalKind, signal};
 const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 
 pub(crate) struct App {
+    lang: Option<Lang>,
     client: Client,
     secrets: auth::Secrets,
     login: Mutex<auth::Login>,
@@ -36,9 +39,10 @@ pub(crate) struct App {
 
 impl App {
     /// The app and the one-time login code that opens it.
-    fn new(client: Client, port: u16) -> std::io::Result<(Arc<Self>, String)> {
+    fn new(client: Client, port: u16, lang: Option<Lang>) -> std::io::Result<(Arc<Self>, String)> {
         let code = auth::random()?;
         let app = Self {
+            lang,
             client,
             secrets: auth::Secrets::new(port)?,
             login: Mutex::new(auth::Login::new(code.clone(), tokio::time::Instant::now())),
@@ -55,22 +59,25 @@ fn router(app: Arc<App>) -> Router {
 /// Serves the dashboard on `127.0.0.1:port` (0 for a free one) until SIGINT or SIGTERM. The
 /// login address is only ever printed to an interactive terminal, so it cannot end up in a
 /// log file.
-pub async fn run(client: Client, port: u16) -> std::io::Result<()> {
+pub async fn run(client: Client, port: u16, lang: Option<Lang>) -> std::io::Result<()> {
+    let terminal = lang.unwrap_or_else(Lang::terminal);
     if !std::io::stdout().is_terminal() {
-        return Err(std::io::Error::other(
+        return Err(std::io::Error::other(terminal.t(
+            "일회용 로그인 주소가 나오니 터미널에서 `nunchi web`을 실행해.",
             "run `nunchi web` in an interactive terminal; it prints a one-time login address",
-        ));
+        )));
     }
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
-    let listener = bind(port).await?;
+    let listener = bind(port, terminal).await?;
     let port = listener.local_addr()?.port();
-    let (app, code) = App::new(client, port)?;
-    println!(
-        "nunchi web: 이 주소를 이 컴퓨터의 브라우저로 열어. 한 번만 쓸 수 있고 10분 뒤 만료돼."
-    );
+    let (app, code) = App::new(client, port, lang)?;
+    println!("{}", terminal.t(
+        "nunchi web: 이 주소를 이 컴퓨터의 브라우저로 열어. 한 번만 쓸 수 있고 10분 뒤 만료돼.",
+        "nunchi web: Open this address in a browser on this computer. It works once and expires in 10 minutes."
+    ));
     println!("{}", login_url(port, &code));
-    println!("끄려면 Ctrl-C.");
+    println!("{}", terminal.t("끄려면 Ctrl-C.", "Press Ctrl-C to stop."));
     serve::serve(listener, router(app), async move {
         tokio::select! {
             _ = interrupt.recv() => {}
@@ -86,15 +93,20 @@ fn login_url(port: u16, code: &str) -> String {
     format!("http://127.0.0.1:{port}/#{code}")
 }
 
-async fn bind(port: u16) -> std::io::Result<TcpListener> {
+async fn bind(port: u16, lang: Lang) -> std::io::Result<TcpListener> {
     TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
         .await
         .map_err(|err| match err.kind() {
             std::io::ErrorKind::AddrInUse => std::io::Error::new(
                 err.kind(),
-                format!(
-                    "port {port} is already in use; pick another with `--port`, or leave it out"
-                ),
+                match lang {
+                    Lang::Ko => format!(
+                        "포트 {port}은 이미 사용 중이야. `--port`로 다른 포트를 고르거나 옵션을 빼."
+                    ),
+                    Lang::En => format!(
+                        "port {port} is already in use; pick another with `--port`, or leave it out"
+                    ),
+                },
             ),
             _ => err,
         })

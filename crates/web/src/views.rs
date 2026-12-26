@@ -24,7 +24,7 @@ use nunchi_core::model::{ApprovalKind, TaskState, Transport};
 
 use crate::data::Unavailable;
 use crate::send::{MAX_FORM_BYTES, acknowledge, forget, send};
-use crate::{App, guard};
+use crate::{App, Lang, guard};
 
 pub(crate) use composer::{
     check_the_list, full, question, said, seen, send_failed, send_refused, send_unconnected,
@@ -73,13 +73,13 @@ const UNREAD: &str = "nunchi-unread";
 
 /// A polled fragment. While the daemon is off the page keeps what it already shows, unless
 /// all it shows is a notice: then the notice in this answer replaces it.
-fn fragment(result: Result<Html, Unavailable>) -> Response {
+fn fragment(lang: Lang, result: Result<Html, Unavailable>) -> Response {
     match result {
         Ok(markup) => markup.into_response(),
         Err(why @ Unavailable::NotRunning) => {
-            (StatusCode::SERVICE_UNAVAILABLE, unavailable(&why)).into_response()
+            (StatusCode::SERVICE_UNAVAILABLE, unavailable(lang, &why)).into_response()
         }
-        Err(why) => ([(UNREAD, "true")], unavailable(&why)).into_response(),
+        Err(why) => ([(UNREAD, "true")], unavailable(lang, &why)).into_response(),
     }
 }
 
@@ -121,36 +121,42 @@ fn command(line: &str) -> Html {
     html! { code class="cmd" { (line) } }
 }
 
-/// Restarting is not safe advice by itself: a daemon that is only slow may be doing work.
-const RESTART_CUTS_WORK: &str = "다시 켜면 진행 중인 일이 끊길 수 있어.";
+impl Lang {
+    pub(crate) fn bound(self, ko: &str, en: &str) -> String {
+        match self {
+            Self::Ko => bind(ko),
+            Self::En => en.to_owned(),
+        }
+    }
+}
 
 /// Belongs under every notice that advises restarting the daemon.
-fn restart_risk() -> Html {
-    html! { p class="restart-risk" { (bind(RESTART_CUTS_WORK)) } }
+fn restart_risk(lang: Lang) -> Html {
+    html! { p class="restart-risk" { (lang.bound("다시 켜면 진행 중인 일이 끊길 수 있어.", "Restarting the daemon may interrupt tasks in progress.")) } }
 }
 
 /// What a polled region shows when the daemon takes its request and never answers.
-pub(crate) fn silent_notice() -> Html {
+pub(crate) fn silent_notice(lang: Lang) -> Html {
     html! {
         div class="notice error" role="alert" {
-            p { (bind("데몬이 답하지 않아. 답하면 이어서 보여 줄게.")) }
-            (restart_risk())
+            p { (lang.bound("데몬이 답하지 않아. 답하면 이어서 보여 줄게.", "The daemon isn't responding. Updates will resume when it responds.")) }
+            (restart_risk(lang))
         }
     }
 }
 
 /// The same for a whole page. It asks again by itself, so it does not outlast the silence.
-pub(crate) fn silent_page() -> Html {
+pub(crate) fn silent_page(lang: Lang) -> Html {
     html! {
         (DOCTYPE)
-        html lang="ko" {
-            (layout::head("답 없음"))
+        html lang=(lang.code()) {
+            (layout::head(lang.t("답 없음", "No response")))
             meta http-equiv="refresh" content="5";
             body class="login" {
                 main {
-                    h1 { "답이 없어" }
-                    p { (bind("데몬이 답하지 않아. 몇 초마다 다시 시도해.")) }
-                    (restart_risk())
+                    h1 { (lang.t("답이 없어", "No response")) }
+                    p { (lang.bound("데몬이 답하지 않아. 몇 초마다 다시 시도해.", "The daemon isn't responding. Retrying every few seconds.")) }
+                    (restart_risk(lang))
                 }
             }
         }
@@ -170,27 +176,27 @@ pub(crate) fn query_value(value: &str) -> String {
         .collect()
 }
 
-fn state_label(state: TaskState) -> &'static str {
+fn state_label(lang: Lang, state: TaskState) -> &'static str {
     match state {
-        TaskState::Submitted => "대기",
-        TaskState::Working => "진행 중",
-        TaskState::InputRequired => "선택 필요",
-        TaskState::AwaitingApproval => "승인 필요",
-        TaskState::Completed => "완료",
-        TaskState::Failed => "실패",
+        TaskState::Submitted => lang.t("대기", "Queued"),
+        TaskState::Working => lang.t("진행 중", "In progress"),
+        TaskState::InputRequired => lang.t("선택 필요", "Needs input"),
+        TaskState::AwaitingApproval => lang.t("승인 필요", "Needs approval"),
+        TaskState::Completed => lang.t("완료", "Completed"),
+        TaskState::Failed => lang.t("실패", "Failed"),
     }
 }
 
-fn state_badge(state: TaskState) -> Html {
-    html! { span class={ "badge " (state.as_str()) } { (state_label(state)) } }
+fn state_badge(lang: Lang, state: TaskState) -> Html {
+    html! { span class={ "badge " (state.as_str()) } { (state_label(lang, state)) } }
 }
 
-fn transport_label(transport: Transport) -> &'static str {
+fn transport_label(lang: Lang, transport: Transport) -> &'static str {
     match transport {
-        Transport::Local => "로컬",
-        Transport::Private => "비공개",
+        Transport::Local => lang.t("로컬", "Local"),
+        Transport::Private => lang.t("비공개", "Private"),
         Transport::Slack => "Slack",
-        Transport::Official => "공식",
+        Transport::Official => lang.t("공식", "Official"),
     }
 }
 
@@ -207,18 +213,18 @@ fn recorded(label: &str, text: &str) -> Html {
 
 /// Why a task failed: what the dashboard knows, then what was recorded.
 /// A warning about it goes after this, not inside it.
-fn failure(reason: &str) -> Html {
+fn failure(lang: Lang, reason: &str) -> Html {
     html! {
-        p { (bind("이 일은 끝내지 못했어.")) }
-        (recorded("기록된 사유 (원문)", reason))
+        p { (lang.bound("이 일은 끝내지 못했어.", "The task could not be completed.")) }
+        (recorded(lang.t("기록된 사유 (원문)", "Recorded reason (original)"), reason))
     }
 }
 
-fn kind_label(kind: ApprovalKind) -> &'static str {
+fn kind_label(lang: Lang, kind: ApprovalKind) -> &'static str {
     match kind {
-        ApprovalKind::Choice => "선택",
-        ApprovalKind::Card => "확인",
-        ApprovalKind::Otp => "인증번호",
+        ApprovalKind::Choice => lang.t("선택", "Choice"),
+        ApprovalKind::Card => lang.t("확인", "Confirmation"),
+        ApprovalKind::Otp => lang.t("인증번호", "Verification code"),
     }
 }
 
@@ -227,19 +233,20 @@ fn time(ms: i64) -> Html {
     html! { time data-ms=(ms) {} }
 }
 
-fn maybe_handled_warning() -> Html {
+fn maybe_handled_warning(lang: Lang) -> Html {
     html! {
         p class="notice warn" {
-            (bind("비서가 가져간 뒤에 실패해서 일부는 이미 했을 수 있어. 다시 맡기기 전에 전화, 메시지, 예약, 결제부터 확인해."))
+            (lang.bound("비서가 가져간 뒤에 실패해서 일부는 이미 했을 수 있어. 다시 맡기기 전에 전화, 메시지, 예약, 결제부터 확인해.",
+                "The task failed after the assistant picked it up. Some work may already be done. Check calls, messages, bookings and payments before sending it again."))
         }
     }
 }
 
 /// What an empty list says, with a link to the next step where the page has no other.
-fn empty(text: &str, next: Option<(String, &str)>) -> Html {
+fn empty(text: String, next: Option<(String, &str)>) -> Html {
     html! {
         div class="empty" {
-            p { (bind(text)) }
+            p { (text) }
             @if let Some((href, label)) = next {
                 a id="empty-next" href=(href) { (label) }
             }
@@ -247,29 +254,45 @@ fn empty(text: &str, next: Option<(String, &str)>) -> Html {
     }
 }
 
-fn unavailable(why: &Unavailable) -> Html {
+fn unavailable(lang: Lang, why: &Unavailable) -> Html {
+    let unread = lang.bound(
+        "데몬에서 읽지 못했어.",
+        "Could not read data from the daemon.",
+    );
+    let original = lang.t("오류 내용 (원문)", "Error (original)");
     html! {
         @match why {
             Unavailable::NotRunning => p class="notice error" role="alert" data-daemon-off {
-                "데몬이 꺼져 있어. 터미널에서 " (command("nunchi daemon")) (bind("을 켜면 이어서 보여 줄게."))
+                @match lang {
+                    Lang::Ko => { "데몬이 꺼져 있어. 터미널에서 " (command("nunchi daemon")) (bind("을 켜면 이어서 보여 줄게.")) },
+                    Lang::En => { "The daemon is off. Run " (command("nunchi daemon")) " in a terminal to resume updates." },
+                }
             },
             Unavailable::Outdated => div class="notice error" role="alert" {
                 p {
-                    (bind("데몬이 이전 버전이라 이 화면을 못 보여 줘. 새로 빌드한 "))
-                    (command("nunchi daemon")) "으로 다시\u{a0}켜."
+                    @match lang {
+                        Lang::Ko => { (bind("데몬이 이전 버전이라 이 화면을 못 보여 줘. 새로 빌드한 "))
+                            (command("nunchi daemon")) "으로 다시\u{a0}켜." },
+                        Lang::En => { "The daemon is too old to show this page. Restart it with the new build of " (command("nunchi daemon")) "." },
+                    }
                 }
-                (restart_risk())
+                (restart_risk(lang))
             },
             Unavailable::Mismatch(message) => div class="notice error" role="alert" {
-                p { (bind("데몬에서 읽지 못했어.")) }
-                p { (command("nunchi web")) "과 " (command("nunchi daemon")) (bind("을 같은 빌드로 맞춰 줘.")) }
-                (restart_risk())
-                (recorded("오류 내용 (원문)", message))
+                p { (unread) }
+                p {
+                    @match lang {
+                        Lang::Ko => { (command("nunchi web")) "과 " (command("nunchi daemon")) (bind("을 같은 빌드로 맞춰 줘.")) },
+                        Lang::En => { "Use the same build for " (command("nunchi web")) " and " (command("nunchi daemon")) "." },
+                    }
+                }
+                (restart_risk(lang))
+                (recorded(original, message))
             },
             Unavailable::Other(message) => div class="notice error" role="alert" {
-                p { (bind("데몬에서 읽지 못했어.")) }
-                p { (bind("잠시 뒤에도 같으면 터미널에서 데몬 로그를 확인해.")) }
-                (recorded("오류 내용 (원문)", message))
+                p { (unread) }
+                p { (lang.bound("잠시 뒤에도 같으면 터미널에서 데몬 로그를 확인해.", "If this continues, check the daemon logs in a terminal.")) }
+                (recorded(original, message))
             },
         }
     }

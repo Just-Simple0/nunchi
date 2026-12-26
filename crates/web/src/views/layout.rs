@@ -10,8 +10,9 @@ use nunchi_core::model::{AgentInfo, Route};
 use serde::Deserialize;
 
 use super::{UNREAD, bind, command, query_value};
-use crate::App;
 use crate::data::{self, Unavailable};
+use crate::{App, Lang};
+use axum::Extension;
 
 /// htmx without eval, inline styles, scripts in fragments or a history cache.
 const HTMX_CONFIG: &str = r#"{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"selfRequestsOnly":true,"historyCacheSize":0}"#;
@@ -53,17 +54,24 @@ pub(super) fn head(title: &str) -> Html {
 }
 
 /// A full page: navigation, the title and `body`.
-pub(super) async fn shell(app: &App, section: Section<'_>, title: &str, body: Html) -> Html {
-    let navigation = navigation(app, section).await;
-    frame(app, section, title, navigation, body)
+pub(super) async fn shell(
+    lang: Lang,
+    app: &App,
+    section: Section<'_>,
+    title: &str,
+    body: Html,
+) -> Html {
+    let navigation = navigation(lang, app, section).await;
+    frame(lang, app, section, title, navigation, body)
 }
 
 /// What the frame of a page reads from the daemon.
-pub(super) async fn navigation(app: &App, section: Section<'_>) -> Html {
-    nav(app, section).await.0
+pub(super) async fn navigation(lang: Lang, app: &App, section: Section<'_>) -> Html {
+    nav(lang, app, section).await.0
 }
 
 pub(super) fn frame(
+    lang: Lang,
     app: &App,
     section: Section<'_>,
     title: &str,
@@ -83,11 +91,11 @@ pub(super) fn frame(
     };
     html! {
         (DOCTYPE)
-        html lang="ko" {
+        html lang=(lang.code()) {
             (head(title))
             body data-section=(selected) {
-                a class="skip" href="#main" { "본문으로 건너뛰기" }
-                nav aria-label="메뉴" data-poll hx-get=(nav_url) hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
+                a class="skip" href="#main" { (lang.t("본문으로 건너뛰기", "Skip to content")) }
+                nav aria-label=(lang.t("메뉴", "Menu")) data-poll hx-get=(nav_url) hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
                     (navigation)
                 }
                 main id="main" tabindex="-1" {
@@ -104,7 +112,7 @@ pub(super) fn frame(
 }
 
 /// The navigation, and how reading it went if that failed: "off" when the daemon is off.
-async fn nav(app: &App, section: Section<'_>) -> (Html, Option<&'static str>) {
+async fn nav(lang: Lang, app: &App, section: Section<'_>) -> (Html, Option<&'static str>) {
     let base = &app.secrets.base;
     let agents = Agents::read(app).await;
     let waiting = data::approvals(&app.client, false, None).await;
@@ -117,25 +125,25 @@ async fn nav(app: &App, section: Section<'_>) -> (Html, Option<&'static str>) {
     let markup = html! {
         a class="brand" id="nav-home" href={ (base) "/chat" } { "nunchi" }
         ul {
-            li { a id="nav-chat" href={ (base) "/chat" } aria-current=[current(section == Section::Chat)] { "전체 채팅" } }
-            li { a id="nav-tasks" href={ (base) "/tasks" } aria-current=[current(section == Section::Tasks)] { "작업" } }
+            li { a id="nav-chat" href={ (base) "/chat" } aria-current=[current(section == Section::Chat)] { (lang.t("전체 채팅", "Chat")) } }
+            li { a id="nav-tasks" href={ (base) "/tasks" } aria-current=[current(section == Section::Tasks)] { (lang.t("작업", "Tasks")) } }
             li { a id="nav-approvals" href={ (base) "/approvals" } aria-current=[current(section == Section::Approvals)] {
-                "승인함"
+                (lang.t("승인함", "Approvals"))
                 @match &waiting {
                     Ok(waiting) => @if !waiting.list.is_empty() {
                         span class="count" {
                             (waiting.list.len()) @if waiting.partial { "+" }
-                            span class="sr" { "건 대기" }
+                            span class="sr" { (lang.t("건 대기", " pending")) }
                         }
                     },
                     // The page body says that the daemon is off.
                     Err(Unavailable::NotRunning) => {},
-                    Err(_) => span class="count" { "?" span class="sr" { " 대기 건수를 못 읽었어" } },
+                    Err(_) => span class="count" { "?" span class="sr" { (lang.t(" 대기 건수를 못 읽었어", " Pending count unavailable")) } },
                 }
             } }
-            li { a id="nav-search" href={ (base) "/search" } aria-current=[current(section == Section::Search)] { "검색" } }
+            li { a id="nav-search" href={ (base) "/search" } aria-current=[current(section == Section::Search)] { (lang.t("검색", "Search")) } }
         }
-        p class="nav-label" { "비서" }
+        p class="nav-label" { (lang.t("비서", "Assistants")) }
         @match &agents {
             Ok(agents) => ul {
                 @for agent in &agents.list {
@@ -143,13 +151,13 @@ async fn nav(app: &App, section: Section<'_>) -> (Html, Option<&'static str>) {
                         aria-current=[current(section == Section::Agent(&agent.id))] {
                         span class="name" { (agent.id) }
                         @if agents.routes.iter().any(|r| r.agent == agent.id && r.disabled.is_some()) {
-                            span class="badge failed" { "꺼짐" }
+                            span class="badge failed" { (lang.t("꺼짐", "Off")) }
                         }
                     } }
                 }
             },
             // The page body says why and what to do.
-            Err(_) => p class="nav-note" { (bind("비서 목록을 못 읽었어")) },
+            Err(_) => p class="nav-note" { (lang.bound("비서 목록을 못 읽었어", "Assistant list unavailable")) },
         }
     };
     (markup, unread)
@@ -162,6 +170,7 @@ pub(crate) struct NavQuery {
 }
 
 pub(crate) async fn nav_part(
+    Extension(lang): Extension<Lang>,
     State(app): State<Arc<App>>,
     Query(query): Query<NavQuery>,
 ) -> Response {
@@ -172,28 +181,37 @@ pub(crate) async fn nav_part(
         ("search", _) => Section::Search,
         _ => Section::Chat,
     };
-    match nav(&app, section).await {
+    match nav(lang, &app, section).await {
         (markup, Some(how)) => ([(UNREAD, how)], markup).into_response(),
         (markup, None) => markup.into_response(),
     }
 }
 
-pub(crate) async fn login_page() -> Html {
+pub(crate) async fn login_page(Extension(lang): Extension<Lang>) -> Html {
+    let title = lang.t("로그인", "Sign in");
     html! {
         (DOCTYPE)
-        html lang="ko" {
-            (head("로그인"))
+        html lang=(lang.code()) {
+            (head(title))
             body class="login" {
                 main {
-                    h1 { "로그인" }
+                    h1 { (title) }
                     // The script shows the one that applies.
                     div role="status" {
-                        p data-login="start" { "터미널에서 " (command("nunchi web")) "이 알려 준 주소를 열어." }
-                        p data-login="spent" hidden {
-                            (bind("이 주소는 이미 썼거나 만료됐어. ")) (command("nunchi web"))
-                            (bind("을 다시 켜면 새 주소가 나와."))
+                        p data-login="start" {
+                            @match lang {
+                                Lang::Ko => { "터미널에서 " (command("nunchi web")) "이 알려 준 주소를 열어." },
+                                Lang::En => { "Open the address that " (command("nunchi web")) " printed in your terminal." },
+                            }
                         }
-                        p data-login="unreachable" hidden { (bind("대시보드 서버에 연결할 수 없어.")) }
+                        p data-login="spent" hidden {
+                            @match lang {
+                                Lang::Ko => { (bind("이 주소는 이미 썼거나 만료됐어. ")) (command("nunchi web"))
+                                    (bind("을 다시 켜면 새 주소가 나와.")) },
+                                Lang::En => { "This address has already been used or has expired. Restart " (command("nunchi web")) " for a new one." },
+                            }
+                        }
+                        p data-login="unreachable" hidden { (lang.bound("대시보드 서버에 연결할 수 없어.", "Cannot connect to the dashboard server.")) }
                     }
                     script src="/login.js" defer {}
                 }

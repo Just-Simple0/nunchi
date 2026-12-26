@@ -24,10 +24,10 @@ const PRIVATE: [&str; 14] = [
 
 #[tokio::test]
 async fn listens_on_loopback_only_and_names_a_busy_port() {
-    let first = bind(0).await.unwrap();
+    let first = bind(0, crate::Lang::En).await.unwrap();
     let address = first.local_addr().unwrap();
     assert!(address.ip().is_loopback());
-    let busy = bind(address.port()).await.unwrap_err();
+    let busy = bind(address.port(), crate::Lang::En).await.unwrap_err();
     assert!(busy.to_string().contains("already in use"), "{busy}");
 }
 

@@ -259,14 +259,30 @@ impl Drop for Web {
 
 impl Web {
     pub async fn start(socket: PathBuf) -> Self {
+        Self::with_language(socket, None, Some("ko")).await
+    }
+
+    pub async fn with_language(
+        socket: PathBuf,
+        lang: Option<crate::Lang>,
+        accept: Option<&str>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (app, code) = App::new(Client::new(socket), port).unwrap();
+        let (app, code) = App::new(Client::new(socket), port, lang).unwrap();
+        let mut headers = header::HeaderMap::new();
+        if let Some(value) = accept {
+            headers.insert(header::ACCEPT_LANGUAGE, value.parse().unwrap());
+        }
         let service = router(app.clone());
         let server = tokio::spawn(serve::serve(listener, service, std::future::pending()));
         Self {
             url: app.secrets.origin.clone(),
-            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .default_headers(headers)
+                .build()
+                .unwrap(),
             app,
             code,
             server,

@@ -147,7 +147,7 @@ Ejecútalo en una terminal mientras el demonio está activo:
 nunchi web
 ```
 
-Muestra una URL de inicio de sesión de un solo uso para abrir en el navegador de tu Mac. Incluye chat, lista de tareas, bandeja de aprobaciones y búsqueda. Consulta [web.md](docs/web.md) para más detalles. La interfaz del panel está en coreano.
+Muestra una URL de inicio de sesión de un solo uso para abrir en el navegador de tu Mac. Incluye chat, lista de tareas, bandeja de aprobaciones y búsqueda. Consulta [web.md](docs/web.md) para más detalles. En v0.1.0, el panel solo está disponible en coreano. A partir de la próxima versión, se mostrará en coreano o en inglés según las preferencias de idioma del navegador. Puedes elegir el idioma con `nunchi web --lang ko` o `nunchi web --lang en`.
 
 ## Inicio automático al iniciar sesión
 Registra el demonio y los servidores de rutas oficiales como LaunchAgents de macOS. Prepara primero cada asistente y crea `config.toml`; luego detén cualquier demonio o servidor abierto en terminal. Incluye solo los asistentes con ruta oficial; Muse corre dentro del demonio y no hace falta listarlo.
