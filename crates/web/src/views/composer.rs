@@ -9,9 +9,10 @@ use maud::{Html, html};
 use nunchi_core::Error;
 use nunchi_core::model::AgentInfo;
 
-use crate::App;
 use crate::auth::Secrets;
 use crate::send::Sent;
+use crate::{App, Lang};
+use axum::Extension;
 
 use super::{UNREAD, bind, recorded};
 
@@ -19,6 +20,7 @@ use super::{UNREAD, bind, recorded};
 /// Without `agents` they could not be read: then nothing can be sent until the page script
 /// sees the daemon answer again. Why is said by the notice above.
 pub(super) fn form(
+    lang: Lang,
     secrets: &Secrets,
     agent: Option<&str>,
     id: &str,
@@ -36,39 +38,39 @@ pub(super) fn form(
             @if let Some(id) = agent {
                 input type="hidden" name="agent" value=(id);
             } @else {
-                label for="agent" { "받을 비서" }
+                label for="agent" { (lang.t("받을 비서", "Assistant")) }
                 select id="agent" name="agent" required data-poll hx-get={ (base) "/part/agents" }
                     hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
                     @match agents {
-                        Some(agents) => (options(agents)),
-                        None => option value="" disabled selected { "비서 목록 없음" },
+                        Some(agents) => (options(lang, agents)),
+                        None => option value="" disabled selected { (lang.t("비서 목록 없음", "Assistant list unavailable")) },
                     }
                 }
             }
-            label for="prompt" { "맡길 일" }
-            textarea id="prompt" name="prompt" rows="2" required placeholder="예: 내일 일정을 알려 줘" {}
+            label for="prompt" { (lang.t("맡길 일", "Task")) }
+            textarea id="prompt" name="prompt" rows="2" required placeholder=(lang.t("예: 내일 일정을 알려 줘", "e.g. Show tomorrow's schedule")) {}
             div class="composer-foot" {
                 div id="send-result" role="status" {
                     @if agents.is_none() {
-                        span class="error-text" { (bind("지금은 못 보내.")) }
+                        span class="error-text" { (lang.bound("지금은 못 보내.", "Can't send right now.")) }
                     } @else if empty {
                         span class="warn-text" data-no-agents {
-                            (bind("맡길 비서가 없어. 데몬 설정을 확인해."))
+                            (lang.bound("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings."))
                         }
                     }
                 }
                 span class="shortcut" { "⌘/Ctrl + Enter" }
                 button type="submit" disabled[agents.is_none() || empty]
-                    data-offline[agents.is_none()] { "맡기기" }
+                    data-offline[agents.is_none()] { (lang.t("맡기기", "Send")) }
             }
         }
     }
 }
 
-fn options(agents: &[AgentInfo]) -> Html {
+fn options(lang: Lang, agents: &[AgentInfo]) -> Html {
     html! {
         @if agents.is_empty() {
-            option value="" disabled selected { "비서 없음" }
+            option value="" disabled selected { (lang.t("비서 없음", "No assistants")) }
         }
         @for agent in agents {
             option value=(agent.id) { (agent.id) }
@@ -76,9 +78,12 @@ fn options(agents: &[AgentInfo]) -> Html {
     }
 }
 
-pub(crate) async fn agents_part(State(app): State<Arc<App>>) -> Response {
+pub(crate) async fn agents_part(
+    Extension(lang): Extension<Lang>,
+    State(app): State<Arc<App>>,
+) -> Response {
     match app.client.agents().await {
-        Ok(agents) => options(&agents).into_response(),
+        Ok(agents) => options(lang, &agents).into_response(),
         // 503 tells the page script that the daemon is off, so nothing else may answer it.
         // Either way the options on screen stay; the page's own notice says what is wrong.
         Err(Error::DaemonUnavailable(_)) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
@@ -89,6 +94,7 @@ pub(crate) async fn agents_part(State(app): State<Arc<App>>) -> Response {
 /// The answer to a form that was sent, with the id for the next one. Without one the form
 /// keeps its id, which repeats this answer instead of sending again.
 pub(crate) fn sent(
+    lang: Lang,
     secrets: &Secrets,
     outcome: Sent,
     form: &str,
@@ -100,20 +106,20 @@ pub(crate) fn sent(
             [("hx-trigger", "sent")],
             html! {
                 @if repeated {
-                    span data-repeat { (bind("아까 맡겼어. 새로 보내지 않았어.")) }
+                    span data-repeat { (lang.bound("아까 맡겼어. 새로 보내지 않았어.", "Already sent. Not sent again.")) }
                 } @else {
-                    "맡겼어."
+                    (lang.t("맡겼어.", "Sent."))
                 }
                 @match fresh {
                     Some(fresh) => (next_form(fresh)),
-                    None => (bind(" 다음 일은 새로 고친 뒤에 맡겨.")),
+                    None => (lang.bound(" 다음 일은 새로 고친 뒤에 맡겨.", " Refresh before sending another task.")),
                 }
                 (seen(secrets, form))
             },
         )
             .into_response(),
         Sent::Unknown => html! {
-            span class="error-text" { (check_the_list(&secrets.base, "보냈는지 확인하지 못했어. ")) }
+            span class="error-text" { (check_the_list(lang, &secrets.base, lang.bound("보냈는지 확인하지 못했어. ", "Could not confirm whether the task was sent. "))) }
             @if let Some(fresh) = fresh { (next_form(fresh)) }
         }
         .into_response(),
@@ -133,62 +139,85 @@ pub(crate) fn seen(secrets: &Secrets, form: &str) -> Html {
 
 /// The same words may already have been handed over. `confirm` is the form id that sends
 /// them anyway.
-pub(crate) fn question(base: &str, confirm: Option<&str>) -> Html {
+pub(crate) fn question(lang: Lang, base: &str, confirm: Option<&str>) -> Html {
     html! {
         span class="warn-text" data-question {
-            (bind("이 글은 이미 맡겼을 수 있어. "))
-            a href={ (base) "/tasks" } { (bind("작업 목록")) }
-            (bind("을 먼저 확인해. 그래도 맡기려면 다시 눌러."))
+            @match lang {
+                Lang::Ko => {
+                    (bind("이 글은 이미 맡겼을 수 있어. "))
+                    a href={ (base) "/tasks" } { (bind("작업 목록")) }
+                    (bind("을 먼저 확인해. 그래도 맡기려면 다시 눌러."))
+                },
+                Lang::En => {
+                    "This task may already have been sent. Check the "
+                    a href={ (base) "/tasks" } { "task list" }
+                    " first. Press Send again to send it anyway."
+                },
+            }
         }
         @if let Some(confirm) = confirm { (next_form(confirm)) }
     }
 }
 
-pub(crate) fn full(base: &str) -> Html {
+pub(crate) fn full(lang: Lang, base: &str) -> Html {
     html! {
         span class="error-text" data-full {
-            (bind("확인하지 못한 전송이 너무 많아서 지금은 더 맡길 수 없어. "))
-            a href={ (base) "/tasks" } { (bind("작업 목록")) }
-            (bind("에서 확인하고 그 전송들의 기억을 지워."))
+            @match lang {
+                Lang::Ko => {
+                    (bind("확인하지 못한 전송이 너무 많아서 지금은 더 맡길 수 없어. "))
+                    a href={ (base) "/tasks" } { (bind("작업 목록")) }
+                    (bind("에서 확인하고 그 전송들의 기억을 지워."))
+                },
+                Lang::En => {
+                    "Too many unconfirmed sends. You can't send more tasks yet. Check the "
+                    a href={ (base) "/tasks" } { "task list" }
+                    ", then forget those sends."
+                },
+            }
         }
     }
 }
 
 /// The daemon answered and did not take the task.
-pub(crate) fn send_refused(reason: &str) -> Html {
+pub(crate) fn send_refused(lang: Lang, reason: &str) -> Html {
     html! {
-        span class="error-text" { (bind("데몬이 받지 않아서 못 보냈어.")) }
-        (recorded("오류 내용 (원문)", reason))
+        span class="error-text" { (lang.bound("데몬이 받지 않아서 못 보냈어.", "Not sent. The daemon refused the task.")) }
+        (recorded(lang.t("오류 내용 (원문)", "Error (original)"), reason))
     }
 }
 
 /// One of the dashboard's own sentences, kept readable across lines.
-pub(crate) fn said(sentence: &str) -> Html {
-    html! { (bind(sentence)) }
+pub(crate) fn said(lang: Lang, ko: &str, en: &str) -> Html {
+    html! { (lang.bound(ko, en)) }
 }
 
 /// `before`, then the advice to look at the task list, as a link to it.
-pub(crate) fn check_the_list(base: &str, before: &str) -> Html {
+pub(crate) fn check_the_list(lang: Lang, base: &str, before: String) -> Html {
     html! {
-        (bind(before))
-        a href={ (base) "/tasks" } { (bind("작업 목록")) }
-        (bind("을 먼저 확인해."))
+        (before)
+        @match lang {
+            Lang::Ko => {
+                a href={ (base) "/tasks" } { (bind("작업 목록")) }
+                (bind("을 먼저 확인해."))
+            },
+            Lang::En => { "Check the " a href={ (base) "/tasks" } { "task list" } " first." },
+        }
     }
 }
 
 /// The daemon was off. The page script says so differently once it is back.
-pub(crate) fn send_while_off() -> Response {
+pub(crate) fn send_while_off(lang: Lang) -> Response {
     html! {
-        span class="error-text" data-was-off { (bind("데몬이 꺼져 있어서 못 보냈어.")) }
+        span class="error-text" data-was-off { (lang.bound("데몬이 꺼져 있어서 못 보냈어.", "Not sent. The daemon is off.")) }
     }
     .into_response()
 }
 
 /// The socket is there and could not be opened, so the daemon never saw the task.
-pub(crate) fn send_unconnected(reason: &str) -> Html {
+pub(crate) fn send_unconnected(lang: Lang, reason: &str) -> Html {
     html! {
-        span class="error-text" { (bind("데몬에 연결하지 못해서 못 보냈어.")) }
-        (recorded("오류 내용 (원문)", reason))
+        span class="error-text" { (lang.bound("데몬에 연결하지 못해서 못 보냈어.", "Not sent. Could not connect to the daemon.")) }
+        (recorded(lang.t("오류 내용 (원문)", "Error (original)"), reason))
     }
 }
 

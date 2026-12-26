@@ -4,9 +4,19 @@ use std::process::{Command, Stdio};
 /// The login address opens the dashboard, so it must never reach a pipe or a log file.
 #[test]
 fn web_refuses_to_print_the_login_address_into_a_pipe() {
+    for (lang, locale, expected) in [
+        ("en", "ko_KR.UTF-8", "interactive terminal"),
+        ("ko", "C", "터미널에서"),
+    ] {
+        refuses_pipe(lang, locale, expected);
+    }
+}
+
+fn refuses_pipe(lang: &str, locale: &str, expected: &str) {
     let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_nunchi"))
-        .args(["web", "--port", "0"])
+        .args(["web", "--port", "0", "--lang", lang])
+        .env("LC_ALL", locale)
         .env("NUNCHI_HOME", home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -31,5 +41,5 @@ fn web_refuses_to_print_the_login_address_into_a_pipe() {
         .unwrap()
         .read_to_string(&mut error)
         .unwrap();
-    assert!(error.contains("interactive terminal"), "{error}");
+    assert!(error.contains(expected), "{error}");
 }

@@ -14,9 +14,10 @@ use serde::Deserialize;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
-use crate::App;
 use crate::auth::{random, same};
 use crate::views;
+use crate::{App, Lang};
+use axum::Extension;
 
 /// Longest prompt the form takes, in characters.
 pub(crate) const MAX_PROMPT_CHARS: usize = 100_000;
@@ -245,17 +246,29 @@ pub(crate) struct SendForm {
     prompt: String,
 }
 
-pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm>) -> Response {
+pub(crate) async fn send(
+    Extension(lang): Extension<Lang>,
+    State(app): State<Arc<App>>,
+    Form(input): Form<SendForm>,
+) -> Response {
     if !same(&app.secrets.csrf, &input.csrf) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let prompt = input.prompt.replace("\r\n", "\n");
     if prompt.trim().is_empty() {
-        return views::send_failed(views::said("보낼 내용을 적어 줘."), None).into_response();
+        return views::send_failed(
+            views::said(lang, "보낼 내용을 적어 줘.", "Enter a task to send."),
+            None,
+        )
+        .into_response();
     }
     if prompt.chars().count() > MAX_PROMPT_CHARS {
         return views::send_failed(
-            views::said("내용이 너무 길어. 10만 자 아래로 줄여 줘."),
+            views::said(
+                lang,
+                "내용이 너무 길어. 10만 자 아래로 줄여 줘.",
+                "Too long. Shorten the task to 100,000 characters or fewer.",
+            ),
             None,
         )
         .into_response();
@@ -268,7 +281,7 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
     let Some((cell, answered)) = opened else {
         return match lock(&app).issue() {
             Ok(fresh) => views::send_failed(
-                views::said("이 화면은 오래됐어. 작업 목록에 없는지 확인하고 다시 눌러 줘."),
+                views::said(lang, "이 화면은 오래됐어. 작업 목록에 없는지 확인하고 다시 눌러 줘.", "This form is out of date. Check that the task isn't in the task list before pressing Send again."),
                 Some(&fresh),
             )
             .into_response(),
@@ -282,7 +295,7 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
         .is_some_and(|words| words != fingerprint);
     if other_words && !cell.initialized() {
         let fresh = lock(&app).issue().ok();
-        let why = not_sent(&app.secrets.base, Sent::Unknown);
+        let why = not_sent(lang, &app.secrets.base, Sent::Unknown);
         return views::send_failed(why, fresh.as_deref()).into_response();
     }
     // Spawned: a browser that goes away must not leave a half-sent task to be sent again.
@@ -322,12 +335,19 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
             // The task is sent: failing to issue the next id must not read as "not sent".
             let fresh = lock(&app).issue().ok();
             if first == fingerprint {
-                views::sent(&app.secrets, sent, &input.form, fresh.as_deref(), repeated)
+                views::sent(
+                    lang,
+                    &app.secrets,
+                    sent,
+                    &input.form,
+                    fresh.as_deref(),
+                    repeated,
+                )
             } else {
                 // Edited after a lost answer: the box keeps the text that was not sent.
                 let shown = (sent == Sent::Yes).then(|| views::seen(&app.secrets, &input.form));
                 let answer =
-                    views::send_failed(not_sent(&app.secrets.base, sent), fresh.as_deref());
+                    views::send_failed(not_sent(lang, &app.secrets.base, sent), fresh.as_deref());
                 html! { (answer) @if let Some(shown) = shown { (shown) } }.into_response()
             }
         }
@@ -338,24 +358,29 @@ pub(crate) async fn send(State(app): State<Arc<App>>, Form(input): Form<SendForm
                 at: Instant::now(),
             };
             let confirm = lock(&app).issue_for(Some(question)).ok();
-            views::question(&app.secrets.base, confirm.as_deref()).into_response()
+            views::question(lang, &app.secrets.base, confirm.as_deref()).into_response()
         }
-        Ok(Err(Stop::Full)) => views::full(&app.secrets.base).into_response(),
-        Ok(Err(Stop::Daemon(Error::DaemonUnavailable(_)))) => views::send_while_off(),
+        Ok(Err(Stop::Full)) => views::full(lang, &app.secrets.base).into_response(),
+        Ok(Err(Stop::Daemon(Error::DaemonUnavailable(_)))) => views::send_while_off(lang),
         Ok(Err(Stop::Daemon(err @ Error::Connect(_)))) => {
-            views::send_unconnected(&err.to_string()).into_response()
+            views::send_unconnected(lang, &err.to_string()).into_response()
         }
         Ok(Err(Stop::Daemon(Error::RequestTooLarge(_)))) => views::send_failed(
-            views::said("내용이 너무 길어서 못 보냈어. 줄여서 다시 눌러 줘."),
+            views::said(
+                lang,
+                "내용이 너무 길어서 못 보냈어. 줄여서 다시 눌러 줘.",
+                "Not sent. The task is too long. Shorten it and press Send again.",
+            ),
             None,
         )
         .into_response(),
-        Ok(Err(Stop::Daemon(err))) => views::send_refused(&err.to_string()).into_response(),
+        Ok(Err(Stop::Daemon(err))) => views::send_refused(lang, &err.to_string()).into_response(),
         // The task may have gone before the failure.
         Err(_) => {
             lock(&app).finish(&input.form);
             let fresh = lock(&app).issue().ok();
             views::sent(
+                lang,
                 &app.secrets,
                 Sent::Unknown,
                 &input.form,
@@ -399,14 +424,15 @@ pub(crate) async fn forget(State(app): State<Arc<App>>, Form(input): Form<Forget
     Redirect::to(&format!("{}/tasks?forgot={forgot}", app.secrets.base)).into_response()
 }
 
-fn not_sent(base: &str, first: Sent) -> Html {
+fn not_sent(lang: Lang, base: &str, first: Sent) -> Html {
     match first {
         Sent::Yes => {
-            views::said("앞의 글은 이미 보냈어. 지금 글은 안 보냈어. 확인하고 다시 눌러 줘.")
+            views::said(lang, "앞의 글은 이미 보냈어. 지금 글은 안 보냈어. 확인하고 다시 눌러 줘.", "The previous task was sent. The current task was not sent. Check it and press Send again.")
         }
         Sent::Unknown => views::check_the_list(
+            lang,
             base,
-            "앞의 글은 보냈는지 확인하지 못했고, 지금 글은 안 보냈어. ",
+            lang.bound("앞의 글은 보냈는지 확인하지 못했고, 지금 글은 안 보냈어. ", "Could not confirm whether the previous task was sent. The current task was not sent. "),
         ),
     }
 }

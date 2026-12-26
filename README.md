@@ -147,7 +147,7 @@ Run this in a terminal while the daemon is up:
 nunchi web
 ```
 
-It prints a one-time login URL to open in your Mac's browser. The dashboard includes chat, a task list, an approvals inbox, and search. See [web.md](docs/web.md) for details. The dashboard's interface is in Korean.
+It prints a one-time login URL to open in your Mac's browser. The dashboard includes chat, a task list, an approvals inbox, and search. See [web.md](docs/web.md) for details. In v0.1.0 the dashboard is Korean only. Starting with the next version, it follows your browser's language preferences (Korean or English). Use `nunchi web --lang ko` or `nunchi web --lang en` to choose one.
 
 ## Start at login
 Register the daemon and official-route servers as macOS LaunchAgents. Prepare each assistant and write `config.toml` first, then stop any daemon or servers running in a terminal. List only the assistants using official routes; Muse runs inside the daemon so leave it out.

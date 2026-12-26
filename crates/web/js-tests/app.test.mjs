@@ -129,7 +129,7 @@ class Element {
 }
 
 /** A chat page with the script running in it. */
-function page() {
+function page(lang = "ko") {
   const button = new Element("button", { type: "submit" });
   const result = new Element("div", { id: "send-result" });
   const prompt = new Element("textarea", { id: "prompt" });
@@ -147,7 +147,7 @@ function page() {
   const clock = { now: 0 };
   const document = {
     hidden: false,
-    documentElement: { style: { setProperty() {} }, scrollHeight: 0 },
+    documentElement: { lang, style: { setProperty() {} }, scrollHeight: 0 },
     addEventListener(type, listener) {
       listeners.set(type, [...(listeners.get(type) ?? []), listener]);
     },
@@ -307,6 +307,31 @@ test("a held key does not answer the question it raised", () => {
     },
   });
   assert.ok(sent.prevented);
+});
+
+test("English distinguishes an unknown send from a refusal", () => {
+  const ui = page("en");
+  const request = ui.press(1);
+  assert.equal(ui.said(), "Sending…");
+  ui.answer(ui.composer, request, 504);
+  assert.equal(ui.said(), "Could not confirm whether the task was sent. Check the task list first.");
+  assert.equal(ui.result.querySelector("a[href]").getAttribute("href"), "/s/key/tasks");
+  ui.answer(ui.composer, ui.press(2), 413);
+  assert.equal(ui.said(), "Not sent.");
+});
+
+test("English keeps the one-second rule and warns about restarting a silent daemon", () => {
+  const ui = page("en");
+  ui.question(100);
+  assert.equal(ui.press(1099), null);
+  assert.match(ui.said(), /Too soon/);
+  assert.ok(ui.press(2099));
+  ui.answer(ui.live, ui.poll(), 504);
+  const banner = ui.document.getElementById("connection");
+  assert.match(banner.textContent, /may interrupt tasks/);
+  ui.answer(ui.live, ui.poll(), 503);
+  assert.match(banner.textContent, /daemon is off/);
+  assert.equal(banner.querySelector("code").textContent, "nunchi daemon");
 });
 
 test("a send that timed out is unknown and links to the task list", () => {

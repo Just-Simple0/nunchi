@@ -1,8 +1,11 @@
 // Keeps polled regions from disturbing what the reader is doing. htmx does the requests.
 "use strict";
 
-const clock = new Intl.DateTimeFormat("ko-KR", { hour: "numeric", minute: "2-digit" });
-const dated = new Intl.DateTimeFormat("ko-KR", {
+const korean = document.documentElement.lang === "ko";
+const t = (ko, en) => korean ? ko : en;
+const locale = t("ko-KR", "en-US");
+const clock = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
+const dated = new Intl.DateTimeFormat(locale, {
   month: "numeric",
   day: "numeric",
   hour: "numeric",
@@ -115,7 +118,7 @@ function gate(picker) {
   const said = document.querySelector("#send-result [data-no-agents]");
   if (button.disabled && !said) {
     // Added below what is there: a question must still be read when the agents are back.
-    const text = line("맡길 비서가 없어. 데몬 설정을 확인해.", "warn-text");
+    const text = line(t("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings."), "warn-text");
     text.dataset.noAgents = "";
     document.getElementById("send-result").append(text);
   } else if (!button.disabled && said) {
@@ -125,7 +128,7 @@ function gate(picker) {
 
 // In the messages below "_" joins words that must stay on one line, and backticks mark a
 // command.
-const bound = (text) => text.replaceAll("_", "\u00a0");
+const bound = (text) => korean ? text.replaceAll("_", "\u00a0") : text;
 
 // The banner says one thing, worked out from how the latest polled request went. Nothing
 // from earlier requests is kept, so no message outlives what it describes.
@@ -146,16 +149,22 @@ function banner() {
   // A region holding only a notice already says how the daemon is.
   const said = region && !haveRead;
   const { reachable, status, daemon } = latest;
-  if (!reachable) return "대시보드 서버에 연결할 수 없어. `nunchi web`이 켜져_있는지 확인해.";
+  if (!reachable) return t(
+    "대시보드 서버에 연결할 수 없어. `nunchi web`이 켜져_있는지 확인해.",
+    "Cannot connect to the dashboard server. Check that `nunchi web` is running.",
+  );
   if ([401, 403, 404].includes(status)) {
-    return "다시_로그인해야 해. `nunchi web`이 알려_준 새 주소를 열어.";
+    return t("다시_로그인해야 해. `nunchi web`이 알려_준 새 주소를 열어.",
+      "Sign in again. Open the new address printed by `nunchi web`.");
   }
-  if (status >= 400 && daemon === "ok") return "요청을 처리하지 못했어 (" + status + ").";
+  if (status >= 400 && daemon === "ok") return t(`요청을 처리하지 못했어 (${status}).`, `Request failed (${status}).`);
   if (said || daemon === "ok") return "";
-  const last = region ? " 보이는 내용은 마지막으로 받은_거야." : "";
+  const last = region ? t(" 보이는 내용은 마지막으로 받은_거야.", " Showing the last data received.") : "";
   return daemon === "off"
-    ? "데몬이 꺼져 있어." + last + " 터미널에서 `nunchi daemon`을_켜."
-    : "데몬이 답하지 않아." + last + " 다시_켜면 진행 중인 일이 끊길_수_있어.";
+    ? t("데몬이 꺼져 있어." + last + " 터미널에서 `nunchi daemon`을_켜.",
+        "The daemon is off." + last + " Run `nunchi daemon` in a terminal.")
+    : t("데몬이 답하지 않아." + last + " 다시_켜면 진행 중인 일이 끊길_수_있어.",
+        "The daemon isn't responding." + last + " Restarting the daemon may interrupt tasks in progress.");
 }
 
 function showBanner() {
@@ -218,7 +227,7 @@ document.addEventListener("htmx:beforeRequest", (event) => {
       return;
     }
     sentText = element.elements.prompt.value;
-    document.getElementById("send-result").textContent = "보내는 중…";
+    document.getElementById("send-result").textContent = t("보내는 중…", "Sending…");
     // Not `disabled`: that would drop the focus. htmx drops a second submit by itself.
     element.querySelector("button").setAttribute("aria-disabled", "true");
   }
@@ -226,7 +235,7 @@ document.addEventListener("htmx:beforeRequest", (event) => {
 
 document.addEventListener("htmx:sendError", ({ detail }) => {
   if (detail.elt.id === "composer") {
-    complain("연결이 끊겼어. 다시_눌러도 두_번_보내지_않아.");
+    complain(t("연결이 끊겼어. 다시_눌러도 두_번_보내지_않아.", "Connection lost. Pressing Send again won't send the task twice."));
   } else if (detail.elt.hasAttribute("data-poll")) {
     heard(detail.xhr, { reachable: false, status: 0, daemon: "ok" });
   }
@@ -245,26 +254,27 @@ function complain(message, className = "error-text") {
 function tooSoon() {
   const result = document.getElementById("send-result");
   result.querySelector("[data-hasty]")?.remove();
-  const text = line("너무 빨랐어. 잠깐_뒤에 눌러.", "warn-text");
+  const text = line(t("너무 빨랐어. 잠깐_뒤에 눌러.", "Too soon. Wait a moment and try again."), "warn-text");
   text.dataset.hasty = "";
   result.append(text);
 }
 
 /** A send with no answer: whether it went is for the task list to say. */
 function unanswered(composer) {
-  const text = line("보냈는지 확인하지_못했어. ", "error-text");
+  const text = line(t("보냈는지 확인하지_못했어. ", "Could not confirm whether the task was sent. "), "error-text");
   const list = Object.assign(document.createElement("a"), {
     href: composer.getAttribute("action").replace(/send$/, "tasks"),
-    textContent: bound("작업_목록"),
+    textContent: bound(t("작업_목록", "task list")),
   });
-  text.append(list, bound("을 먼저 확인해."));
+  if (korean) text.append(list, bound("을 먼저 확인해."));
+  else text.append("Check the ", list, " first.");
   document.getElementById("send-result").replaceChildren(text);
 }
 
 /** Points from a closed composer to the notice that says why it stays closed. */
 function explain() {
   if (!document.querySelector("#composer button[data-offline]")) return;
-  complain("지금은 못_보내. 위_안내를_확인해.");
+  complain(t("지금은 못_보내. 위_안내를_확인해.", "Can't send right now. See the notice above."));
 }
 
 /** Opens a composer that was drawn while the daemon could not be read. */
@@ -286,7 +296,7 @@ document.addEventListener("htmx:afterRequest", ({ detail }) => {
     element.dataset.answered = xhr.sent;
     // Unanswered is not refused: the daemon may still take the task.
     if (status === 504) unanswered(element);
-    else if (status && status !== 200) complain("못_보냈어.");
+    else if (status && status !== 200) complain(t("못_보냈어.", "Not sent."));
     return;
   }
   // Only the polled regions say how the server and the daemon are.
@@ -308,7 +318,8 @@ document.addEventListener("htmx:afterRequest", ({ detail }) => {
 function recall(read) {
   const old = document.querySelector("#send-result [data-was-off]");
   if (!old || read < Number(document.getElementById("composer").dataset.answered)) return;
-  complain("아까 누른_글은 데몬이 꺼져 있어서 못_보냈어. 지금은 다시_누르면 돼.", "warn-text");
+  complain(t("아까 누른_글은 데몬이 꺼져 있어서 못_보냈어. 지금은 다시_누르면 돼.",
+    "The previous task was not sent because the daemon was off. You can try again now."), "warn-text");
 }
 
 document.addEventListener("sent", () => {

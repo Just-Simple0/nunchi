@@ -188,6 +188,9 @@ main a {
 .notice.error { background: var(--bad-bg); color: var(--bad); }
 .notice.warn { background: var(--wait-bg); color: var(--wait); margin-top: var(--s2); }
 .notice code { overflow-wrap: anywhere; }
+/* Keep the last word of a warning with the rest of the sentence. */
+.notice:lang(en), #send-result:lang(en), .approval:lang(en) .hint { text-wrap: pretty; }
+#send-result:lang(en) a { white-space: nowrap; }
 .route { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin: 0 0 var(--s3); color: var(--ink-soft); font-size: var(--text-s); }
 .hint { color: var(--ink-soft); font-size: var(--text-s); }
 .hint.warn { color: var(--wait); }
@@ -344,6 +347,10 @@ body.login { display: flex; flex-direction: column; }
   .filters { gap: var(--s2); }
   .filters a { padding-inline: var(--s2); }
   nav ul { display: flex; flex-wrap: wrap; gap: var(--s2); }
+  /* Leave room for the longer English destinations and pending count. */
+  nav:lang(en) ul:first-of-type { gap: var(--s1); }
+  nav:lang(en) ul:first-of-type a { padding-inline: var(--s1); gap: var(--s1); }
+  nav:lang(en) .count { padding-inline: var(--s1); }
   nav .badge, .count { margin-left: 0; }
   .brand, .nav-label { display: none !important; }
   nav ul + .nav-label + ul { margin-top: var(--s1); padding-top: var(--s1); border-top: 1px solid var(--line); }
@@ -358,6 +365,20 @@ body.login { display: flex; flex-direction: column; }
   .shortcut { display: none; }
   .composer-foot button { margin-left: auto; }
   textarea { max-height: 30dvh; }
+}
+
+/* English status labels can exceed the fixed column. Align all rows to the widest badge. */
+@media (width > 60rem) {
+  .rows:lang(en) {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) minmax(0, 3fr) auto auto;
+    column-gap: var(--s3);
+  }
+  .rows:lang(en) li, .rows:lang(en) a {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+  }
 }
 
 /* Beside the navigation the fixed columns leave the preview too little: two rows. */

@@ -11,8 +11,9 @@ use serde::Deserialize;
 
 use super::layout::{Section, shell};
 use super::{empty, failure, fragment, query_value, time, unavailable};
-use crate::App;
 use crate::data::{self, Unavailable};
+use crate::{App, Lang};
+use axum::Extension;
 
 const EXCERPT_CHARS: usize = 240;
 const EXCERPT_LEAD: usize = 60;
@@ -23,7 +24,7 @@ pub(crate) struct SearchQuery {
     q: String,
 }
 
-async fn results(app: &App, search: &str) -> Result<Html, Unavailable> {
+async fn results(lang: Lang, app: &App, search: &str) -> Result<Html, Unavailable> {
     let events = data::history(
         &app.client,
         HistoryQuery {
@@ -37,9 +38,15 @@ async fn results(app: &App, search: &str) -> Result<Html, Unavailable> {
     .await?;
     let base = &app.secrets.base;
     Ok(html! {
-        p class="hint" role="status" { "결과 " (events.len()) "개" @if events.len() == 100 { " (최근 것만)" } }
+        p class="hint" role="status" {
+            @match lang {
+                Lang::Ko => { "결과 " (events.len()) "개" @if events.len() == 100 { " (최근 것만)" } },
+                Lang::En => { (events.len()) @if events.len() == 1 { " result" } @else { " results" }
+                    @if events.len() == 100 { " (most recent only)" } },
+            }
+        }
         @if events.is_empty() {
-            (empty("찾은 대화가 없어. 다른 말로 찾아 봐.", None))
+            (empty(lang.bound("찾은 대화가 없어. 다른 말로 찾아 봐.", "No matches. Try another search term."), None))
         }
         ol class="timeline" {
             @for event in events.iter().rev() {
@@ -47,12 +54,12 @@ async fn results(app: &App, search: &str) -> Result<Html, Unavailable> {
                     div class="meta" {
                         span class="who" { (event.agent) }
                         (time(event.ts_ms))
-                        a id={ "result-task-" (event.seq) } href={ (base) "/task?id=" (query_value(&event.task_id)) } { "작업 보기" }
+                        a id={ "result-task-" (event.seq) } href={ (base) "/task?id=" (query_value(&event.task_id)) } { (lang.t("작업 보기", "View task")) }
                     }
                     @match event.kind {
-                        EventKind::Failed => (failure(&excerpt(&event.text, search))),
+                        EventKind::Failed => (failure(lang, &excerpt(&event.text, search))),
                         // The recorded text of a lost lease is the hub's own note.
-                        EventKind::LeaseExpired => div class="text" { "답이 없어서 다시 대기했어." },
+                        EventKind::LeaseExpired => div class="text" { (lang.t("답이 없어서 다시 대기했어.", "No response. The task was queued again.")) },
                         _ => div class="text" { (excerpt(&event.text, search)) },
                     }
                 }
@@ -81,42 +88,62 @@ fn excerpt(text: &str, search: &str) -> String {
     out
 }
 
-pub(crate) async fn page(State(app): State<Arc<App>>, Query(query): Query<SearchQuery>) -> Html {
+pub(crate) async fn page(
+    Extension(lang): Extension<Lang>,
+    State(app): State<Arc<App>>,
+    Query(query): Query<SearchQuery>,
+) -> Html {
     let base = &app.secrets.base;
     let search = query.q.trim();
     // Polled like the other pages, so a failed search recovers by itself.
     let found = if search.is_empty() {
-        empty("지난 대화에서 찾을 말을 적어.", None)
+        empty(
+            lang.bound(
+                "지난 대화에서 찾을 말을 적어.",
+                "Enter a term to search past conversations.",
+            ),
+            None,
+        )
     } else {
-        let results = results(&app, search).await;
+        let results = results(lang, &app, search).await;
         html! {
             div id="live" data-poll data-read[results.is_ok()]
                 hx-get={ (base) "/part/search?q=" (query_value(search)) }
                 hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
-                (results.unwrap_or_else(|why| unavailable(&why)))
+                (results.unwrap_or_else(|why| unavailable(lang, &why)))
             }
         }
     };
     let body = html! {
         form class="search" role="search" method="get" action={ (base) "/search" } {
-            label for="q" { "검색어" }
-            input type="search" id="q" name="q" value=(query.q) placeholder="예: 회의록";
-            button type="submit" { "검색" }
+            label for="q" { (lang.t("검색어", "Term")) }
+            input type="search" id="q" name="q" value=(query.q) placeholder=(lang.t("예: 회의록", "e.g. notes"));
+            button type="submit" { (lang.t("검색", "Search")) }
         }
         (found)
     };
-    shell(&app, Section::Search, "검색", body).await
+    shell(lang, &app, Section::Search, lang.t("검색", "Search"), body).await
 }
 
 pub(crate) async fn part(
+    Extension(lang): Extension<Lang>,
     State(app): State<Arc<App>>,
     Query(query): Query<SearchQuery>,
 ) -> Response {
     let search = query.q.trim();
     if search.is_empty() {
-        return fragment(Ok(empty("지난 대화에서 찾을 말을 적어.", None)));
+        return fragment(
+            lang,
+            Ok(empty(
+                lang.bound(
+                    "지난 대화에서 찾을 말을 적어.",
+                    "Enter a term to search past conversations.",
+                ),
+                None,
+            )),
+        );
     }
-    fragment(results(&app, search).await)
+    fragment(lang, results(lang, &app, search).await)
 }
 
 #[cfg(test)]

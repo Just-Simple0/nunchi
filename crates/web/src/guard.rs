@@ -9,7 +9,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 
 use crate::auth::same;
-use crate::{ANSWER_WITHIN, App, views};
+use crate::{ANSWER_WITHIN, App, Lang, views};
+use axum::Extension;
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
      connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
@@ -50,7 +51,7 @@ fn only(headers: &HeaderMap, name: impl header::AsHeaderName) -> Option<&str> {
 
 /// Refuses requests made under another name (DNS rebinding, a forwarding proxy) or by
 /// another website.
-async fn same_origin(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+async fn same_origin(State(app): State<Arc<App>>, mut request: Request, next: Next) -> Response {
     let headers = request.headers();
     if only(headers, header::HOST) != Some(&app.secrets.authority) {
         return StatusCode::MISDIRECTED_REQUEST.into_response();
@@ -65,20 +66,26 @@ async fn same_origin(State(app): State<Arc<App>>, request: Request, next: Next) 
     if fetched_elsewhere || foreign_post {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let lang = app.lang.unwrap_or_else(|| Lang::browser(headers));
+    request.extensions_mut().insert(lang);
     next.run(request).await
 }
 
 /// Answers in the daemon's place when it does not. A send keeps running in its own task, so
 /// the page reports it as unconfirmed rather than failed.
-pub(crate) async fn deadline(request: Request, next: Next) -> Response {
+pub(crate) async fn deadline(
+    Extension(lang): Extension<Lang>,
+    request: Request,
+    next: Next,
+) -> Response {
     let fragment = request.uri().path().starts_with("/part/");
     match tokio::time::timeout(ANSWER_WITHIN, next.run(request)).await {
         Ok(response) => response,
         Err(_) => {
             let body = if fragment {
-                views::silent_notice()
+                views::silent_notice(lang)
             } else {
-                views::silent_page()
+                views::silent_page(lang)
             };
             (StatusCode::GATEWAY_TIMEOUT, body).into_response()
         }
@@ -86,7 +93,12 @@ pub(crate) async fn deadline(request: Request, next: Next) -> Response {
 }
 
 /// Lets only the logged-in browser through, before any body is read or the daemon asked.
-pub(crate) async fn session(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+pub(crate) async fn session(
+    State(app): State<Arc<App>>,
+    Extension(lang): Extension<Lang>,
+    request: Request,
+    next: Next,
+) -> Response {
     let opened = app
         .login
         .lock()
@@ -101,7 +113,11 @@ pub(crate) async fn session(State(app): State<Arc<App>>, request: Request, next:
         .filter_map(|pair| pair.trim().split_once('='))
         .any(|(name, value)| name == app.secrets.cookie && same(&app.secrets.session, value));
     if !(opened && holds_cookie) {
-        return (StatusCode::UNAUTHORIZED, "로그인이 필요해").into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            lang.t("로그인이 필요해", "Sign in required"),
+        )
+            .into_response();
     }
     next.run(request).await
 }

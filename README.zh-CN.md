@@ -147,7 +147,7 @@ claude mcp add --scope user nunchi -- /path/to/nunchi mcp
 nunchi web
 ```
 
-命令会输出一个一次性登录地址，在这台 Mac 的浏览器中打开即可。控制台提供聊天、任务列表、审批箱和搜索功能。详见 [web.md](docs/web.md)。界面为韩语。
+命令会输出一个一次性登录地址，在这台 Mac 的浏览器中打开即可。控制台提供聊天、任务列表、审批箱和搜索功能。详见 [web.md](docs/web.md)。v0.1.0 的界面仅支持韩语。从下一版本起，界面会根据浏览器的语言偏好显示韩语或英语。也可以用 `nunchi web --lang ko` 或 `nunchi web --lang en` 指定语言。
 
 ## 登录时自动启动
 将守护进程和官方通道服务注册为 macOS LaunchAgent。请先按各文档准备好助手并写好 `config.toml`，再停掉终端里手动运行的守护进程与服务。命令中只写使用官方通道的助手名称；Muse 运行在守护进程内部，不需要列出。
