@@ -317,10 +317,8 @@ button[data-offline] { cursor: not-allowed; }
 }
 #composer label, #composer .label, .search label { font-size: var(--text-s); color: var(--ink-soft); }
 /* Many assistants scroll here instead of covering the chat. */
-.choices { display: flex; flex-wrap: wrap; column-gap: var(--s4); max-height: 6rem; overflow-y: auto; }
+.choices { display: flex; flex-wrap: wrap; column-gap: var(--s4); max-height: 6rem; overflow-y: auto; margin: calc(-1 * var(--s1)); padding: var(--s1); scroll-padding: var(--s1); }
 #composer .choice { gap: var(--s2); color: var(--ink); font-size: var(--text-m); }
-/* The ring would be cut off at the edge of the list. */
-.choices input:focus-visible { outline-offset: -2px; }
 #composer label[for="prompt"] { align-self: start; padding-top: var(--s3); }
 .composer-foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); }
 .composer-said { flex: 1; min-width: 0; font-size: var(--text-s); }
