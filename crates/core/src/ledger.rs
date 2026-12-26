@@ -8,6 +8,7 @@ pub(crate) use idempotency::check as check_idempotency_key;
 mod inbox;
 #[cfg(test)]
 mod migration_tests;
+pub mod overview;
 mod routes;
 pub(crate) use routes::{BlockSignal, Markers, PendingBlock, display_text};
 mod state;

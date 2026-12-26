@@ -129,7 +129,7 @@ class Element {
 }
 
 /** A chat page with the script running in it. */
-function page(lang = "ko") {
+function page(lang = "ko", overview = false) {
   const button = new Element("button", { type: "submit" });
   const result = new Element("div", { id: "send-result" });
   const prompt = new Element("textarea", { id: "prompt" });
@@ -138,6 +138,7 @@ function page(lang = "ko") {
   composer.requestSubmit = () => {};
   prompt.form = composer;
   const live = new Element("div", { id: "live", "data-poll": "", "data-read": "" });
+  if (overview) live.setAttribute("data-overview", "");
   const connection = new Element("div", { id: "connection" });
   const body = new Element("body", {}, connection, live, composer);
 
@@ -145,6 +146,7 @@ function page(lang = "ko") {
   const frames = [];
   const triggered = [];
   const clock = { now: 0 };
+  const intervals = [];
   const document = {
     hidden: false,
     documentElement: { lang, style: { setProperty() {} }, scrollHeight: 0 },
@@ -158,6 +160,10 @@ function page(lang = "ko") {
   };
   vm.runInNewContext(SOURCE, {
     document,
+    Date: class extends Date {
+      static now() { return clock.now; }
+    },
+    setInterval: (callback) => intervals.push(callback),
     performance: { now: () => clock.now },
     requestAnimationFrame: (run) => frames.push(run),
     htmx: { trigger: (target, name) => triggered.push([target, name]) },
@@ -219,9 +225,38 @@ function page(lang = "ko") {
   const said = () => result.textContent.replaceAll("\u00a0", " ");
   return {
     button, result, composer, live, body, document, clock, triggered,
-    emit, paint, question, press, answer, poll, said,
+    emit, paint, question, press, answer, poll, said, intervals,
   };
 }
+
+test("elapsed labels age locally without replacing an unchanged fragment", () => {
+  for (const lang of ["ko", "en"]) {
+    const ui = page(lang, true);
+    const time = new Element("time", { "data-elapsed": "1000" });
+    const markup = '<time data-elapsed="1000"></time>';
+    const swap = () => {
+      const detail = {
+        requestConfig: { elt: ui.live }, target: ui.live, shouldSwap: true, serverResponse: markup,
+      };
+      ui.emit("htmx:beforeSwap", { detail });
+      return detail.shouldSwap;
+    };
+    assert.equal(swap(), true);
+    ui.live.append(time);
+    ui.emit("htmx:afterSwap", { detail: { target: ui.live } });
+    assert.equal(time.textContent, lang === "ko" ? "방금" : "Just now");
+    for (const [minutes, ko, en] of [
+      [1, "1분 전", "1 min ago"], [120, "2시간 전", "2 hr ago"],
+      [1440, "1일 전", "1 day ago"], [2880, "2일 전", "2 days ago"],
+    ]) {
+      ui.clock.now = 1000 + minutes * 60_000;
+      for (const tick of ui.intervals) tick();
+      assert.equal(time.textContent, lang === "ko" ? ko : en);
+      assert.equal(swap(), false);
+    }
+    assert.deepEqual(ui.triggered, []);
+  }
+});
 
 test("a press within a second of the question is refused and says so, every time", () => {
   const ui = page();

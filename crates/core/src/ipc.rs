@@ -20,6 +20,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::hub::Hub;
 use crate::inbox::{Action, Outcome};
+use crate::ledger::overview::TaskOverview;
 use crate::model::{
     AgentInfo, Approval, ApprovalQuery, ApprovalState, Event, HistoryQuery, Route, Submission,
     Task, TaskPage, TaskQuery,
@@ -64,6 +65,8 @@ pub enum Request {
     /// Added after protocol 3 shipped: an older daemon refuses it, which the client reports
     /// as [`Error::DaemonOutdated`], and keeps serving the other requests.
     Tasks(TaskQuery),
+    /// All three task groups in one read. Older v3 daemons reject this variant.
+    TaskOverview {},
     Inbox {
         agent: String,
         action: Action,
@@ -94,6 +97,7 @@ pub enum Reply {
     Existing(Task),
     History(Vec<Event>),
     Tasks(TaskPage),
+    TaskOverview(TaskOverview),
     Inbox(Outcome),
     Approvals(Vec<Approval>),
     Routes(Vec<Route>),
@@ -109,6 +113,7 @@ impl Reply {
             Self::Existing(_) => "existing",
             Self::History(_) => "history",
             Self::Tasks(_) => "tasks",
+            Self::TaskOverview(_) => "task_overview",
             Self::Inbox(_) => "inbox",
             Self::Approvals(_) => "approvals",
             Self::Routes(_) => "routes",
@@ -281,6 +286,7 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
             Reply::Task(_)
             | Reply::Existing(_)
             | Reply::Tasks(_)
+            | Reply::TaskOverview(_)
             | Reply::Inbox(_)
             | Reply::Agents(_)
             | Reply::Approvals(_)
@@ -329,6 +335,7 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
         }
         Request::History(query) => hub.history(&query).await.map(Reply::History),
         Request::Tasks(query) => hub.tasks(query).await.map(Reply::Tasks),
+        Request::TaskOverview {} => hub.task_overview().await.map(Reply::TaskOverview),
         Request::Inbox { agent, action } => hub.inbox(agent, action).await.map(Reply::Inbox),
         Request::Approvals(query) => hub.approvals_matching(query).await.map(Reply::Approvals),
         Request::Routes {} => hub.routes().await.map(Reply::Routes),
@@ -430,6 +437,13 @@ impl Client {
     pub async fn tasks(&self, query: TaskQuery) -> Result<TaskPage> {
         match self.call(&Request::Tasks(query)).await? {
             Reply::Tasks(page) => Ok(page),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn task_overview(&self) -> Result<TaskOverview> {
+        match self.call(&Request::TaskOverview {}).await? {
+            Reply::TaskOverview(overview) => Ok(overview),
             other => Err(unexpected(&other)),
         }
     }

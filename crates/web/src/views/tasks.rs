@@ -6,7 +6,7 @@ use axum::extract::{Query, State};
 use axum::response::Response;
 use maud::{Html, html};
 use nunchi_core::Error;
-use nunchi_core::model::{EventKind, HistoryQuery, Task, TaskQuery, TaskState};
+use nunchi_core::model::{EventKind, HistoryQuery, Task, TaskQuery, TaskState, TaskSummary};
 use serde::Deserialize;
 
 use super::approvals::{card, partial_approvals};
@@ -20,21 +20,16 @@ use crate::send::lock;
 use crate::{App, Lang};
 use axum::Extension;
 
+mod now;
+
 const PAGE: u32 = 50;
-const FILTERS: [(&str, &str, &str, &[TaskState]); 5] = [
+const OPEN: &[TaskState] = &[TaskState::Submitted, TaskState::Working];
+const WAITING: &[TaskState] = &[TaskState::InputRequired, TaskState::AwaitingApproval];
+const FILTERS: [(&str, &str, &str, &[TaskState]); 6] = [
+    ("now", "지금", "Now", &[]),
     ("all", "전체", "All", &[]),
-    (
-        "open",
-        "진행 중",
-        "Open",
-        &[TaskState::Submitted, TaskState::Working],
-    ),
-    (
-        "waiting",
-        "내 확인 필요",
-        "Needs attention",
-        &[TaskState::InputRequired, TaskState::AwaitingApproval],
-    ),
+    ("open", "진행 중", "Open", OPEN),
+    ("waiting", "내 확인 필요", "Needs attention", WAITING),
     ("completed", "완료", "Completed", &[TaskState::Completed]),
     ("failed", "실패", "Failed", &[TaskState::Failed]),
 ];
@@ -67,6 +62,9 @@ impl ListQuery {
 
 async fn list(lang: Lang, app: &App, query: &ListQuery) -> Result<Html, Unavailable> {
     let (filter, states) = query.filter();
+    if filter == "now" {
+        return now::overview(lang, app).await;
+    }
     let page = data::tasks(
         &app.client,
         TaskQuery {
@@ -81,13 +79,34 @@ async fn list(lang: Lang, app: &App, query: &ListQuery) -> Result<Html, Unavaila
     Ok(html! {
         @if page.tasks.is_empty() {
             @if filter == "all" {
-                (empty(lang.bound("아직 맡긴 작업이 없어.", "No tasks yet."), Some((format!("{base}/chat"), lang.t("채팅에서 일 맡기기", "Send a task in chat")))))
+                (no_tasks(lang, base))
             } @else {
                 (empty(lang.bound("여기에 해당하는 작업이 없어.", "No tasks match this filter."), Some((format!("{base}/tasks"), lang.t("전체 작업 보기", "View all tasks")))))
             }
         }
+        (rows(lang, base, &page.tasks))
+        @if let Some(next) = &page.next {
+            a class="more" id="older" href={ (base) "/tasks?filter=" (filter) "&before=" (query_value(next)) } {
+                (lang.t("이전 작업 더 보기", "View older tasks"))
+            }
+        }
+    })
+}
+
+fn no_tasks(lang: Lang, base: &str) -> Html {
+    empty(
+        lang.bound("아직 맡긴 작업이 없어.", "No tasks yet."),
+        Some((
+            format!("{base}/chat"),
+            lang.t("채팅에서 일 맡기기", "Send a task in chat"),
+        )),
+    )
+}
+
+fn rows(lang: Lang, base: &str, tasks: &[TaskSummary]) -> Html {
+    html! {
         ul class="rows" {
-            @for task in &page.tasks {
+            @for task in tasks {
                 li {
                     a id={ "task-" (task.id) } href={ (base) "/task?id=" (query_value(&task.id)) } {
                         (state_badge(lang, task.state))
@@ -99,12 +118,7 @@ async fn list(lang: Lang, app: &App, query: &ListQuery) -> Result<Html, Unavaila
                 }
             }
         }
-        @if let Some(next) = &page.next {
-            a class="more" id="older" href={ (base) "/tasks?filter=" (filter) "&before=" (query_value(next)) } {
-                (lang.t("이전 작업 더 보기", "View older tasks"))
-            }
-        }
-    })
+    }
 }
 
 pub(crate) async fn page(
@@ -136,7 +150,7 @@ pub(crate) async fn page(
                 }
             }
         }
-        div id="live" data-poll data-read[list.is_ok()] hx-get={ (base) "/part/tasks" (query.url_query()) }
+        div id="live" data-poll data-overview[selected == "now"] data-read[list.is_ok()] hx-get={ (base) "/part/tasks" (query.url_query()) }
             hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
             (list.unwrap_or_else(|why| unavailable(lang, &why)))
         }

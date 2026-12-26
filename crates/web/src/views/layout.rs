@@ -126,7 +126,7 @@ async fn nav(lang: Lang, app: &App, section: Section<'_>) -> (Html, Option<&'sta
         a class="brand" id="nav-home" href={ (base) "/chat" } { "nunchi" }
         ul {
             li { a id="nav-chat" href={ (base) "/chat" } aria-current=[current(section == Section::Chat)] { (lang.t("전체 채팅", "Chat")) } }
-            li { a id="nav-tasks" href={ (base) "/tasks" } aria-current=[current(section == Section::Tasks)] { (lang.t("작업", "Tasks")) } }
+            li { a id="nav-tasks" href={ (base) "/tasks?filter=now" } aria-current=[current(section == Section::Tasks)] { (lang.t("작업", "Tasks")) } }
             li { a id="nav-approvals" href={ (base) "/approvals" } aria-current=[current(section == Section::Approvals)] {
                 (lang.t("승인함", "Approvals"))
                 @match &waiting {

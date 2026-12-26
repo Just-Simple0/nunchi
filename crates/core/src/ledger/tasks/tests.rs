@@ -2,8 +2,8 @@ use std::path::Path;
 
 use super::*;
 use crate::inbox::{Action, Policy};
-use crate::model::Transport;
-use crate::provider::ProviderEvent;
+use crate::model::{ApprovalKind, Transport};
+use crate::provider::{ApprovalRequest, ProviderEvent};
 
 fn ledger() -> Ledger {
     Ledger::open(Path::new(":memory:")).unwrap()
@@ -18,6 +18,93 @@ fn query(limit: u32) -> TaskQuery {
 
 fn ids(page: &TaskPage) -> Vec<&str> {
     page.tasks.iter().map(|task| task.id.as_str()).collect()
+}
+
+#[test]
+fn finished_group_follows_end_time_not_creation_or_late_events() {
+    let ledger = ledger();
+    let old = ledger.create_task("a", "old").unwrap();
+    let new = ledger.create_task("a", "new").unwrap();
+    let conn = ledger.lock();
+    let done = Ledger::append(&conn, new.clone(), &ProviderEvent::Failed("x".into()), 20).unwrap();
+    Ledger::append(&conn, old.clone(), &ProviderEvent::Reply("ok".into()), 30).unwrap();
+    Ledger::append(&conn, done, &ProviderEvent::Progress("late".into()), 40).unwrap();
+    drop(conn);
+
+    let finished = ledger.task_overview(|_| false).unwrap().finished;
+    assert_eq!(finished.tasks.len(), 2);
+    assert_eq!(finished.tasks[0].id, old.id);
+    assert_eq!(finished.tasks[0].updated_ms, 30);
+    assert_eq!(finished.tasks[1].id, new.id);
+    assert_eq!(finished.tasks[1].updated_ms, 20);
+}
+
+#[test]
+fn only_the_overview_excerpts_the_latest_progress() {
+    let ledger = ledger();
+    let task = ledger.create_task("a", "work").unwrap();
+    let conn = ledger.lock();
+    let progress = ProviderEvent::Progress("first".into());
+    let task = Ledger::append(&conn, task, &progress, 10).unwrap();
+    let progress = ProviderEvent::Progress("가".repeat(300));
+    let task = Ledger::append(&conn, task, &progress, 20).unwrap();
+    Ledger::append(&conn, task, &ProviderEvent::Delivered, 30).unwrap();
+    drop(conn);
+    let wanted = query(1);
+    let request = serde_json::to_value(crate::ipc::Request::Tasks(wanted.clone())).unwrap();
+    assert!(request.get("with_progress").is_none());
+    let reply = serde_json::to_value(ledger.tasks(&wanted).unwrap()).unwrap();
+    assert!(reply["tasks"][0].get("activity").is_none());
+
+    let page = ledger.task_overview(|_| false).unwrap().open;
+    let activity = &page.tasks[0];
+    assert_eq!(activity.last_event_ms, 30);
+    let latest = activity.progress.as_ref().unwrap();
+    assert_eq!(latest.ts_ms, 20);
+    assert_eq!(latest.text, "가".repeat(200));
+}
+
+#[test]
+fn approval_committed_during_overview_is_visible_only_in_the_next_snapshot() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("ledger.db");
+    let reader = Ledger::open(&path).unwrap();
+    let writer = Ledger::open(&path).unwrap();
+    let approval = |key: &str| {
+        ProviderEvent::Approval(ApprovalRequest {
+            key: key.into(),
+            kind: ApprovalKind::Otp,
+            question: "private".into(),
+            options: vec![],
+        })
+    };
+    let waiting = writer.create_task("first", "waiting").unwrap();
+    writer.record(&waiting.id, &approval("a")).unwrap();
+    let moving = writer.create_task("second", "moving").unwrap();
+    writer
+        .record(&moving.id, &ProviderEvent::Delivered)
+        .unwrap();
+
+    // While decoding the waiting group, commit on a separate WAL connection.
+    // The open group must still see the task as it was at the first SELECT.
+    let view = reader
+        .task_overview(|agent| {
+            if agent == "first" {
+                writer.record(&moving.id, &approval("b")).unwrap();
+            }
+            false
+        })
+        .unwrap();
+    assert_eq!(view.waiting.tasks.len(), 1);
+    assert_eq!(view.waiting.tasks[0].id, waiting.id);
+    assert_eq!(view.open.tasks.len(), 1);
+    assert_eq!(view.open.tasks[0].id, moving.id);
+    assert_eq!(view.open.tasks[0].state, TaskState::Working);
+    assert!(view.finished.tasks.is_empty());
+    let next = reader.task_overview(|_| false).unwrap();
+    assert!(next.open.tasks.is_empty());
+    assert_eq!(next.waiting.tasks.len(), 2);
+    assert!(next.waiting.tasks.iter().any(|row| row.id == moving.id));
 }
 
 #[test]
