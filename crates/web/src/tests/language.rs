@@ -111,7 +111,11 @@ async fn english_pages_and_polled_regions_keep_original_data() {
         .await
         .unwrap();
     assert!(edited.contains("current task was not sent"));
-    assert!(web.page("/tasks?forgot=2").await.contains("Forgot 2 sends"));
+    assert!(
+        web.page("/tasks?forgot=2")
+            .await
+            .contains("Forgot 2 sends. Nothing new was sent.")
+    );
     daemon.record(&waiting.id, ProviderEvent::Failed("안 했어 <x>".into()));
     assert!(web.page("/part/chat").await.contains("안 했어 &lt;x&gt;"));
     daemon.stop().await;

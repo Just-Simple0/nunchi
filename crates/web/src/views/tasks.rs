@@ -122,7 +122,7 @@ pub(crate) async fn page(
             p class="notice" role="status" data-forgot {
                 @match lang {
                     Lang::Ko => { (forgot) (bind("개의 기억을 지웠어. 새로 보낸 것은 없어.")) },
-                    Lang::En => { "Forgot " (forgot) @if forgot == 1 { " send." } @else { " sends." } " Nothing was sent." },
+                    Lang::En => { "Forgot " (forgot) @if forgot == 1 { " send." } @else { " sends." } " Nothing new was sent." },
                 }
             }
         }
@@ -163,7 +163,7 @@ fn unseen_sends(lang: Lang, app: &App, (count, upto): (usize, u64)) -> Html {
                 summary { (lang.bound("확인했으면 기억 지우기", "Forget after checking")) }
                 p {
                     (lang.bound("아래 목록에서 먼저 확인해. 지워도 새로 보내지는 않지만, 같은 글을 다시 맡길 때 더는 묻지 않아.",
-                        "Check the list below first. Forgetting sends nothing, but you won't be asked again if you resend the same text."))
+                        "Check the list below first. This won't send anything new, but you won't be asked again if you resend the same text."))
                 }
                 form method="post" action={ (app.secrets.base) "/forget" } {
                     input type="hidden" name="csrf" value=(app.secrets.csrf);
