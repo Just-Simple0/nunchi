@@ -128,12 +128,17 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
     }));
     withdraw();
   }
-  if (target.id === "agent" && (keep?.value || target.hasAttribute("data-unpicked"))) {
-    if ([...target.options].some((option) => option.value && option.value === keep?.value)) {
+  if (target.id === "agent") {
+    const agents = [...target.options].map((option) => option.value).filter(Boolean);
+    if (agents.includes(keep?.value)) {
       target.value = keep.value;
-    } else {
+    } else if (keep?.value || target.hasAttribute("data-unpicked")) {
       unpick(target, target.dataset.unpicked ?? "gone");
+    } else if (agents.length > 1 && document.getElementById("prompt").value) {
+      // There was nobody to choose while this was written.
+      unpick(target, "late");
     }
+    gate(target);
   } else if (target.hasAttribute("data-stick") && keep) {
     if (keep.bottom) toBottom();
     else {
@@ -141,11 +146,17 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
       if (item) scrollBy(0, item.getBoundingClientRect().top - keep.top);
     }
   }
-  if (target.id === "agent") gate(target);
   keep = null;
 });
 
 const anyAgent = (picker) => [...picker.options].some((option) => option.value);
+
+/** Asks for the picker's options. Only this script sends the event, so they never change
+ *  without the rules here. Without htmx nothing is refreshed. */
+function refreshPicker() {
+  const picker = document.getElementById("agent");
+  if (picker && !document.hidden && typeof htmx !== "undefined") htmx.trigger(picker, "nunchi-agents");
+}
 
 /** Leaves no agent chosen until the reader picks one, so none is ever chosen for them. */
 function unpick(picker, why) {
@@ -172,6 +183,7 @@ function gate(picker) {
   const said = {
     none: t("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings."),
     gone: t("고른 비서가 목록에서 빠졌어. 받을 비서를 다시_골라.", "The assistant you chose is no longer available here. Choose one again."),
+    late: t("비서 목록이 이제 나왔어. 받을 비서를_골라.", "Assistants are available now. Choose one."),
     restored: t("적던 글을 되살렸어. 받을 비서를 다시_골라.", "Your draft was restored. Choose an assistant again."),
   }[why] ?? "";
   const note = document.getElementById("agent-note");
@@ -380,7 +392,7 @@ function reopen() {
   const picker = document.getElementById("agent");
   if (!picker) return;
   if (picker.hasAttribute("data-unpicked")) gate(picker);
-  htmx.trigger(picker, "refresh");
+  refreshPicker();
 }
 
 document.addEventListener("htmx:afterRequest", ({ detail }) => {
@@ -448,14 +460,11 @@ document.addEventListener("visibilitychange", () => {
   for (const element of document.querySelectorAll("[data-poll], [data-ack]")) {
     htmx.trigger(element, "refresh");
   }
+  refreshPicker();
 });
 
 writeTimes(document);
-// The picker is refreshed from here, so its options never change without the rules above.
-setInterval(() => {
-  const picker = document.getElementById("agent");
-  if (picker && !document.hidden) htmx.trigger(picker, "refresh");
-}, 3_000);
+setInterval(refreshPicker, 3_000);
 if (document.querySelector("[data-overview]")) {
   setInterval(() => {
     if (!document.hidden) writeElapsed();

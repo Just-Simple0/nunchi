@@ -57,9 +57,10 @@ pub(super) fn form(
             } @else {
                 label for="agent" { (lang.t("받을 비서", "Assistant")) }
                 // Does not poll by itself: a browser selects the next option when the chosen one
-                // goes, and only the page script, which asks for the refreshes, prevents that.
+                // goes, and only the page script prevents that. The event is its own, because
+                // scripts without that rule also send `refresh` to every polled region.
                 select id="agent" name="agent" required data-poll hx-get={ (base) (part) }
-                    hx-trigger="refresh" hx-swap="innerHTML" {
+                    hx-trigger="nunchi-agents" hx-swap="innerHTML" {
                     @match agents {
                         Some(agents) => (options(lang, agents)),
                         None => option value="" disabled selected { (lang.t("비서 목록 없음", "Assistant list unavailable")) },

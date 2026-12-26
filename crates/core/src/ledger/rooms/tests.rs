@@ -72,7 +72,31 @@ fn a_name_is_one_line_of_1_to_80_characters_after_trimming() {
         let refused = create(&ledger, "r", name, &["a"]);
         assert!(matches!(refused, Err(Error::InvalidRoomName)), "{name:?}");
     }
+    // Reordered, unseen, and nothing but the two characters emoji may have.
+    for hidden in [
+        '\u{202E}',
+        '\u{2066}',
+        '\u{200E}',
+        '\u{61C}',
+        '\u{200B}',
+        '\u{2060}',
+        '\u{FEFF}',
+        '\u{AD}',
+        '\u{3164}',
+        '\u{2800}',
+        '\u{E0041}',
+    ] {
+        let refused = create(&ledger, "r", &format!("a{hidden}b"), &["a"]);
+        assert!(matches!(refused, Err(Error::InvalidRoomName)), "{hidden:?}");
+    }
+    let refused = create(&ledger, "r", "\u{200D} \u{FE0F}", &["a"]);
+    assert!(matches!(refused, Err(Error::InvalidRoomName)));
     assert_eq!(count(&ledger, "rooms"), 0);
+    for (n, emoji) in ["❤️ 여행", "👩‍👩‍👧‍👦", "🏳️‍🌈", "👍🏽 1️⃣", "🇰🇷"].iter().enumerate()
+    {
+        let room = create(&ledger, &format!("emoji-{n}"), emoji, &["a"]).unwrap();
+        assert_eq!(room.name, *emoji);
+    }
     let room = create(&ledger, "r", &format!("  {longest}\n"), &["a"]).unwrap();
     assert_eq!(room.name, longest);
     let mut renamed = change("r");
@@ -318,4 +342,75 @@ fn a_room_lists_only_its_own_tasks_and_events() {
         .filter(|event| event.kind == EventKind::Submitted);
     assert_eq!(sent.clone().count(), 12);
     assert_eq!(sent.filter(|event| event.room.is_none()).count(), 5);
+}
+
+#[test]
+fn an_archived_room_changes_only_in_a_request_that_restores_it() {
+    let ledger = ledger();
+    create(&ledger, "r", "x", &["a", "b"]).unwrap();
+    let before = archive(&ledger, "r", true).unwrap();
+    let with = |archived, name: Option<&str>, agents: Option<&[&str]>| RoomChange {
+        room_id: "r".into(),
+        name: name.map(str::to_owned),
+        agents: agents.map(strings),
+        archived,
+    };
+    for archived in [None, Some(true)] {
+        for (name, agents) in [
+            (Some("y"), None),
+            (None, Some(&["c"][..])),
+            (Some("y"), Some(&["c"][..])),
+        ] {
+            let refused = ledger.change_room(&with(archived, name, agents), |_| true);
+            assert!(
+                matches!(refused, Err(Error::RoomArchived)),
+                "{archived:?} {name:?} {agents:?}"
+            );
+            assert_eq!(load(&ledger.lock(), "r").unwrap().as_ref(), Some(&before));
+        }
+    }
+    // Archiving it once more changes nothing, not even when that was.
+    assert_eq!(archive(&ledger, "r", true).unwrap(), before);
+    let restored = with(Some(false), Some("y"), Some(&["c"]));
+    let restored = ledger.change_room(&restored, |_| true).unwrap();
+    assert_eq!((restored.name.as_str(), restored.archived_ms), ("y", None));
+    assert_eq!(restored.agents, ["c"]);
+}
+
+#[test]
+fn listing_and_counting_rooms_never_read_the_whole_table() {
+    let ledger = ledger();
+    let conn = ledger.lock();
+    for sql in [
+        rooms_sql(&listed("")),
+        rooms_sql(&listed(OLDER)),
+        COUNT_OPEN.into(),
+    ] {
+        let plan: Vec<String> = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .raw_query()
+            .mapped(|row| row.get(3))
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let plan = plan.join("\n");
+        assert!(plan.contains("INDEX rooms_listed ("), "{plan}");
+        assert!(!plan.contains("SCAN rooms"), "{plan}");
+    }
+}
+
+#[test]
+fn a_list_has_the_newest_room_first_and_its_agents_in_their_order() {
+    let ledger = ledger();
+    create(&ledger, "r1", "x", &["c", "a", "b"]).unwrap();
+    create(&ledger, "r2", "x", &["b", "a"]).unwrap();
+    // The same moment for both, so the id decides.
+    let sql = "UPDATE rooms SET created_ms = 1";
+    ledger.lock().execute(sql, []).unwrap();
+    let rooms = ledger.rooms(&RoomQuery::default()).unwrap().rooms;
+    let listed: Vec<_> = rooms
+        .iter()
+        .map(|room| (&*room.id, room.agents.join("")))
+        .collect();
+    assert_eq!(listed, [("r2", "ba".to_owned()), ("r1", "cab".to_owned())]);
 }

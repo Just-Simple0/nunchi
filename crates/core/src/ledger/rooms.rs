@@ -1,6 +1,6 @@
 //! Rooms, their agents, and which room a task was sent from.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Params, TransactionBehavior, params};
 
 use super::{Ledger, now_ms};
 use crate::model::Task;
@@ -17,6 +17,7 @@ CREATE TABLE rooms (
     created_ms INTEGER NOT NULL,
     archived_ms INTEGER
 );
+CREATE INDEX rooms_listed ON rooms((archived_ms IS NOT NULL), created_ms, id);
 CREATE TABLE room_agents (
     room_id TEXT NOT NULL REFERENCES rooms(id),
     agent TEXT NOT NULL,
@@ -83,6 +84,9 @@ impl Ledger {
                 room.archived_ms = None;
             }
             (None, Some(_)) => return Err(Error::RoomArchived),
+            (Some(true), Some(_)) if change.name.is_some() || change.agents.is_some() => {
+                return Err(Error::RoomArchived);
+            }
             (Some(true), Some(_)) | (Some(false) | None, None) => {}
         }
         if let Some(name) = &change.name {
@@ -109,51 +113,62 @@ impl Ledger {
             let rooms = load(&conn, id)?.into_iter().collect();
             return Ok(RoomPage { rooms, next: None });
         }
-        let mut stmt = conn.prepare(
-            "SELECT id FROM rooms WHERE (archived_ms IS NOT NULL) = ?1
-             AND (?2 IS NULL OR (created_ms, id) < (SELECT created_ms, id FROM rooms WHERE id = ?2))
-             ORDER BY created_ms DESC, id DESC LIMIT ?3",
-        )?;
-        // One row past the page tells whether an older page exists.
-        let ids = stmt
-            .query_map(params![query.archived, query.before, MAX_OPEN + 1], |row| {
-                row.get(0)
-            })?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let mut rooms = match &query.before {
+            None => select(&conn, &listed(""), params![query.archived])?,
+            Some(before) => select(&conn, &listed(OLDER), params![query.archived, before])?,
+        };
+        // One room past the page tells whether an older page exists.
         let size = MAX_OPEN as usize;
-        let mut rooms = Vec::new();
-        for id in ids.iter().take(size) {
-            rooms.extend(load(&conn, id)?);
-        }
-        let next = ids.get(size).and(ids.get(size - 1)).cloned();
+        let more = rooms.len() > size;
+        rooms.truncate(size);
+        let next = rooms.last().filter(|_| more).map(|room| room.id.clone());
         Ok(RoomPage { rooms, next })
     }
 }
 
+const OLDER: &str = "AND (created_ms, id) < (SELECT created_ms, id FROM rooms WHERE id = ?2)";
+
+/// Which rooms a page lists. The condition is written as in the index `rooms_listed`.
+fn listed(older: &str) -> String {
+    format!(
+        "(archived_ms IS NOT NULL) = ?1 {older}
+         ORDER BY created_ms DESC, id DESC LIMIT {}",
+        MAX_OPEN + 1
+    )
+}
+
+/// Reads the rooms and their agents at once; no room is without one.
+fn rooms_sql(wanted: &str) -> String {
+    format!(
+        "SELECT r.id, r.name, r.created_ms, r.archived_ms, a.agent
+         FROM (SELECT * FROM rooms WHERE {wanted}) AS r
+         JOIN room_agents AS a ON a.room_id = r.id
+         ORDER BY r.created_ms DESC, r.id DESC, a.position"
+    )
+}
+
+fn select(conn: &Connection, wanted: &str, args: impl Params) -> Result<Vec<Room>> {
+    let mut stmt = conn.prepare_cached(&rooms_sql(wanted))?;
+    let mut rows = stmt.query(args)?;
+    let mut rooms: Vec<Room> = Vec::new();
+    while let Some(row) = rows.next()? {
+        let (id, agent): (String, String) = (row.get(0)?, row.get(4)?);
+        match rooms.last_mut() {
+            Some(room) if room.id == id => room.agents.push(agent),
+            _ => rooms.push(Room {
+                id,
+                name: row.get(1)?,
+                agents: vec![agent],
+                created_ms: row.get(2)?,
+                archived_ms: row.get(3)?,
+            }),
+        }
+    }
+    Ok(rooms)
+}
+
 fn load(conn: &Connection, id: &str) -> Result<Option<Room>> {
-    let room = conn
-        .query_row(
-            "SELECT id, name, created_ms, archived_ms FROM rooms WHERE id = ?1",
-            [id],
-            |row| {
-                Ok(Room {
-                    id: row.get(0)?,
-                    name: row.get(1)?,
-                    agents: Vec::new(),
-                    created_ms: row.get(2)?,
-                    archived_ms: row.get(3)?,
-                })
-            },
-        )
-        .optional()?;
-    let Some(mut room) = room else {
-        return Ok(None);
-    };
-    room.agents = conn
-        .prepare_cached("SELECT agent FROM room_agents WHERE room_id = ?1 ORDER BY position")?
-        .query_map([id], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(Some(room))
+    Ok(select(conn, "id = ?1", [id])?.pop())
 }
 
 fn put_agents(conn: &Connection, room: &Room) -> Result<()> {
@@ -180,12 +195,10 @@ fn check_registered(
     }
 }
 
+const COUNT_OPEN: &str = "SELECT count(*) FROM rooms WHERE (archived_ms IS NOT NULL) = 0";
+
 fn check_space(conn: &Connection) -> Result<()> {
-    let open: u32 = conn.query_row(
-        "SELECT count(*) FROM rooms WHERE archived_ms IS NULL",
-        [],
-        |row| row.get(0),
-    )?;
+    let open: u32 = conn.query_row(COUNT_OPEN, [], |row| row.get(0))?;
     if open < MAX_OPEN {
         return Ok(());
     }

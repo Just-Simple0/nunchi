@@ -94,7 +94,7 @@ async fn only_the_page_script_refreshes_the_picker() {
     let chat = web.page("/chat").await;
     let start = chat.find(r#"<select id="agent""#).unwrap();
     let picker = &chat[start..start + chat[start..].find('>').unwrap()];
-    assert!(picker.contains(r#"hx-trigger="refresh""#), "{picker}");
+    assert!(picker.contains(r#"hx-trigger="nunchi-agents""#), "{picker}");
 }
 
 #[tokio::test]

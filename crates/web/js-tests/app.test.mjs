@@ -130,7 +130,7 @@ class Element {
 }
 
 /** A chat page with the script running in it. */
-function page(lang = "ko", overview = false) {
+function page(lang = "ko", overview = false, loaded = true) {
   const button = new Element("button", { type: "submit" });
   const result = new Element("div", { id: "send-result" });
   const prompt = new Element("textarea", { id: "prompt" });
@@ -172,7 +172,7 @@ function page(lang = "ko", overview = false) {
     setInterval: (callback) => intervals.push(callback),
     performance: { now: () => clock.now },
     requestAnimationFrame: (run) => frames.push(run),
-    htmx: { trigger: (target, name) => triggered.push([target, name]) },
+    ...(loaded && { htmx: { trigger: (target, name) => triggered.push([target, name]) } }),
     ResizeObserver: class {
       observe() {}
     },
@@ -559,7 +559,47 @@ test("the page script asks for the picker's refreshes, and only while the page i
   assert.deepEqual(ui.triggered, []);
   ui.document.hidden = false;
   tick();
-  assert.deepEqual(ui.triggered, [[ui.picker, "refresh"]]);
+  assert.deepEqual(ui.triggered, [[ui.picker, "nunchi-agents"]]);
+});
+
+test("coming back to the tab or to a daemon asks for the picker by the same name", () => {
+  const ui = picking(["echo"]);
+  const asked = () => ui.triggered.splice(0).filter(([, name]) => name === "nunchi-agents").length;
+  ui.emit("visibilitychange", {});
+  assert.equal(asked(), 1);
+  ui.button.setAttribute("data-offline", "");
+  ui.answer(ui.live, ui.poll(), 200);
+  assert.equal(asked(), 1);
+});
+
+test("without htmx the timer does nothing", () => {
+  const ui = page("ko", false, false);
+  ui.composer.append(new Picker("echo"));
+  for (const tick of ui.intervals) tick();
+  assert.deepEqual(ui.triggered, []);
+});
+
+test("agents that appear under a draft are not chosen for it, unless there is only one", () => {
+  for (const [draft, offline, agents, chosen] of [
+    ["draft", false, ["echo", "duet"], ""],
+    ["draft", true, ["echo", "duet"], ""],
+    ["draft", false, ["echo"], "echo"],
+    ["", false, ["echo", "duet"], "echo"],
+  ]) {
+    const ui = picking([]);
+    ui.prompt.value = draft;
+    if (offline) {
+      ui.button.setAttribute("data-offline", "");
+      ui.answer(ui.live, ui.poll(), 200);
+    }
+    ui.refresh(...agents);
+    assert.equal(ui.picker.value, chosen);
+    if (chosen) assert.equal(ui.note(), "");
+    else assert.match(ui.note(), /이제 나왔어\. 받을 비서를 골라/);
+    assert.deepEqual(ui.ways(), chosen ? OPEN : SHUT);
+    if (!chosen) ui.pick("duet");
+    assert.deepEqual(ui.ways(), OPEN);
+  }
 });
 
 test("an agent that comes back is not chosen again by itself", () => {

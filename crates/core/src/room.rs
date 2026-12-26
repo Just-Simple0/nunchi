@@ -81,11 +81,42 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
 /// The name as it is stored.
 pub(crate) fn clean_name(name: &str) -> Result<&str> {
     let name = name.trim();
-    let breaks = |ch: char| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}');
-    if (1..=MAX_NAME_CHARS).contains(&name.chars().count()) && !name.contains(breaks) {
+    let shows = |ch: char| !ch.is_whitespace() && !matches!(ch, '\u{200D}' | '\u{FE0F}');
+    if (1..=MAX_NAME_CHARS).contains(&name.chars().count())
+        && !name.contains(is_hidden)
+        && name.contains(shows)
+    {
         return Ok(name);
     }
     Err(Error::InvalidRoomName)
+}
+
+/// Line breaks, controls, and characters that reorder the text or cannot be seen. The joiner
+/// U+200D and the emoji style U+FE0F are left out, because emoji are written with them.
+fn is_hidden(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{200B}'..='\u{200C}'
+                | '\u{200E}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0E}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0000}'..='\u{E0FFF}'
+        )
 }
 
 pub(crate) fn check_agents(agents: &[String]) -> Result<()> {
