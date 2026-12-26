@@ -81,18 +81,56 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
 /// The name as it is stored.
 pub(crate) fn clean_name(name: &str) -> Result<&str> {
     let name = name.trim();
-    let shows = |ch: char| !ch.is_whitespace() && !matches!(ch, '\u{200D}' | '\u{FE0F}');
-    if (1..=MAX_NAME_CHARS).contains(&name.chars().count())
-        && !name.contains(is_hidden)
-        && name.contains(shows)
-    {
+    let chars: Vec<char> = name.chars().collect();
+    if (1..=MAX_NAME_CHARS).contains(&chars.len()) && (0..chars.len()).all(|at| shows(&chars, at)) {
         return Ok(name);
     }
     Err(Error::InvalidRoomName)
 }
 
-/// Line breaks, controls, and characters that reorder the text or cannot be seen. The joiner
-/// U+200D and the emoji style U+FE0F are left out, because emoji are written with them.
+/// Whether the reader can see the character. The emoji style U+FE0F and the joiner U+200D
+/// cannot be seen, and count only where an emoji is written with them.
+fn shows(name: &[char], at: usize) -> bool {
+    let before = at.checked_sub(1).map(|at| name[at]);
+    let after = name.get(at + 1).copied();
+    match name[at] {
+        '\u{FE0F}' => match before {
+            Some('0'..='9' | '#' | '*') => after == Some('\u{20E3}'),
+            Some('\u{1F3FB}'..='\u{1F3FF}') | None => false,
+            Some(ch) => is_emoji(ch),
+        },
+        '\u{200D}' => {
+            before.is_some_and(|ch| ch == '\u{FE0F}' || is_emoji(ch)) && after.is_some_and(is_emoji)
+        }
+        ch => !is_hidden(ch),
+    }
+}
+
+/// The emoji below U+10000, from the Unicode property `Emoji` without the keycap bases.
+const SYMBOLS: &str = "\
+    ©®‼⁉™ℹ↔↕↖↗↘↙↩↪⌚⌛⌨⏏⏩⏪⏫⏬⏭⏮⏯⏰⏱⏲⏳⏸⏹⏺Ⓜ▪▫▶\
+    ◀◻◼◽◾☀☁☂☃☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸☹☺♀♂♈♉♊♋♌♍♎♏\
+    ♐♑♒♓♟♠♣♥♦♨♻♾♿⚒⚓⚔⚕⚖⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏\
+    ⛑⛓⛔⛩⛪⛰⛱⛲⛳⛴⛵⛷⛸⛹⛺⛽✂✅✈✉✊✋✌✍✏✒✔✖✝✡✨✳✴❄❇❌\
+    ❎❓❔❕❗❣❤➕➖➗➡➰➿⤴⤵⬅⬆⬇⬛⬜⭐⭕〰〽㊗㊙";
+
+/// Above U+10000 whole blocks of pictures, so a few that are not emoji are let through.
+fn is_emoji(ch: char) -> bool {
+    SYMBOLS.contains(ch)
+        || matches!(
+            ch,
+            '\u{1F004}'
+                | '\u{1F0CF}'
+                | '\u{1F170}'..='\u{1F19A}'
+                | '\u{1F201}'..='\u{1F251}'
+                | '\u{1F300}'..='\u{1F6FF}'
+                | '\u{1F7E0}'..='\u{1F7F0}'
+                | '\u{1F90C}'..='\u{1F9FF}'
+                | '\u{1FA70}'..='\u{1FAFF}'
+        )
+}
+
+/// Line breaks, controls, and characters that reorder the text or cannot be seen.
 fn is_hidden(ch: char) -> bool {
     ch.is_control()
         || matches!(

@@ -99,8 +99,7 @@ document.addEventListener("htmx:beforeSwap", ({ detail }) => {
   }
   if (!detail.shouldSwap) return;
   // An open select must not be rebuilt under the pointer.
-  const busy = target.tagName === "SELECT" && document.activeElement === target &&
-    (target.value || target.hasAttribute("data-unpicked"));
+  const busy = target.id === "agent" && document.activeElement === target && anyAgent(target);
   const next = normal(detail.serverResponse);
   if (busy || shown.get(target) === next) {
     detail.shouldSwap = false;
@@ -109,8 +108,7 @@ document.addEventListener("htmx:beforeSwap", ({ detail }) => {
   shown.set(target, next);
   const list = target.querySelector("[data-keep-scroll]");
   scrolled = list && [list.scrollLeft, list.scrollTop];
-  if (target.tagName === "SELECT") keep = { value: target.value };
-  else if (target.hasAttribute("data-stick")) keep = reading(target);
+  if (target.hasAttribute("data-stick")) keep = reading(target);
 });
 
 document.addEventListener("htmx:afterSwap", ({ detail }) => {
@@ -129,16 +127,7 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
     withdraw();
   }
   if (target.id === "agent") {
-    const agents = [...target.options].map((option) => option.value).filter(Boolean);
-    if (agents.includes(keep?.value)) {
-      target.value = keep.value;
-    } else if (keep?.value || target.hasAttribute("data-unpicked")) {
-      unpick(target, target.dataset.unpicked ?? "gone");
-    } else if (agents.length > 1 && document.getElementById("prompt").value) {
-      // There was nobody to choose while this was written.
-      unpick(target, "late");
-    }
-    gate(target);
+    settle(target);
   } else if (target.hasAttribute("data-stick") && keep) {
     if (keep.bottom) toBottom();
     else {
@@ -149,43 +138,41 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
   keep = null;
 });
 
+// The agent the reader picked on this page. Nothing else chooses one.
+let picked = "";
+// Whether the agent picked last has left the list.
+let gone = false;
+let pickerAsked = -Infinity;
+
 const anyAgent = (picker) => [...picker.options].some((option) => option.value);
 
-/** Asks for the picker's options. Only this script sends the event, so they never change
- *  without the rules here. Without htmx nothing is refreshed. */
+/** Asks for the picker's options. While the daemon is off this waits for `reopen`, and the
+ *  timer, a return to the tab and a recovery that fall together ask once. */
 function refreshPicker() {
   const picker = document.getElementById("agent");
-  if (picker && !document.hidden && typeof htmx !== "undefined") htmx.trigger(picker, "nunchi-agents");
+  if (!picker || document.hidden || typeof htmx === "undefined") return;
+  if (picker.form.querySelector("button[data-offline]")) return;
+  if (performance.now() - pickerAsked < 1000) return;
+  pickerAsked = performance.now();
+  htmx.trigger(picker, "nunchi-agents");
 }
 
-/** Leaves no agent chosen until the reader picks one, so none is ever chosen for them. */
-function unpick(picker, why) {
-  picker.dataset.unpicked = why;
-  if (anyAgent(picker) && !picker.querySelector("[data-placeholder]")) {
-    const option = document.createElement("option");
-    option.value = "";
-    option.disabled = true;
-    option.dataset.placeholder = "";
-    option.textContent = t("비서를 골라", "Choose an assistant");
-    picker.prepend(option);
-    // The picker is `required`, so the browser does not submit the form like this either.
-    picker.value = "";
+/** Shows the picked agent while it is offered and none otherwise, and says beside the button
+ *  why nothing can be sent. */
+function settle(picker) {
+  if (picked && ![...picker.options].some((option) => option.value === picked)) {
+    picked = "";
+    gone = true;
   }
+  picker.value = picked;
   withdraw();
-}
-
-/** Keeps the send button shut while no agent is chosen, and says why. */
-function gate(picker) {
-  const button = picker.form.querySelector("button");
-  if (button.hasAttribute("data-offline")) return;
-  const why = anyAgent(picker) ? picker.dataset.unpicked : "none";
-  button.disabled = Boolean(why);
-  const said = {
-    none: t("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings."),
-    gone: t("고른 비서가 목록에서 빠졌어. 받을 비서를 다시_골라.", "The assistant you chose is no longer available here. Choose one again."),
-    late: t("비서 목록이 이제 나왔어. 받을 비서를_골라.", "Assistants are available now. Choose one."),
-    restored: t("적던 글을 되살렸어. 받을 비서를 다시_골라.", "Your draft was restored. Choose an assistant again."),
-  }[why] ?? "";
+  const said = !anyAgent(picker)
+    ? t("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings.")
+    : gone
+      ? t("고른 비서가 목록에서 빠졌어. 받을 비서를 다시_골라.", "The assistant you chose is no longer available here. Choose one again.")
+      : "";
+  // With nothing picked yet the button stays open: pressing it, the browser points at the picker.
+  picker.form.querySelector("button").disabled = Boolean(said);
   const note = document.getElementById("agent-note");
   // The same words are not written again, so they are read out once.
   if (note.textContent !== bound(said)) note.textContent = bound(said);
@@ -193,19 +180,16 @@ function gate(picker) {
 
 document.addEventListener("change", ({ target }) => {
   if (target.id !== "agent") return;
-  delete target.dataset.unpicked;
-  target.querySelector("[data-placeholder]")?.remove();
-  withdraw();
-  gate(target);
+  picked = target.value;
+  gone = false;
+  settle(target);
 });
 
-// A reload can bring the text back without the agent it was written for. A page that comes
-// back whole still has both.
+// A browser may restore a choice in spite of `autocomplete`. A page that comes back whole
+// still has the reader's own.
 addEventListener("pageshow", ({ persisted }) => {
   const picker = document.getElementById("agent");
-  if (persisted || !picker || !document.getElementById("prompt").value) return;
-  unpick(picker, "restored");
-  gate(picker);
+  if (picker && !persisted) picker.value = picked;
 });
 
 // In the messages below "_" joins words that must stay on one line, and backticks mark a
@@ -301,7 +285,7 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   if (element.matches("[data-poll], [data-ack]") && document.hidden) event.preventDefault();
   if (element.id === "composer") {
     const picker = document.getElementById("agent");
-    if (picker?.hasAttribute("data-unpicked")) {
+    if (picker && !picked) {
       pressedAt = null;
       event.preventDefault();
       return;
@@ -389,9 +373,6 @@ function reopen() {
   button.disabled = false;
   button.removeAttribute("data-offline");
   document.getElementById("send-result").textContent = "";
-  const picker = document.getElementById("agent");
-  if (!picker) return;
-  if (picker.hasAttribute("data-unpicked")) gate(picker);
   refreshPicker();
 }
 

@@ -89,10 +89,42 @@ fn a_name_is_one_line_of_1_to_80_characters_after_trimming() {
         let refused = create(&ledger, "r", &format!("a{hidden}b"), &["a"]);
         assert!(matches!(refused, Err(Error::InvalidRoomName)), "{hidden:?}");
     }
-    let refused = create(&ledger, "r", "\u{200D} \u{FE0F}", &["a"]);
-    assert!(matches!(refused, Err(Error::InvalidRoomName)));
+    // The joiner and the emoji style anywhere but inside an emoji.
+    for name in [
+        "\u{200D}",
+        "\u{FE0F}",
+        "\u{200D} \u{FE0F}",
+        "a\u{200D}b",
+        "a\u{FE0F}b",
+        "가\u{200D}나",
+        "ab\u{FE0F}",
+        "\u{FE0F}ab",
+        "1\u{FE0F}",
+        "❤\u{FE0F}\u{FE0F}",
+        "👍🏽\u{FE0F}",
+        "👩\u{200D}",
+        "👩\u{200D}a",
+        "a\u{200D}👩",
+        "👩\u{200D}\u{200D}💻",
+    ] {
+        let refused = create(&ledger, "r", name, &["a"]);
+        assert!(matches!(refused, Err(Error::InvalidRoomName)), "{name:?}");
+    }
     assert_eq!(count(&ledger, "rooms"), 0);
-    for (n, emoji) in ["❤️ 여행", "👩‍👩‍👧‍👦", "🏳️‍🌈", "👍🏽 1️⃣", "🇰🇷"].iter().enumerate()
+    for (n, emoji) in [
+        "❤️ 여행",
+        "👩‍👩‍👧‍👦",
+        "🏳️‍🌈",
+        "👍🏽 1️⃣#️⃣",
+        "🇰🇷",
+        "👩🏽‍💻",
+        "❤️‍🔥",
+        "🧔‍♂️",
+        "™️⚡️",
+        "→ ☐ ♡",
+    ]
+    .iter()
+    .enumerate()
     {
         let room = create(&ledger, &format!("emoji-{n}"), emoji, &["a"]).unwrap();
         assert_eq!(room.name, *emoji);
@@ -396,6 +428,9 @@ fn listing_and_counting_rooms_never_read_the_whole_table() {
         let plan = plan.join("\n");
         assert!(plan.contains("INDEX rooms_listed ("), "{plan}");
         assert!(!plan.contains("SCAN rooms"), "{plan}");
+        // `a` is `room_agents`, which the count does not read.
+        assert_eq!(plan.contains("SEARCH a USING"), sql != COUNT_OPEN, "{plan}");
+        assert!(!plan.contains("SCAN a"), "{plan}");
     }
 }
 

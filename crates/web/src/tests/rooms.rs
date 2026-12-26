@@ -99,7 +99,7 @@ async fn a_room_sends_to_its_own_assistants_in_their_order() {
     let choices = web.page("/part/agents?room=trip").await;
     let place = |id: &str| choices.find(&format!(r#"value="{id}""#)).unwrap();
     assert!(place("mailbox") < place("helper"));
-    assert_eq!(choices.matches("<option").count(), 2);
+    assert_eq!(choices.matches("<option").count(), 3, "and nobody");
     let page = web.page("/room?id=trip").await;
     assert!(
         page.contains("mailbox</strong> · "),
