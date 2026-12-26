@@ -306,6 +306,28 @@ button[data-offline] { cursor: not-allowed; }
 .filters a[aria-current]:active { filter: brightness(0.92); }
 
 /* Lists and detail */
+.activity li + li { border-top: 1px solid var(--line); }
+.activity a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s1);
+  padding: var(--s2);
+  color: var(--ink);
+  text-decoration: none;
+}
+.activity a:hover { background: var(--sunken); }
+.activity a:active { background: var(--line); }
+.activity time { margin-left: auto; }
+.activity .preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity q {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: var(--text-s);
+  white-space: pre-wrap;
+}
 .rows li + li, .timeline li + li { border-top: 1px solid var(--line); }
 .rows a { display: grid; grid-template-columns: 6rem 7rem minmax(0, 1fr) auto auto; gap: var(--s3); align-items: center; min-height: 2.75rem; padding: var(--s2); color: var(--ink); text-decoration: none; }
 .rows a:hover { background: var(--sunken); }

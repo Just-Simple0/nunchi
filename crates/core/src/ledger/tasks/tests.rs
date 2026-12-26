@@ -21,6 +21,54 @@ fn ids(page: &TaskPage) -> Vec<&str> {
 }
 
 #[test]
+fn activity_pages_follow_end_time_not_creation_or_late_events() {
+    let ledger = ledger();
+    let old = ledger.create_task("a", "old").unwrap();
+    let new = ledger.create_task("a", "new").unwrap();
+    let conn = ledger.lock();
+    Ledger::append(&conn, new.clone(), &ProviderEvent::Failed("x".into()), 20).unwrap();
+    let done = Ledger::append(&conn, old.clone(), &ProviderEvent::Reply("ok".into()), 30).unwrap();
+    Ledger::append(&conn, done, &ProviderEvent::Progress("late".into()), 40).unwrap();
+    drop(conn);
+
+    let mut wanted = query(1);
+    wanted.with_progress = true;
+    wanted.states = vec![TaskState::Completed, TaskState::Failed];
+    let first = ledger.tasks(&wanted).unwrap();
+    assert_eq!(ids(&first), [&old.id]);
+    assert_eq!(first.tasks[0].updated_ms, 30);
+    assert_eq!(first.tasks[0].activity.as_ref().unwrap().last_event_ms, 40);
+    wanted.before = first.next;
+    assert_eq!(ids(&ledger.tasks(&wanted).unwrap()), [&new.id]);
+}
+
+#[test]
+fn activity_is_opt_in_and_only_the_latest_progress_is_excerpted() {
+    let ledger = ledger();
+    let task = ledger.create_task("a", "work").unwrap();
+    let conn = ledger.lock();
+    let progress = ProviderEvent::Progress("first".into());
+    let task = Ledger::append(&conn, task, &progress, 10).unwrap();
+    let progress = ProviderEvent::Progress("가".repeat(300));
+    let task = Ledger::append(&conn, task, &progress, 20).unwrap();
+    Ledger::append(&conn, task, &ProviderEvent::Delivered, 30).unwrap();
+    drop(conn);
+    let mut wanted = query(1);
+    let request = serde_json::to_value(crate::ipc::Request::Tasks(wanted.clone())).unwrap();
+    assert!(request.get("with_progress").is_none());
+    let reply = serde_json::to_value(ledger.tasks(&wanted).unwrap()).unwrap();
+    assert!(reply["tasks"][0].get("activity").is_none());
+
+    wanted.with_progress = true;
+    let page = ledger.tasks(&wanted).unwrap();
+    let activity = page.tasks[0].activity.as_ref().unwrap();
+    assert_eq!(activity.last_event_ms, 30);
+    let latest = activity.progress.as_ref().unwrap();
+    assert_eq!(latest.ts_ms, 20);
+    assert_eq!(latest.text, "가".repeat(200));
+}
+
+#[test]
 fn pages_newest_first_without_gaps_or_repeats() {
     let ledger = ledger();
     let made: Vec<String> = (0..5)

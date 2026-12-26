@@ -12,7 +12,29 @@ const dated = new Intl.DateTimeFormat(locale, {
   minute: "2-digit",
 });
 
+function elapsed(ms) {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return t("방금", "Just now");
+  if (minutes < 60) return t(`${minutes}분 전`, `${minutes} min ago`);
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return t(`${hours}시간 전`, `${hours} hr ago`);
+  const days = Math.floor(hours / 24);
+  return t(`${days}일 전`, days === 1 ? "1 day ago" : `${days} days ago`);
+}
+
+function writeElapsed() {
+  const now = Date.now();
+  for (const element of document.querySelectorAll("time[data-elapsed]")) {
+    const ms = Number(element.dataset.elapsed);
+    const written = elapsed(now - ms);
+    if (element.textContent === written) continue;
+    element.dateTime = new Date(ms).toISOString();
+    element.textContent = written;
+  }
+}
+
 function writeTimes(root) {
+  writeElapsed();
   const today = new Date().toDateString();
   for (const element of root.querySelectorAll("time[data-ms]")) {
     const at = new Date(Number(element.dataset.ms));
@@ -349,10 +371,16 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
+  writeElapsed();
   for (const element of document.querySelectorAll("[data-poll], [data-ack]")) {
     htmx.trigger(element, "refresh");
   }
 });
 
 writeTimes(document);
+if (document.querySelector("[data-overview]")) {
+  setInterval(() => {
+    if (!document.hidden) writeElapsed();
+  }, 15_000);
+}
 if (document.querySelector("[data-stick]")) toBottom();

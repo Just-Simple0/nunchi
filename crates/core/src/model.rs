@@ -305,6 +305,9 @@ pub struct TaskQuery {
     /// The `next` cursor of the previous page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// Include bounded event summaries and list by last update (end time for terminal tasks).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_progress: bool,
 }
 
 /// A task without its full prompt, result and error, so a page of rows stays small.
@@ -319,6 +322,20 @@ pub struct TaskSummary {
     pub updated_ms: i64,
     /// Same meaning as [`Task::maybe_handled`].
     pub maybe_handled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<TaskActivity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskActivity {
+    pub last_event_ms: i64,
+    pub progress: Option<ProgressPreview>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressPreview {
+    pub text: String,
+    pub ts_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
