@@ -21,7 +21,7 @@ nunchi es un proyecto independiente: no está afiliado a los creadores de estos 
 
 ## Instalación
 ### Script de instalación
-Descarga un binario compilado para macOS 11 o superior desde [Releases](https://github.com/Just-Simple0/nunchi/releases) y lo instala en `~/.local/bin/nunchi`. Si todavía no hay una versión publicada, compila desde el código fuente más abajo. Los mensajes del script están en coreano.
+Descarga un binario compilado para macOS 11 o superior desde [Releases](https://github.com/Just-Simple0/nunchi/releases) y lo instala en `~/.local/bin/nunchi`. Si todavía no hay una versión publicada, compila desde el código fuente más abajo. Los mensajes del script aparecen en coreano o en inglés según el idioma de la terminal (inglés por defecto).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh

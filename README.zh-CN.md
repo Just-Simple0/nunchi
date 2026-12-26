@@ -21,7 +21,7 @@ nunchi 是独立项目，与这些助手的开发方没有关联，也未获得�
 
 ## 安装
 ### 安装脚本
-从 [Releases](https://github.com/Just-Simple0/nunchi/releases) 下载面向 macOS 11 及以上版本构建的二进制文件，并安装到 `~/.local/bin/nunchi`。如果发布页还没有公开版本，请使用下方的源码编译方式。脚本的提示信息为韩语。
+从 [Releases](https://github.com/Just-Simple0/nunchi/releases) 下载面向 macOS 11 及以上版本构建的二进制文件，并安装到 `~/.local/bin/nunchi`。如果发布页还没有公开版本，请使用下方的源码编译方式。脚本的提示信息会根据终端语言显示为韩语或英语（默认为英语）。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh

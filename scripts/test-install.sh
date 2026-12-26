@@ -46,6 +46,7 @@ begin() {
   mkdir -p "$CASE/www" "$CASE/home" "$CASE/tmp" "$CASE/pack/$name"
   dir=$CASE/home/.local/bin
   binary "$CASE/pack/$name/nunchi" "nunchi 9.9.9"
+  locale=LANG=ko_KR.UTF-8
 }
 
 # binary <path> <--version output>
@@ -72,19 +73,27 @@ broken() {
   exit 1
 }
 
+# installer_sh [VAR=value ...]: sh with the case's home and only the locale the case chose,
+# never the developer's.
+installer_sh() {
+  env -u NUNCHI_VERSION -u NUNCHI_INSTALL_DIR -u LC_ALL -u LC_MESSAGES -u LANG HOME="$CASE/home" TMPDIR="$CASE/tmp" \
+    PATH="$all/bin:/usr/bin:/bin" $locale "$@" /bin/sh
+}
+
 # run <expected exit code> [VAR=value ...]: the script comes from stdin, as in curl | sh.
 run() {
   want=$1
   shift
   got=0
-  env -u NUNCHI_VERSION -u NUNCHI_INSTALL_DIR HOME="$CASE/home" TMPDIR="$CASE/tmp" \
-    PATH="$all/bin:/usr/bin:/bin" "$@" /bin/sh <"${script:-$installer}" >"$CASE/log" 2>&1 || got=$?
+  installer_sh "$@" <"${script:-$installer}" >"$CASE/log" 2>&1 || got=$?
   [ "$got" = "$want" ] || broken "exit $got, expected $want"
   [ -z "$(ls -A "$CASE/tmp")" ] || broken "temporary files left behind"
   [ -z "$(find "$CASE/home" -name '.nunchi.*')" ] || broken "staged file left behind"
 }
 
 says() { grep -qF -- "$1" "$CASE/log" || broken "does not say: $1"; }
+# Stricter than "no Hangul": the English output of these cases is plain ASCII.
+ascii() { ! LC_ALL=C grep -q '[^ -~]' "$CASE/log" || broken "not plain English"; }
 fetched() { grep -qxF "https://github.com/Just-Simple0/nunchi/releases/$1" "$CASE/urls" || broken "did not fetch $1"; }
 offline() { [ ! -e "$CASE/urls" ] || broken "used the network"; }
 kept() { [ "$(cat "$dir/nunchi")" = old ] || broken "the old binary changed"; }
@@ -100,6 +109,44 @@ fetched "latest/download/$name.tar.gz"
 says "nunchi 9.9.9"
 says "export PATH='$dir':\"\$PATH\""
 says "service install"
+passed
+
+begin "speaks English when no locale is set"
+locale=
+pack
+run 0
+says "Downloading nunchi"
+says "Installed nunchi 9.9.9."
+says "service install <assistants>"
+ascii
+binary "$dir/nunchi" "nunchi 10.0.0"
+run 0
+says "NUNCHI_VERSION=9.9.9"
+ascii
+passed
+
+begin "explains a failure in English"
+old_binary
+pack
+echo tampered >>"$CASE/www/$name.tar.gz"
+run 1 LANG=en_US.UTF-8
+says "Install failed: The checksum does not match."
+ascii
+kept
+passed
+
+begin "follows LC_ALL, then LC_MESSAGES, then LANG"
+locale=
+run 1 FAKE_OS=Linux LANG=en_US.UTF-8
+says "only works on macOS"
+run 1 FAKE_OS=Linux LANG=ko_KR.UTF-8
+says "macOS에서만"
+run 1 FAKE_OS=Linux LC_ALL=en_US.UTF-8 LANG=ko_KR.UTF-8
+says "only works on macOS"
+run 1 FAKE_OS=Linux LC_ALL= LANG=ko_KR.UTF-8
+says "macOS에서만"
+run 1 FAKE_OS=Linux LC_MESSAGES=ko_KR.UTF-8 LANG=en_US.UTF-8
+says "macOS에서만"
 passed
 
 begin "replaces an old binary, with a chosen version and directory"
@@ -345,7 +392,7 @@ script=$CASE/cut.sh
 at=1
 while [ "$at" -lt "$end" ]; do
   head -c "$at" "$installer" >"$script"
-  env -u NUNCHI_VERSION -u NUNCHI_INSTALL_DIR HOME="$CASE/home" TMPDIR="$CASE/tmp" PATH="$all/bin:/usr/bin:/bin" /bin/sh <"$script" >"$CASE/log" 2>&1 || true
+  installer_sh <"$script" >"$CASE/log" 2>&1 || true
   at=$((at + 61))
 done
 head -c "$end" "$installer" >"$script"
