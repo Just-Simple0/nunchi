@@ -303,10 +303,25 @@ fn a_restart_before_the_stop_is_stored_ends_the_run_too() {
 fn a_write_that_panics_counts_as_lost() {
     let dir = tempfile::tempdir().unwrap();
     let (ledger, _db, task) = begin(&dir.path().join("ledger.db"));
-    let write =
-        AssertUnwindSafe(|| ledger.recording(&task.id, |_| -> Result<()> { panic!("broken") }));
+    let write = AssertUnwindSafe(|| {
+        ledger.recording(&task.id, None, |_| -> Result<()> { panic!("broken") })
+    });
     assert!(catch_unwind(write).is_err());
     assert!(ledger.lost.ids().contains_key(&task.id));
     // The transaction is over, too.
     claim(&ledger, &task, 600).unwrap();
+}
+
+#[test]
+fn a_panic_while_an_unsent_task_fails_keeps_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ledger, _db, task) = begin(&dir.path().join("ledger.db"));
+    let write = |_: &Connection| -> Result<()> { panic!("broken") };
+    let failing = AssertUnwindSafe(|| ledger.recording(&task.id, Some("not sent"), write));
+    assert!(catch_unwind(failing).is_err());
+    assert!(matches!(ledger.settle_lost(), (true, Ok(()))));
+    let failed = ledger.task(&task.id).unwrap().unwrap();
+    assert_eq!(failed.state, TaskState::Failed);
+    assert_eq!(failed.error.as_deref(), Some("not sent"));
+    assert_eq!(noted(&ledger), [""; 0]);
 }

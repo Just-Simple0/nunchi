@@ -115,11 +115,10 @@ impl Ledger {
         }
         let before = room.relay.clone();
         change_relay(&mut room, change);
-        if room.relay != before {
-            room.relay.check(&room.agents)?;
-            if room.relay.automatic {
-                check_registered(&room.relay.order, &[], &registered)?;
-            }
+        // Also when it is as before: the request may restore an agent that it takes out.
+        room.relay.check(&room.agents)?;
+        if room.relay != before && room.relay.automatic {
+            check_registered(&room.relay.order, &[], &registered)?;
         }
         if change.archived == Some(true) {
             runs::end(&tx, &room.id, RunStop::Archived)?;

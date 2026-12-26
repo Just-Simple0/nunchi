@@ -80,10 +80,11 @@ impl Ledger {
     }
 
     /// Stores an event of this task in a transaction of its own. When that fails or panics,
-    /// the event is lost.
+    /// the event is lost. `unsent` is why the task was not sent, if the event says that.
     pub(super) fn recording<T>(
         &self,
         task_id: &str,
+        unsent: Option<&str>,
         write: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
         let mut conn = self.lock();
@@ -96,7 +97,7 @@ impl Ledger {
             Ok(written)
         }));
         if !matches!(done, Ok(Ok(_))) && is_open(&conn, task_id) {
-            self.lose(task_id);
+            self.lost.note(task_id, unsent.map(str::to_owned));
         }
         done.unwrap_or_else(|panic| resume_unwind(panic))
     }
@@ -105,7 +106,7 @@ impl Ledger {
     /// [`Ledger::settle_lost`] tries again. One that its agent has fetched meanwhile is left to
     /// the rules of the inbox.
     pub(crate) fn fail_unsent(&self, task_id: &str, reason: &str) -> Result<()> {
-        let failed = self.recording(task_id, |tx| {
+        self.recording(task_id, Some(reason), |tx| {
             if let Some(task) = load_task(tx, task_id)?
                 && task.state == TaskState::Submitted
                 && !inbox::was_claimed(tx, task_id)?
@@ -114,11 +115,7 @@ impl Ledger {
                 Self::append(tx, task, &failure, now_ms())?;
             }
             Ok(())
-        });
-        if failed.is_err() {
-            self.lost.note(task_id, Some(reason.to_owned()));
-        }
-        failed
+        })
     }
 
     pub(super) fn is_lost(&self, conn: &Connection, run_id: &str) -> Result<bool> {

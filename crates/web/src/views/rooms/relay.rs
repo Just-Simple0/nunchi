@@ -237,7 +237,9 @@ pub(crate) async fn act(
         return to_room(&app, &room.id);
     }
     if problem.is_some() {
-        return refused(edit_again(lang, &app, &room, &relay, problem).await);
+        // The form that switches back holds no order.
+        let shown = if step == "off" { &room.relay } else { &relay };
+        return refused(edit_again(lang, &app, &room, shown, problem).await);
     }
     if step == "edit" {
         return edit_again(lang, &app, &room, &relay, None)

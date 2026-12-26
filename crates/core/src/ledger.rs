@@ -224,7 +224,7 @@ impl Ledger {
         event: &ProviderEvent,
         write: Option<(&str, &str, &str)>,
     ) -> Result<Task> {
-        self.recording(task_id, |tx| {
+        self.recording(task_id, None, |tx| {
             let current =
                 load_task(tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
             let task = Self::append(tx, current, event, now_ms())?;

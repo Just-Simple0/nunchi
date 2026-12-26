@@ -481,6 +481,31 @@ fn a_hand_over_holds_the_limit_itself() {
 }
 
 #[test]
+fn an_agent_taken_out_and_kept_in_the_order_is_refused_and_changes_nothing() {
+    let ledger = automatic(&["a", "b"], 3);
+    reply(&ledger, &begin(&ledger), "one");
+    let before = room(&ledger);
+    let restored = RoomChange {
+        agents: Some(strings(&["b"])),
+        order: Some(strings(&["a", "b"])),
+        automatic: Some(true),
+        ..change()
+    };
+    let refused = ledger.change_room(&restored, |_| true);
+    assert!(matches!(refused, Err(Error::InvalidRelay)), "{refused:?}");
+    assert_eq!(room(&ledger), before);
+    assert_eq!(pass(&ledger).unwrap().agent, "b");
+
+    // An agent of the order that is gone does not keep another from joining.
+    let joined = RoomChange {
+        agents: Some(strings(&["a", "b", "c"])),
+        ..change()
+    };
+    let joined = ledger.change_room(&joined, |agent| agent != "a").unwrap();
+    assert!(joined.relay.automatic && joined.agents.len() == 3);
+}
+
+#[test]
 fn any_change_of_the_rooms_agents_ends_the_run_and_saving_the_same_ones_does_not() {
     let changed = Some(RunStop::Changed);
     for (agents, name, why, automatic_after) in [

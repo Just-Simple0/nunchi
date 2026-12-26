@@ -379,6 +379,40 @@ async fn a_daemon_that_does_not_know_automatic_rooms_has_to_be_restarted() {
 }
 
 #[tokio::test]
+async fn a_refused_switch_back_shows_the_stored_order() {
+    let (daemon, web) = automatic(Lang::En).await;
+    turn_on(&web, &["mailbox", "helper"], "5").await;
+    let query = RoomQuery {
+        room_id: Some("trip".into()),
+        ..Default::default()
+    };
+    let page = daemon.client().rooms(query).await.unwrap();
+    let page = serde_json::to_string(&page).unwrap();
+    let stored = format!("{{\"v\":3,\"body\":{{\"type\":\"rooms\",\"data\":{page}}}}}\n");
+    let stored: &str = stored.leak();
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("full.sock");
+    // Reads the room as it is and changes nothing.
+    let _asked = unanswering(&socket, move |line| {
+        Some(if line.contains(r#""op":"rooms""#) {
+            stored
+        } else {
+            "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"disk full\"}}\n"
+        })
+    });
+    let web = Web::with_language(socket, Some(Lang::En), None).await;
+    web.log_in().await;
+    let refused = post(&web, SETTINGS, &[("step", "off")]).await;
+    assert_eq!(refused.status(), 422);
+    let refused = refused.text().await.unwrap();
+    assert!(refused.contains("Not saved."), "{refused}");
+    for chosen in ["mailbox", "helper", "5"] {
+        let option = format!(r#"<option value="{chosen}" selected"#);
+        assert!(refused.contains(&option), "{chosen}: {refused}");
+    }
+}
+
+#[tokio::test]
 async fn only_what_a_confirmation_page_showed_is_turned_on() {
     let (daemon, web) = start(Lang::En).await;
     for id in ["trip", "work"] {
