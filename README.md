@@ -21,7 +21,7 @@ nunchi is an independent project, not affiliated with or endorsed by the makers 
 
 ## Install
 ### Install script
-Downloads a binary built for macOS 11 or later from [Releases](https://github.com/Just-Simple0/nunchi/releases) and places it at `~/.local/bin/nunchi`. If no release is published yet, build from source below instead. The script's messages are in Korean.
+Downloads a binary built for macOS 11 or later from [Releases](https://github.com/Just-Simple0/nunchi/releases) and places it at `~/.local/bin/nunchi`. If no release is published yet, build from source below instead. The script's messages appear in Korean or English, following your terminal language (English by default).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh

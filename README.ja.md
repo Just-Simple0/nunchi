@@ -21,7 +21,7 @@ nunchi は独立したプロジェクトです。これらのアシスタント�
 
 ## インストール
 ### インストールスクリプト
-macOS 11 以降向けにビルドされたバイナリを [Releases](https://github.com/Just-Simple0/nunchi/releases) から取得し、`~/.local/bin/nunchi` に配置します。公開済みのリリースがない場合は、下のソースビルドを使ってください。スクリプトのメッセージは韓国語です。
+macOS 11 以降向けにビルドされたバイナリを [Releases](https://github.com/Just-Simple0/nunchi/releases) から取得し、`~/.local/bin/nunchi` に配置します。公開済みのリリースがない場合は、下のソースビルドを使ってください。スクリプトのメッセージは、ターミナルの言語に応じて韓国語か英語で表示されます（デフォルトは英語）。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
