@@ -64,7 +64,7 @@ pub(super) fn settings(lang: Lang, app: &App, room: &Room, typed: Option<&Relay>
                         @for turn in 0..room.agents.len() {
                             li {
                                 label for={ "turn-" (turn) } { (turn + 1) (lang.t("번", "")) }
-                                select id={ "turn-" (turn) } name="agent" required[turn < 2] {
+                                select id={ "turn-" (turn) } name="agent" required[turn < 2] autocomplete="off" {
                                     @let chosen = relay.order.get(turn);
                                     option value="" selected[chosen.is_none()] {
                                         @if turn < 2 { (lang.t("비서를 골라", "Choose an assistant")) }
@@ -80,7 +80,7 @@ pub(super) fn settings(lang: Lang, app: &App, room: &Room, typed: Option<&Relay>
                 }
                 div class="field" {
                     label for="hand-overs" { (lang.t("한 번 맡긴 뒤 넘기는 횟수", "Hand-overs after one request")) }
-                    select id="hand-overs" name="hand_overs" {
+                    select id="hand-overs" name="hand_overs" autocomplete="off" {
                         @for count in 1..=10u8 { option value=(count) selected[count == relay.hand_overs] { (count) } }
                     }
                 }

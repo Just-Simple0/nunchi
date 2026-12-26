@@ -22,6 +22,7 @@ use super::{
     state_badge, time, transport_label, unavailable,
 };
 use crate::data::{self, Unavailable};
+use crate::send::{Press, issue_shown};
 use crate::{App, Lang};
 use axum::Extension;
 
@@ -176,11 +177,11 @@ impl Conversation<'_> {
         let navigation = navigation(lang, app, self.section).await;
         // Only now that the daemon has answered everything: a page that keeps asking a silent
         // daemon must not push out the forms this server still has to recognise.
-        let form = app
-            .forms
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .issue();
+        let press = match self.to {
+            To::Relay(room) => Press::automatic(room, lang),
+            To::Any | To::Agent(_) | To::Room(_) => Press::default(),
+        };
+        let form = issue_shown(app, &press);
         let Ok(form) = form else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };

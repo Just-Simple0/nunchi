@@ -1,5 +1,6 @@
 //! Runs over the socket, with agents that answer only when a test lets them.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -20,6 +21,10 @@ use crate::run::{Run, StartRun};
 /// Only ends a test that hangs.
 const LIMIT: Duration = Duration::from_secs(60);
 
+/// Called whenever an agent is asked whether it fetches its tasks, which the hub does once
+/// more after it has stored a task and before it sends it.
+type OnLook = Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>;
+
 /// A task that reached an agent, and the way to answer it.
 type Sent = (String, OutboundTask, EventSink);
 
@@ -30,6 +35,7 @@ struct Agent {
     panics: Arc<AtomicBool>,
     /// Told whenever an agent is asked what it can do.
     asked: Arc<Notify>,
+    on_look: OnLook,
 }
 
 #[async_trait::async_trait]
@@ -54,6 +60,9 @@ impl Provider for Agent {
     }
 
     fn inbox(&self) -> Option<Policy> {
+        if let Some(look) = &mut *lock(&self.on_look) {
+            look();
+        }
         self.inbox.then_some(Policy {
             max_claims: 1,
             lease_secs: 600,
@@ -78,6 +87,7 @@ struct Daemon {
     panics: Arc<AtomicBool>,
     /// Told whenever an agent is asked what it can do.
     asked: Arc<Notify>,
+    on_look: OnLook,
     stop: oneshot::Sender<()>,
     running: JoinHandle<Result<()>>,
 }
@@ -88,6 +98,7 @@ impl Daemon {
         let (sender, sent) = mpsc::unbounded_channel();
         let panics = Arc::new(AtomicBool::new(false));
         let asked = Arc::new(Notify::new());
+        let on_look = OnLook::default();
         let agent = |id, inbox| -> Arc<dyn Provider> {
             Arc::new(Agent {
                 id,
@@ -95,6 +106,7 @@ impl Daemon {
                 sent: sender.clone(),
                 panics: Arc::clone(&panics),
                 asked: Arc::clone(&asked),
+                on_look: Arc::clone(&on_look),
             })
         };
         let agents = vec![agent("a", false), agent("b", false), agent("mailbox", true)];
@@ -111,6 +123,7 @@ impl Daemon {
             sent,
             panics,
             asked,
+            on_look,
             stop,
             running: tokio::spawn(run),
         }
@@ -274,6 +287,50 @@ async fn stopping_while_an_agent_works_lets_it_finish_and_sends_nothing_more() {
     let next = daemon.client.status(&task.id).await.unwrap();
     assert_eq!((&*agent, &*next.room.unwrap().id), ("b", "other"));
     assert_eq!(daemon.count().await, 3);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_stop_after_a_hand_over_is_stored_and_before_it_is_sent_lets_only_that_one_go() {
+    let mut daemon = start().await;
+    daemon.begin("r", ["a", "b"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    let ledger = Arc::clone(&daemon.hub.ledger);
+    let id = daemon.run("r").await.id;
+    *lock(&daemon.on_look) = Some(Box::new(move || {
+        let query = RoomQuery {
+            room_id: Some("r".into()),
+            ..Default::default()
+        };
+        let run = ledger.rooms(&query).unwrap().rooms.remove(0).run.unwrap();
+        if run.step == 1 && run.stop.is_none() {
+            ledger.stop_run(&id, RunStop::Pressed).unwrap();
+        }
+    }));
+    answer(&sink, "answer");
+    let (agent, second, sink) = daemon.arrival().await;
+    *lock(&daemon.on_look) = None;
+    let run = daemon.run("r").await;
+    // Only the look in between could have stopped it.
+    assert_eq!((&*agent, run.stop), ("b", Some(RunStop::Pressed)));
+    assert_eq!((run.step, &run.task.id), (1, &second.id));
+    assert_eq!(daemon.count().await, 2);
+    let events = daemon.client.history(Default::default()).await.unwrap();
+    let marked = |event: &&crate::model::Event| event.task_id == second.id && event.automatic;
+    assert!(events.iter().any(|event| marked(&event)));
+
+    answer(&sink, "answer");
+    daemon.client.wait(&second.id, LIMIT).await.unwrap();
+    // Another room's run is handled after that reply, so it had its chance.
+    daemon.begin("other", ["a", "b"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    answer(&sink, "answer");
+    let (_, task, _) = daemon.arrival().await;
+    let next = daemon.client.status(&task.id).await.unwrap();
+    assert_eq!(
+        (&*next.room.unwrap().id, daemon.count().await),
+        ("other", 4)
+    );
     daemon.stop().await;
 }
 

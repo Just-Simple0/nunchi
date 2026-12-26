@@ -53,9 +53,9 @@ struct Slot {
     cell: Cell,
     /// The question this id was handed out to answer.
     asked: Option<Question>,
-    /// Fingerprint of the preview this id came with; nothing else may be sent with it.
-    /// `None` for the composer's.
-    preview: Option<u64>,
+    /// Fingerprint of what the page showed with this id; nothing else may be sent with it.
+    /// `None` for a composer where the reader chooses who gets the text.
+    shown: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -125,6 +125,8 @@ pub(crate) struct Forms {
 }
 
 impl Forms {
+    /// An id for a composer where the reader chooses.
+    #[cfg(test)]
     pub fn issue(&mut self) -> std::io::Result<String> {
         self.issue_for(None, None)
     }
@@ -132,7 +134,7 @@ impl Forms {
     pub(super) fn issue_for(
         &mut self,
         asked: Option<Question>,
-        preview: Option<u64>,
+        shown: Option<u64>,
     ) -> std::io::Result<String> {
         #[cfg(test)]
         if self.exhausted {
@@ -146,7 +148,7 @@ impl Forms {
             id: id.clone(),
             cell: Cell::default(),
             asked,
-            preview,
+            shown,
         });
         Ok(id)
     }
@@ -163,17 +165,18 @@ impl Forms {
 
     /// The form's cell, and whether this post answers the question asked about these words.
     /// Any post spends the question, so changed words start afresh. An id is unknown to a post
-    /// of another kind: the composer's to a preview, a preview's to all but that very preview.
+    /// of another kind: one that came with something shown to all but exactly that, and the
+    /// others to a post that says something was shown.
     pub(super) fn open(
         &mut self,
         id: &str,
         press: u64,
-        preview: Option<u64>,
+        shown: Option<u64>,
     ) -> Option<(Cell, Answered)> {
         let slot = self
             .slots
             .iter_mut()
-            .find(|slot| slot.id == id && slot.preview == preview)?;
+            .find(|slot| slot.id == id && slot.shown == shown)?;
         let answered = match slot.asked.take() {
             Some(asked) if asked.press == press => {
                 if asked.at.elapsed() < READ_TIME {

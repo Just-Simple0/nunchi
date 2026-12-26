@@ -1,14 +1,17 @@
 //! Automatic hand-overs: turned on only after they were confirmed, started only the way the
 //! page showed, and stopped from every place that says one is going on.
 
+use std::time::Duration;
+
 use nunchi_core::provider::ProviderEvent;
 use nunchi_core::room::{Room, RoomQuery};
 use nunchi_core::run::RunStop;
 use reqwest::header;
 
-use super::harness::{Daemon, Web};
+use super::harness::{Daemon, Web, leap, unanswering};
 use super::rooms::{field, post, start};
 use crate::Lang;
+use crate::send::lock;
 
 const BOTH: [&str; 2] = ["helper", "mailbox"];
 const SETTINGS: &str = "/room/relay?id=trip";
@@ -226,4 +229,124 @@ async fn the_mode_and_a_stop_need_the_session_the_origin_and_the_token() {
     }
     let kept = room(&daemon).await;
     assert!(kept.relay.automatic && kept.run.unwrap().stop.is_none());
+}
+
+/// The same post with this field changed, or without it.
+fn with(fields: &[(String, String)], name: &str, value: Option<&str>) -> Vec<(String, String)> {
+    let kept = |(field, old): &(String, String)| match value {
+        Some(value) if field == name => Some((field.clone(), value.to_owned())),
+        None if field == name => None,
+        _ => Some((field.clone(), old.clone())),
+    };
+    fields.iter().filter_map(kept).collect()
+}
+
+#[tokio::test]
+async fn the_form_of_an_automatic_room_sends_only_what_its_page_showed() {
+    let (daemon, web) = automatic(Lang::En).await;
+    let shown = composer(&web.page("/room?id=trip").await, "plan");
+    // The room now does what the changed posts below say, so only the form's id tells.
+    post(&web, SETTINGS, &chosen("on", &["helper", "mailbox"], "10")).await;
+    let mut turned = with(&with(&shown, "agent", Some("helper")), "path", None);
+    turned.extend(["helper", "mailbox"].map(|agent| ("path".into(), agent.into())));
+    let composers = lock(&web.app).issue().unwrap();
+    for changed in [
+        with(&turned, "hand_overs", Some("10")),
+        with(&shown, "hand_overs", Some("10")),
+        with(&shown, "hand_overs", None),
+        with(&shown, "agent", Some("helper")),
+        with(&shown, "path", Some("mailbox")),
+        with(&shown, "path", None),
+        with(&shown, "room", None),
+        with(&shown, "form", Some(&composers)),
+    ] {
+        let answer = send(&web, &changed).await;
+        assert!(answer.contains("out of date"), "{changed:?} {answer}");
+        // Nor does it get an id to try the same with.
+        let offers = answer.contains(r#"name="form""#);
+        let run = changed.iter().any(|(name, _)| name == "path");
+        assert_eq!(offers, !run, "{answer}");
+    }
+    assert!(daemon.tasks().await.is_empty());
+    assert_eq!(room(&daemon).await.run, None);
+
+    // None of that used the form up, and it starts what it showed once the room does that.
+    post(&web, SETTINGS, &chosen("on", &["mailbox", "helper"], "3")).await;
+    assert!(send(&web, &shown).await.contains("Sent."));
+    let run = room(&daemon).await.run.unwrap();
+    assert_eq!((run.task.agent.as_str(), run.hand_overs), ("mailbox", 3));
+}
+
+#[tokio::test]
+async fn the_next_id_and_a_confirmation_are_bound_to_the_same_order() {
+    let (daemon, web) = automatic(Lang::En).await;
+    let mut fields = composer(&web.page("/room?id=trip").await, "plan");
+    for question in [false, true] {
+        let answer = send(&web, &fields).await;
+        assert_eq!(answer.contains("data-question"), question, "{answer}");
+        fields = with(&fields, "form", Some(&field(&answer, "form")));
+        let other = send(&web, &with(&fields, "hand_overs", Some("4"))).await;
+        assert!(other.contains("out of date"), "{other}");
+        let run = room(&daemon).await.run.unwrap();
+        daemon.client().stop_run(&run.id).await.unwrap();
+    }
+    assert_eq!(daemon.tasks().await.len(), 1);
+    leap(Duration::from_secs(1));
+    assert!(send(&web, &fields).await.contains("Sent."));
+    let run = room(&daemon).await.run.unwrap();
+    assert_eq!((run.stop, daemon.tasks().await.len()), (None, 2));
+}
+
+#[tokio::test]
+async fn boxes_opened_before_the_room_became_automatic_send_only_to_the_ticked_ones() {
+    let (daemon, web) = start(Lang::En).await;
+    daemon.room("trip", "Busan trip", &BOTH).await;
+    let mut boxes = composer(&web.page("/room?id=trip").await, "plan");
+    post(&web, SETTINGS, &chosen("on", &["mailbox", "helper"], "3")).await;
+    assert!(send(&web, &boxes).await.contains("Choose at least one"));
+    boxes.push(("agent".into(), "helper".into()));
+    // An order added to that form is not one its page showed.
+    let mut forged = boxes.clone();
+    forged.extend(["helper", "mailbox"].map(|agent| ("path".into(), agent.into())));
+    forged.push(("hand_overs".into(), "3".into()));
+    assert!(send(&web, &forged).await.contains("out of date"));
+    assert!(daemon.tasks().await.is_empty());
+
+    let sent = send(&web, &boxes).await;
+    assert!(sent.contains("Sent."), "{sent}");
+    let task = daemon.tasks().await.remove(0);
+    daemon.record(&task.id, ProviderEvent::Reply("answer".into()));
+    daemon.client().ask("mailbox", "elsewhere").await.unwrap();
+    assert_eq!(
+        (task.agent.as_str(), room(&daemon).await.run),
+        ("helper", None)
+    );
+    assert_eq!(daemon.tasks().await.len(), 2);
+
+    // While a run goes on the same kind of form sends nothing and says why.
+    let page = web.page("/room?id=trip").await;
+    assert!(send(&web, &composer(&page, "go")).await.contains("Sent."));
+    let next = with(&boxes, "form", Some(&field(&sent, "form")));
+    let refused = send(&web, &with(&next, "prompt", Some("more"))).await;
+    assert!(refused.contains("Not sent.") && refused.contains("/room/stop?id=trip"));
+    assert_eq!(daemon.tasks().await.len(), 3);
+}
+
+#[tokio::test]
+async fn a_daemon_that_does_not_know_automatic_rooms_has_to_be_restarted() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("old.sock");
+    let _asked = unanswering(&socket, |line| {
+        Some(if line.contains(r#""op":"change_room""#) {
+            "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"malformed request: unknown field `automatic`, expected one of `room_id`\"}}\n"
+        } else {
+            "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"other\"}}\n"
+        })
+    });
+    let web = Web::with_language(socket, Some(Lang::En), None).await;
+    web.log_in().await;
+    let refused = post(&web, SETTINGS, &chosen("on", &BOTH, "3")).await;
+    assert_eq!(refused.status(), 422);
+    let refused = refused.text().await.unwrap();
+    assert!(refused.contains("Not saved.") && refused.contains("daemon is too old"));
 }

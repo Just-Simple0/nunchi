@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
 use nunchi_core::model::AskOptions;
 use nunchi_core::relay::{Language, MAX_CHARS, clean_note};
-use nunchi_core::room::MAX_AGENTS;
+use nunchi_core::room::{MAX_AGENTS, Room};
 use nunchi_core::run::StartRun;
 use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
@@ -56,9 +56,34 @@ pub(crate) struct Press {
 }
 
 impl Press {
-    /// Everything a preview showed. Any other press is not what was read.
-    fn preview(&self, forms: &Forms) -> u64 {
-        forms.fingerprint((&self.agents, &self.room, &self.text, &self.relayed))
+    /// What the composer of a room that passes replies on by itself sends, but for the text.
+    pub fn automatic(room: &Room, lang: Lang) -> Self {
+        Self {
+            agents: room.relay.receiver(0).cloned().into_iter().collect(),
+            room: Some(room.id.clone()),
+            run: Some(StartRun {
+                order: room.relay.order.clone(),
+                hand_overs: room.relay.hand_overs,
+                language: lang.into(),
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// Everything the page showed that this press may not differ from: all of a preview, and
+    /// whom an automatic room passes the replies to and how often. `None` for any other form,
+    /// where the reader chooses.
+    fn shown(&self, forms: &Forms) -> Option<u64> {
+        let Self {
+            agents, room, text, ..
+        } = self;
+        match (&self.relayed, &self.run) {
+            (None, None) => None,
+            (Some(relayed), _) => Some(forms.fingerprint((agents, room, text, relayed))),
+            (None, Some(run)) => {
+                Some(forms.fingerprint((agents, room, &run.order, run.hand_overs)))
+            }
+        }
     }
 
     /// What counts as the same words. Each preview of a reply has its own code in the text,
@@ -105,7 +130,7 @@ pub(crate) struct Asked {
     pub about: Vec<String>,
     press: u64,
     covers: u64,
-    preview: Option<u64>,
+    shown: Option<u64>,
 }
 
 impl Asked {
@@ -118,7 +143,7 @@ impl Asked {
             about: self.about.clone(),
             at: Instant::now(),
         };
-        lock(app).issue_for(Some(question), self.preview).ok()
+        lock(app).issue_for(Some(question), self.shown).ok()
     }
 }
 
@@ -126,12 +151,12 @@ impl Asked {
 /// them before anything goes to one.
 pub(crate) async fn press(app: &Arc<App>, press: Press) -> Answer {
     let press = Arc::new(press);
-    let (opened, words, preview) = {
+    let (opened, words, shown) = {
         let mut forms = lock(app);
         let words = press.words(&forms);
-        let preview = press.relayed.is_some().then(|| press.preview(&forms));
-        let opened = forms.open(&press.form, words.press, preview);
-        (opened, words, preview)
+        let shown = press.shown(&forms);
+        let opened = forms.open(&press.form, words.press, shown);
+        (opened, words, shown)
     };
     let Some((cell, answered)) = opened else {
         return Answer::Stale;
@@ -169,7 +194,7 @@ pub(crate) async fn press(app: &Arc<App>, press: Press) -> Answer {
             about,
             press: pressed,
             covers,
-            preview,
+            shown,
         }),
         // The tasks may have gone before the failure.
         Err(_) => {
@@ -183,11 +208,11 @@ pub(crate) async fn press(app: &Arc<App>, press: Press) -> Answer {
     }
 }
 
-/// An id that sends exactly this preview.
-pub(crate) fn issue_preview(app: &App, press: &Press) -> std::io::Result<String> {
+/// An id that sends only what a page with this press shows.
+pub(crate) fn issue_shown(app: &App, press: &Press) -> std::io::Result<String> {
     let mut forms = lock(app);
-    let preview = press.preview(&forms);
-    forms.issue_for(None, Some(preview))
+    let shown = press.shown(&forms);
+    forms.issue_for(None, shown)
 }
 
 /// Hands the words to every agent at once, so that none waits for another.
@@ -346,10 +371,16 @@ pub(crate) async fn send(
     input.run = (!run.order.is_empty()).then_some(run);
     let (form, chosen) = (input.form.clone(), input.agents.len());
     let room = input.room.clone();
+    let shown = input.shown(&lock(&app));
     let answer = press(&app, input).await;
     // The task may be sent: failing to issue the next id must not read as "not sent".
-    let fresh = || lock(&app).issue().ok();
+    let fresh = || lock(&app).issue_for(None, shown).ok();
     match answer {
+        // What was posted may not be what the page showed, so it gets no id to go with.
+        Answer::Stale if shown.is_some() => turned_down(
+            "안 보냈어. 이 화면이 오래됐거나 보여 준 순서와 달라. 작업 목록을 확인하고 화면을 새로 고쳐 줘.",
+            "Not sent. This page is out of date or does not match the order it showed. Check the task list, then refresh the page.",
+        ),
         Answer::Stale => match fresh() {
             Some(fresh) => views::send_failed(
                 views::said(lang, "이 화면은 오래됐어. 작업 목록에 없는지 확인하고 다시 눌러 줘.", "This form is out of date. Check that the task isn't in the task list before pressing Send again."),

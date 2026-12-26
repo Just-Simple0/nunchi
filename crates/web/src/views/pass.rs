@@ -18,7 +18,7 @@ use super::{IdQuery, empty, query_value, rooms, unavailable};
 use crate::auth::{random, same};
 use crate::data::{self, Unavailable};
 use crate::send::{
-    Answer, MAX_PROMPT_CHARS, Press, Relayed, Sent, add_receiver, issue_preview, line_feeds, press,
+    Answer, MAX_PROMPT_CHARS, Press, Relayed, Sent, add_receiver, issue_shown, line_feeds, press,
 };
 use crate::{App, Lang};
 
@@ -361,7 +361,7 @@ async fn preview(
         }),
         run: None,
     };
-    let Ok(form) = issue_preview(app, &ready) else {
+    let Ok(form) = issue_shown(app, &ready) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let body = html! {
@@ -465,7 +465,7 @@ async fn deliver(lang: Lang, app: &Arc<App>, pressed: Press) -> Option<Response>
     let again = match (left.agents.is_empty(), confirm) {
         (true, _) => None,
         (false, Some(id)) => Some(id),
-        (false, None) => issue_preview(app, &left).ok(),
+        (false, None) => issue_shown(app, &left).ok(),
     };
     let body = html! {
         (said)

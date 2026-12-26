@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::Barrier;
 
 use super::*;
+use crate::inbox::{Action, Answer, Outcome, Policy};
 use crate::model::{ApprovalKind, ApprovalOutcome, HistoryQuery, Submission};
 use crate::provider::{ApprovalRequest, ProviderEvent};
 use crate::room::{NewRoom, RoomChange, RoomQuery};
@@ -229,6 +230,72 @@ fn repeated_and_late_replies_make_no_second_task() {
     let other = ledger.create_task("b", "x").unwrap();
     let doubled = join(&ledger.lock(), &other, &id, 1);
     assert!(matches!(doubled, Err(Error::Ledger(_))));
+}
+
+#[test]
+fn answers_refused_with_a_conflict_replayed_or_late_do_not_pass_on_twice() {
+    let ledger = automatic(&["a", "b"], 3);
+    let policy = |lease_secs| Policy {
+        max_claims: 3,
+        lease_secs,
+        expire_secs: 600,
+        max_reply_bytes: 1000,
+        max_task_chars: None,
+    };
+    let start = shown(&ledger);
+    let options = AskOptions {
+        room_id: Some("r"),
+        run: Some(&start),
+        ..Default::default()
+    };
+    let route = (Transport::Local, Some(policy(600)));
+    let first = ledger.submit_once("a", route, "x", options).unwrap().task;
+    let claim = |lease_secs| {
+        let claim = Action::Claim(first.id.clone());
+        let Outcome::Claimed { lease, .. } =
+            ledger.inbox("a", policy(lease_secs), claim).unwrap().0
+        else {
+            panic!("not claimed");
+        };
+        lease
+    };
+    let answer = |lease: &str, key: &str, text: &str| {
+        let reply = Action::Reply {
+            id: first.id.clone(),
+            lease: Some(lease.into()),
+            answer: Answer {
+                text: text.into(),
+                is_final: true,
+                idempotency_key: key.into(),
+            },
+        };
+        ledger.inbox("a", policy(600), reply).unwrap().0
+    };
+    // The first lease is over at once, and the task is fetched again.
+    let (old, new) = (claim(0), claim(600));
+    assert!(matches!(answer(&old, "k1", "old"), Outcome::Conflict));
+    assert_eq!((pass(&ledger), count(&ledger)), (None, 1));
+    let taken = answer(&new, "k2", "new");
+    assert!(matches!(
+        taken,
+        Outcome::Replied {
+            replayed: false,
+            ..
+        }
+    ));
+    let second = pass(&ledger).unwrap();
+    assert!(second.prompt.contains("\nnew\n") && !second.prompt.contains("\nold\n"));
+    for (lease, key) in [(&old, "k1"), (&new, "k2"), (&new, "k3")] {
+        let again = answer(lease, key, "again");
+        let replayed = matches!(again, Outcome::Replied { replayed: true, .. });
+        assert_eq!(replayed, key == "k2", "{again:?}");
+        assert!(replayed || matches!(again, Outcome::Conflict), "{again:?}");
+        // And one that comes some other way.
+        reply(&ledger, &first, "late");
+        assert_eq!((pass(&ledger), count(&ledger)), (None, 2));
+    }
+    let run = run(&ledger);
+    assert_eq!((run.step, run.stop, run.task.id), (1, None, second.id));
 }
 
 #[test]
