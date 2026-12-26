@@ -7,8 +7,11 @@ use nunchi_core::Error;
 use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, Server};
 use nunchi_core::ledger::Ledger;
-use nunchi_core::model::{Capabilities, Delivery, EventKind, HistoryQuery, TaskState, Transport};
+use nunchi_core::model::{
+    AskOptions, Capabilities, Delivery, EventKind, HistoryQuery, TaskQuery, TaskState, Transport,
+};
 use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
+use nunchi_core::room::{NewRoom, RoomChange, RoomQuery};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::oneshot;
@@ -285,4 +288,48 @@ async fn a_reply_cut_short_is_a_lost_connection_not_another_protocol() {
             "{answer:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn rooms_are_made_changed_and_sent_from_over_the_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = nunchi_core::socket_path(dir.path());
+    let server = Server::bind(&socket).await.unwrap();
+    let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+    exercise(server, ledger, async {
+        let client = Client::new(socket);
+        let new = |agent: &str| NewRoom {
+            id: "r".into(),
+            name: "부산 여행".into(),
+            agents: vec![agent.into()],
+        };
+        let unknown = client.create_room(new("nobody")).await.unwrap_err();
+        assert_eq!(unknown.to_string(), "unknown agent `nobody`");
+        let (one, two) = tokio::join!(
+            client.create_room(new("responder")),
+            client.create_room(new("responder"))
+        );
+        assert_eq!(one.unwrap(), two.unwrap());
+        let in_room = AskOptions {
+            room_id: Some("r"),
+            ..Default::default()
+        };
+        let sent = client.ask_with("responder", "x", in_room).await.unwrap();
+        assert_eq!(sent.task.room.unwrap().name, "부산 여행");
+        let archive = RoomChange {
+            room_id: "r".into(),
+            archived: Some(true),
+            ..Default::default()
+        };
+        client.change_room(archive).await.unwrap();
+        assert!(client.ask_with("responder", "x", in_room).await.is_err());
+        let open = client.rooms(RoomQuery::default()).await.unwrap();
+        assert!(open.rooms.is_empty());
+        let all = TaskQuery {
+            limit: 10,
+            ..Default::default()
+        };
+        assert_eq!(client.tasks(all).await.unwrap().tasks.len(), 1);
+    })
+    .await;
 }

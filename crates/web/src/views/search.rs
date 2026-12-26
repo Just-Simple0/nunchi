@@ -28,11 +28,10 @@ async fn results(lang: Lang, app: &App, search: &str) -> Result<Html, Unavailabl
     let events = data::history(
         &app.client,
         HistoryQuery {
-            agent: None,
             search: Some(search.to_owned()),
             limit: 100,
             exclude_kinds: vec![EventKind::Approval, EventKind::ApprovalResolved],
-            task_id: None,
+            ..Default::default()
         },
     )
     .await?;

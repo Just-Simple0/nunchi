@@ -84,6 +84,8 @@ async fn a_request_an_older_daemon_does_not_know_asks_for_a_restart() {
         "unknown field `limit`, expected `all`",
         "unknown variant `tasks`, expected `agents`",
         "unknown field `idempotency_key`, expected `agent` or `prompt`",
+        "unknown field `room_id`, expected one of `agent`, `prompt`, `idempotency_key`",
+        "unknown variant `create_room`, expected one of `agents`, `ask`",
     ] {
         let data = format!("malformed request: {refusal}");
         let error = agents_error(serde_json::json!({"type": "error", "data": data})).await;
@@ -115,7 +117,7 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
     let client = Client::new(socket);
     let daemon = async {
         let mut lines = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..6 {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut line = String::new();
             BufReader::new(&mut stream)
@@ -136,6 +138,16 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
         client.history(query).await.unwrap_err();
         client.ask("a", "x").await.unwrap_err();
         client.ask_once("a", "x", Some("k")).await.unwrap_err();
+        let in_room = AskOptions {
+            room_id: Some("r"),
+            ..Default::default()
+        };
+        client.ask_with("a", "x", in_room).await.unwrap_err();
+        let tasks = TaskQuery {
+            limit: 20,
+            ..Default::default()
+        };
+        client.tasks(tasks).await.unwrap_err();
     };
     let (lines, ()) = tokio::join!(daemon, asking);
     assert_eq!(
@@ -145,6 +157,8 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
             "{\"v\":3,\"body\":{\"op\":\"history\",\"agent\":null,\"search\":null,\"limit\":20}}\n",
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\"}}\n",
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\",\"idempotency_key\":\"k\"}}\n",
+            "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\",\"room_id\":\"r\"}}\n",
+            "{\"v\":3,\"body\":{\"op\":\"tasks\",\"agent\":null,\"limit\":20}}\n",
         ]
     );
 }

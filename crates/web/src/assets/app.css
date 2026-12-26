@@ -139,6 +139,10 @@ nav a:active { background: var(--line); filter: brightness(0.92); }
 nav .brand { font-weight: 700; margin-bottom: var(--s2); }
 nav .name { min-width: 0; }
 nav .badge, .count { margin-left: auto; }
+.nav-rooms .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-rooms .scroll { max-height: 30dvh; overflow-y: auto; }
+/* The ring would be cut off at the edge of the list. */
+.nav-rooms .scroll a:focus-visible { outline-offset: -2px; }
 .nav-label { margin: var(--s5) var(--s3) var(--s1); font-size: var(--text-s); color: var(--ink-soft); }
 .count { min-width: 1.5rem; padding: 0 var(--s2); border-radius: 1rem; background: var(--wait-bg); color: var(--wait); font-size: var(--text-s); text-align: center; }
 
@@ -192,6 +196,7 @@ main a {
 .notice:lang(en), #send-result:lang(en), .approval:lang(en) .hint { text-wrap: pretty; }
 #send-result:lang(en) a { white-space: nowrap; }
 .route { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin: 0 0 var(--s3); color: var(--ink-soft); font-size: var(--text-s); }
+.route a { display: inline-flex; align-items: center; min-height: 1.5rem; }
 .hint { color: var(--ink-soft); font-size: var(--text-s); }
 .hint.warn { color: var(--wait); }
 .error-text { color: var(--bad); }
@@ -215,6 +220,7 @@ summary { display: list-item; min-height: var(--control); padding-block: var(--s
 .meta { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--s3); color: var(--ink-soft); font-size: var(--text-s); }
 .meta .who { font-weight: 600; color: var(--ink); }
 .meta a { display: inline-flex; align-items: center; min-height: 1.5rem; }
+.meta .room-link { display: block; max-width: 100%; line-height: 1.5rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .log { flex: 1; }
 .messages { display: flex; flex-direction: column; gap: var(--s4); }
 .messages li { max-width: 85%; min-width: 0; align-self: flex-start; }
@@ -235,7 +241,7 @@ summary { display: list-item; min-height: var(--control); padding-block: var(--s
 .open-tasks a { min-width: 0; min-height: 1.5rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
 /* Controls */
-textarea, input[type="search"], select {
+textarea, input[type="search"], input[type="text"], select {
   width: 100%;
   min-width: 0;
   padding: var(--s2) var(--s3);
@@ -251,7 +257,7 @@ textarea, input[type="search"], select {
 }
 textarea { resize: vertical; max-height: 40dvh; }
 ::placeholder { color: var(--ink-soft); opacity: 1; }
-select, input[type="search"] { min-height: var(--control); }
+select, input[type="search"], input[type="text"] { min-height: var(--control); }
 button {
   min-height: var(--control);
   padding: var(--s1) var(--s5);
@@ -263,6 +269,7 @@ button {
   font-weight: 600;
   cursor: pointer;
 }
+button.quiet { background: var(--sunken); color: var(--ink); box-shadow: inset 0 0 0 1px var(--control-line); }
 button:hover { filter: brightness(1.08); }
 button:active { filter: brightness(0.92); }
 button:disabled, button[aria-disabled="true"] {
@@ -273,6 +280,23 @@ button:disabled, button[aria-disabled="true"] {
   cursor: progress;
 }
 button[data-offline] { cursor: not-allowed; }
+
+/* Rooms */
+.room-form + h2 + p { margin-top: 0; }
+.room-form { display: grid; gap: var(--s4); justify-items: start; }
+.room-form > * { margin: 0; }
+.room-form .field, .room-form fieldset { width: 100%; }
+.room-form label, .room-form legend { font-weight: 600; }
+.room-form .hint { margin: var(--s1) 0; }
+.room-form fieldset { min-width: 0; padding: 0; border: 0; }
+.room-form legend { padding: 0; }
+.room-form .choice { display: flex; align-items: center; gap: var(--s3); min-height: var(--control); font-weight: 400; cursor: pointer; }
+.room-form .choice input { flex: none; width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--accent); }
+.room-form .choice span { min-width: 0; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); }
+.actions .more { margin-top: 0; }
+.archived { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); padding: var(--s3) 0; border-top: 1px solid var(--line); }
+.archived p { flex: 1 1 18rem; margin: 0; }
 
 #composer {
   position: sticky;
@@ -375,10 +399,17 @@ body.login { display: flex; flex-direction: column; }
   nav:lang(en) .count { padding-inline: var(--s1); }
   nav .badge, .count { margin-left: 0; }
   .brand, .nav-label { display: none !important; }
-  nav ul + .nav-label + ul { margin-top: var(--s1); padding-top: var(--s1); border-top: 1px solid var(--line); }
+  .nav-rooms { display: flex; gap: var(--s2); margin-top: var(--s1); padding-top: var(--s1); border-top: 1px solid var(--line); }
+  .nav-rooms ul { flex-wrap: nowrap; flex: none; }
+  /* One row that scrolls sideways: many rooms must not push the page down. */
+  .nav-rooms .scroll { flex: 1; min-width: 0; max-height: none; overflow: auto hidden; }
+  .nav-rooms li { flex: none; }
+  .nav-rooms .name { max-width: 10rem; }
+  .nav-rooms + .nav-label + ul { margin-top: var(--s1); padding-top: var(--s1); border-top: 1px solid var(--line); }
   main { flex: 1; padding: var(--s4) var(--s4) 0; min-height: 0; }
   .messages li { max-width: 92%; }
-  .meta a { min-height: var(--control); }
+  .meta a, .route a { min-height: var(--control); }
+  .meta .room-link { line-height: var(--control); }
   /* Padding on an inline link makes it easy to press without spreading the lines apart. */
   #send-result a, .hint a { padding-block: calc((var(--control) - 1em) / 2); }
   .open-tasks ul { grid-template-columns: max-content minmax(0, 1fr); }

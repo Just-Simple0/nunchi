@@ -12,7 +12,7 @@ use serde::Deserialize;
 use super::approvals::{card, partial_approvals};
 use super::layout::{Section, shell};
 use super::{
-    bind, empty, failure, fragment, maybe_handled_warning, query_value, state_badge, time,
+    IdQuery, bind, empty, failure, fragment, maybe_handled_warning, query_value, state_badge, time,
     unavailable,
 };
 use crate::data::{self, Unavailable};
@@ -68,10 +68,10 @@ async fn list(lang: Lang, app: &App, query: &ListQuery) -> Result<Html, Unavaila
     let page = data::tasks(
         &app.client,
         TaskQuery {
-            agent: None,
             states: states.to_vec(),
             limit: PAGE,
             before: query.before.clone(),
+            ..Default::default()
         },
     )
     .await?;
@@ -202,11 +202,6 @@ pub(crate) async fn part(
     fragment(lang, list(lang, &app, &query).await)
 }
 
-#[derive(Deserialize)]
-pub(crate) struct DetailQuery {
-    id: String,
-}
-
 /// One task, or `None` when there is no task with this id.
 async fn detail(lang: Lang, app: &App, id: &str) -> Result<Option<Html>, Unavailable> {
     // The daemon reports errors as text, so its own wording of this one is compared whole.
@@ -234,6 +229,10 @@ async fn detail(lang: Lang, app: &App, id: &str) -> Result<Option<Html>, Unavail
         dl class="facts" {
             dt { (lang.t("상태", "Status")) } dd { (state_badge(lang, task.state)) }
             dt { (lang.t("비서", "Assistant")) } dd { (task.agent) }
+            @if let Some(room) = &task.room {
+                dt { (lang.t("방", "Room")) }
+                dd { a id="task-room" href={ (app.secrets.base) "/room?id=" (query_value(&room.id)) } { (room.name) } }
+            }
             dt { (lang.t("맡긴 시각", "Sent")) } dd { (time(task.created_ms)) }
             dt { (lang.t("마지막 변화", "Updated")) } dd { (time(task.updated_ms)) }
         }
@@ -299,7 +298,7 @@ fn event_label(lang: Lang, kind: EventKind) -> &'static str {
 pub(crate) async fn detail_page(
     Extension(lang): Extension<Lang>,
     State(app): State<Arc<App>>,
-    Query(query): Query<DetailQuery>,
+    Query(query): Query<IdQuery>,
 ) -> Html {
     let base = &app.secrets.base;
     let body = match detail(lang, &app, &query.id).await {
@@ -330,7 +329,7 @@ pub(crate) async fn detail_page(
 pub(crate) async fn detail_part(
     Extension(lang): Extension<Lang>,
     State(app): State<Arc<App>>,
-    Query(query): Query<DetailQuery>,
+    Query(query): Query<IdQuery>,
 ) -> Response {
     let found = detail(lang, &app, &query.id).await;
     fragment(

@@ -3,6 +3,7 @@
 use nunchi_core::Error;
 use nunchi_core::ipc::{ApprovalPage, Client};
 use nunchi_core::model::{Event, HistoryQuery, TaskPage, TaskQuery};
+use nunchi_core::room::{Room, RoomPage, RoomQuery};
 
 /// Why the daemon could not answer.
 #[derive(Debug)]
@@ -54,6 +55,19 @@ pub(crate) async fn approvals(
     task_id: Option<&str>,
 ) -> Result<ApprovalPage, Unavailable> {
     Ok(client.approval_page(all, task_id, MAX_APPROVALS).await?)
+}
+
+pub(crate) async fn rooms(client: &Client, query: RoomQuery) -> Result<RoomPage, Unavailable> {
+    Ok(client.rooms(query).await?)
+}
+
+/// One room, archived or not; `None` when there is none with this id.
+pub(crate) async fn room(client: &Client, id: &str) -> Result<Option<Room>, Unavailable> {
+    let query = RoomQuery {
+        room_id: Some(id.to_owned()),
+        ..Default::default()
+    };
+    Ok(rooms(client, query).await?.rooms.pop())
 }
 
 pub(crate) async fn tasks(client: &Client, query: TaskQuery) -> Result<TaskPage, Unavailable> {

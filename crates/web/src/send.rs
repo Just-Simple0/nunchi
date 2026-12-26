@@ -10,6 +10,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
 use nunchi_core::Error;
+use nunchi_core::model::AskOptions;
 use serde::Deserialize;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
@@ -244,6 +245,8 @@ pub(crate) struct SendForm {
     form: String,
     agent: String,
     prompt: String,
+    /// The room the form is in.
+    room: Option<String>,
 }
 
 pub(crate) async fn send(
@@ -300,7 +303,7 @@ pub(crate) async fn send(
     }
     // Spawned: a browser that goes away must not leave a half-sent task to be sent again.
     let sender = app.clone();
-    let (agent, form) = (input.agent, input.form.clone());
+    let (agent, form, room) = (input.agent, input.form.clone(), input.room);
     let outcome = tokio::spawn(async move {
         let mut repeated = true;
         let filled = cell
@@ -308,7 +311,11 @@ pub(crate) async fn send(
                 repeated = false;
                 async {
                     lock(&sender).begin(&form, fingerprint, answered)?;
-                    match sender.client.ask(&agent, &prompt).await {
+                    let options = AskOptions {
+                        room_id: room.as_deref(),
+                        ..Default::default()
+                    };
+                    match sender.client.ask_with(&agent, &prompt, options).await {
                         Ok(_) => {
                             lock(&sender).finish(&form);
                             Ok((fingerprint, Sent::Yes))

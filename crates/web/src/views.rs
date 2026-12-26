@@ -8,6 +8,7 @@ mod approvals;
 mod chat;
 mod composer;
 mod layout;
+mod rooms;
 mod search;
 mod tasks;
 
@@ -21,6 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use maud::{DOCTYPE, Html, html};
 use nunchi_core::model::{ApprovalKind, TaskState, Transport};
+use serde::Deserialize;
 
 use crate::data::Unavailable;
 use crate::send::{MAX_FORM_BYTES, acknowledge, forget, send};
@@ -31,16 +33,28 @@ pub(crate) use composer::{
     send_while_off, sent,
 };
 
+/// Room for a name and ten agents, also where both are far too long.
+const MAX_ROOM_FORM_BYTES: usize = 64 << 10;
+
+/// The page or fragment of one thing.
+#[derive(Deserialize)]
+pub(crate) struct IdQuery {
+    id: String,
+}
+
 pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
     let private = Router::new()
         .route("/chat", get(chat::page))
         .route("/tasks", get(tasks::page))
         .route("/task", get(tasks::detail_page))
+        .route("/rooms", get(rooms::page))
         .route("/approvals", get(approvals::page))
         .route("/search", get(search::page))
         .route("/part/nav", get(layout::nav_part))
         .route("/part/agents", get(composer::agents_part))
         .route("/part/chat", get(chat::part))
+        .route("/part/room", get(chat::room_part))
+        .route("/part/rooms", get(rooms::part))
         .route("/part/tasks", get(tasks::part))
         .route("/part/task", get(tasks::detail_part))
         .route("/part/approvals", get(approvals::part))
@@ -50,6 +64,20 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route(
             "/send",
             post(send).layer(DefaultBodyLimit::max(MAX_FORM_BYTES)),
+        )
+        // Each form posts to its own page, so asking for that page again shows what is stored.
+        .merge(
+            Router::new()
+                .route("/room", get(chat::room_page).post(rooms::forms::archive))
+                .route(
+                    "/room/new",
+                    get(rooms::forms::new_page).post(rooms::forms::create),
+                )
+                .route(
+                    "/room/edit",
+                    get(rooms::forms::edit_page).post(rooms::forms::edit),
+                )
+                .layer(DefaultBodyLimit::max(MAX_ROOM_FORM_BYTES)),
         )
         .route("/ack", post(acknowledge).layer(DefaultBodyLimit::max(256)))
         .route("/forget", post(forget).layer(DefaultBodyLimit::max(256)))

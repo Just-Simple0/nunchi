@@ -24,6 +24,10 @@ impl Ledger {
             sql.push_str(" AND agent = ?");
             args.push(agent.clone().into());
         }
+        if let Some(room_id) = &query.room_id {
+            sql.push_str(" AND room_id = ?");
+            args.push(room_id.clone().into());
+        }
         if !query.states.is_empty() {
             sql.push_str(" AND state IN (");
             for (index, state) in query.states.iter().enumerate() {

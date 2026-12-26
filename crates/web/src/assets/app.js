@@ -54,6 +54,8 @@ const toBottom = () => scrollTo(0, document.documentElement.scrollHeight);
 // focus and text selection stay where they are.
 const shown = new WeakMap();
 let keep = null;
+// How far a list inside a region was scrolled; the swap makes a new list.
+let scrolled = null;
 
 // A response and what the page drew from the same markup, written the same way.
 function normal(markup) {
@@ -104,6 +106,8 @@ document.addEventListener("htmx:beforeSwap", ({ detail }) => {
     return;
   }
   shown.set(target, next);
+  const list = target.querySelector("[data-keep-scroll]");
+  scrolled = list && [list.scrollLeft, list.scrollTop];
   if (target.tagName === "SELECT") keep = { value: target.value };
   else if (target.hasAttribute("data-stick")) keep = reading(target);
 });
@@ -111,6 +115,9 @@ document.addEventListener("htmx:beforeSwap", ({ detail }) => {
 document.addEventListener("htmx:afterSwap", ({ detail }) => {
   const target = detail.target;
   writeTimes(document);
+  const list = scrolled && target.querySelector("[data-keep-scroll]");
+  if (list) [list.scrollLeft, list.scrollTop] = scrolled;
+  scrolled = null;
   if (target.id === "send-result" && target.querySelector("[data-question]")) {
     // Its second starts once it has been painted. A hidden tab paints nothing until it is
     // looked at, and a frozen one until it moves again.
@@ -383,4 +390,5 @@ if (document.querySelector("[data-overview]")) {
     if (!document.hidden) writeElapsed();
   }, 15_000);
 }
+document.querySelector("[data-keep-scroll] [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 if (document.querySelector("[data-stick]")) toBottom();

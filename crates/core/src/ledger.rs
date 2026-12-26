@@ -9,6 +9,7 @@ mod inbox;
 #[cfg(test)]
 mod migration_tests;
 pub mod overview;
+mod rooms;
 mod routes;
 pub(crate) use routes::{BlockSignal, Markers, PendingBlock, display_text};
 mod state;
@@ -25,14 +26,21 @@ use rusqlite::types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, Value
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter};
 
 use crate::model::{
-    ApprovalKind, ApprovalState, Event, EventKind, HistoryQuery, Submission, Task, TaskState,
-    Transport,
+    ApprovalKind, ApprovalState, AskOptions, Event, EventKind, HistoryQuery, Submission, Task,
+    TaskState, Transport,
 };
 use crate::provider::ProviderEvent;
+use crate::room::RoomRef;
 use crate::{Error, Result};
 
 /// Applied in order; `PRAGMA user_version` counts the ones already applied.
-const MIGRATIONS: [&str; 4] = [SCHEMA_V1, SCHEMA_V2, inbox::SCHEMA, idempotency::SCHEMA];
+const MIGRATIONS: [&str; 5] = [
+    SCHEMA_V1,
+    SCHEMA_V2,
+    inbox::SCHEMA,
+    idempotency::SCHEMA,
+    rooms::SCHEMA,
+];
 
 const SCHEMA_V1: &str = "
 CREATE TABLE tasks (
@@ -144,24 +152,24 @@ impl Ledger {
         route: (Transport, Option<crate::inbox::Policy>),
         prompt: &str,
     ) -> Result<Task> {
-        Ok(self.submit_once(agent, route, prompt, None)?.task)
+        Ok(self
+            .submit_once(agent, route, prompt, AskOptions::default())?
+            .task)
     }
 
-    /// A `key` the agent already has a task for returns that task and creates nothing, also
-    /// while the route is off.
+    /// An idempotency key the agent already has a task for returns that task and creates
+    /// nothing, also while the route is off.
     pub(crate) fn submit_once(
         &self,
         agent: &str,
         route: (Transport, Option<crate::inbox::Policy>),
         prompt: &str,
-        key: Option<&str>,
+        options: AskOptions<'_>,
     ) -> Result<Submission> {
         let (transport, policy) = route;
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(key) = key
-            && let Some(task) = idempotency::find(&tx, agent, key, prompt)?
-        {
+        if let Some(task) = idempotency::find(&tx, agent, prompt, options)? {
             return Ok(Submission {
                 task,
                 existing: true,
@@ -177,8 +185,11 @@ impl Ledger {
         if let Some(policy) = policy {
             policy.check_task(agent, prompt)?;
         }
-        let task = insert_task(&tx, agent, prompt)?;
-        if let Some(key) = key {
+        let mut task = insert_task(&tx, agent, prompt)?;
+        if let Some(room_id) = options.room_id {
+            rooms::assign(&tx, &mut task, room_id)?;
+        }
+        if let Some(key) = options.idempotency_key {
             idempotency::assign(&tx, &task.id, key)?;
         }
         if let Some(policy) = policy {
@@ -312,8 +323,9 @@ impl Ledger {
     /// The newest matching events, oldest first.
     pub fn history(&self, query: &HistoryQuery) -> Result<Vec<Event>> {
         let mut sql = String::from(
-            "SELECT e.seq, e.task_id, t.agent, e.kind, e.text, e.ts_ms
-             FROM events e JOIN tasks t ON t.id = e.task_id WHERE 1 = 1",
+            "SELECT e.seq, e.task_id, t.agent, e.kind, e.text, e.ts_ms, r.id, r.name
+             FROM events e JOIN tasks t ON t.id = e.task_id
+             LEFT JOIN rooms r ON r.id = t.room_id WHERE 1 = 1",
         );
         let mut args: Vec<Value> = Vec::new();
         if let Some(agent) = &query.agent {
@@ -323,6 +335,10 @@ impl Ledger {
         if let Some(task_id) = &query.task_id {
             sql.push_str(" AND e.task_id = ?");
             args.push(task_id.clone().into());
+        }
+        if let Some(room_id) = &query.room_id {
+            sql.push_str(" AND t.room_id = ?");
+            args.push(room_id.clone().into());
         }
         for kind in &query.exclude_kinds {
             sql.push_str(" AND e.kind <> ?");
@@ -432,6 +448,7 @@ fn insert_task(conn: &Connection, agent: &str, prompt: &str) -> Result<Task> {
         created_ms: now,
         updated_ms: now,
         maybe_handled: false,
+        room: None,
     };
     conn.execute(
         &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"),
@@ -480,16 +497,18 @@ fn load_task(conn: &Connection, id: &str) -> Result<Option<Task>> {
         .optional()?)
 }
 
-/// [`load_task`] with `maybe_handled` filled in.
+/// [`load_task`] with `maybe_handled` and `room` filled in.
 fn load_current(conn: &Connection, id: &str) -> Result<Option<Task>> {
     let Some(mut task) = load_task(conn, id)? else {
         return Ok(None);
     };
     task.maybe_handled = task.state == TaskState::Failed && inbox::was_claimed(conn, id)?;
+    task.room = rooms::of_task(conn, id)?;
     Ok(Some(task))
 }
 
-/// Reads `TASK_COLUMNS`; `maybe_handled` is not one of them, so `load_current` fills it in.
+/// Reads `TASK_COLUMNS`; `load_current` fills in `maybe_handled` and `room`, which are not
+/// among them.
 fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
         id: row.get(0)?,
@@ -501,10 +520,18 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         created_ms: row.get(6)?,
         updated_ms: row.get(7)?,
         maybe_handled: false,
+        room: None,
     })
 }
 
 fn event_from_row(row: &Row<'_>) -> rusqlite::Result<Event> {
+    let room = match row.get(6)? {
+        Some(id) => Some(RoomRef {
+            id,
+            name: row.get(7)?,
+        }),
+        None => None,
+    };
     Ok(Event {
         seq: row.get(0)?,
         task_id: row.get(1)?,
@@ -512,6 +539,7 @@ fn event_from_row(row: &Row<'_>) -> rusqlite::Result<Event> {
         kind: row.get(3)?,
         text: row.get(4)?,
         ts_ms: row.get(5)?,
+        room,
     })
 }
 
