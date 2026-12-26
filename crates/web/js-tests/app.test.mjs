@@ -676,3 +676,34 @@ test("the picker is asked for once when a return, a recovery and the timer meet"
     assert.equal(asked(ui), 1, "a return with the daemon on");
   }
 });
+
+test("the picker is not asked for while the daemon is off, however the page began", () => {
+  const nav = new Element("nav", { "data-poll": "" });
+  for (const offline of [false, true]) {
+    const ui = picking(["echo"]);
+    const asked = () => ui.triggered.splice(0).filter(([, name]) => name === "nunchi-agents").length;
+    /** The timer's next turn, and what the polled regions then hear. */
+    const turn = (status, regions = [nav, ui.live]) => {
+      ui.clock.now += 3000;
+      for (const run of ui.intervals) run();
+      for (const region of regions) ui.answer(region, ui.poll(region), status);
+      return asked();
+    };
+    if (offline) {
+      ui.button.setAttribute("data-offline", "");
+      assert.equal(turn(503), 0);
+      assert.equal(turn(200), 1);
+    }
+    assert.equal(turn(200), 1);
+    assert.equal(turn(503), 1, "this one finds out");
+    assert.equal(turn(503), 0);
+    ui.emit("visibilitychange", {});
+    assert.equal(turn(503), 0);
+    assert.equal(turn(200), 1, "one for the recovery");
+    assert.equal(turn(200), 1, "and then every turn");
+    // Its own failure holds it only until another region is answered.
+    assert.equal(turn(503, [ui.picker]), 1);
+    assert.equal(turn(200, [nav]), 1);
+    assert.equal(turn(200), 1);
+  }
+});

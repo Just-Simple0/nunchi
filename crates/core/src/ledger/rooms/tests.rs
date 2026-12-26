@@ -110,6 +110,22 @@ fn a_name_is_one_line_of_1_to_80_characters_after_trimming() {
         let refused = create(&ledger, "r", name, &["a"]);
         assert!(matches!(refused, Err(Error::InvalidRoomName)), "{name:?}");
     }
+    // Pictures beside the emoji, in the same blocks, that are none.
+    let pairs = [
+        ('\u{1F172}', '\u{1F173}'),
+        ('\u{1F180}', '\u{1F180}'),
+        ('\u{1F203}', '\u{1F203}'),
+        ('\u{1F322}', '\u{1F322}'),
+        ('\u{1F7EC}', '\u{1F7EC}'),
+        ('\u{1F93B}', '\u{1F93B}'),
+        ('\u{1FA7D}', '\u{1FA7D}'),
+    ];
+    for (one, two) in pairs {
+        for hidden in ['\u{200D}', '\u{FE0F}'] {
+            let refused = create(&ledger, "r", &format!("{one}{hidden}{two}"), &["a"]);
+            assert!(matches!(refused, Err(Error::InvalidRoomName)), "{one:?}");
+        }
+    }
     assert_eq!(count(&ledger, "rooms"), 0);
     for (n, emoji) in [
         "❤️ 여행",
@@ -132,9 +148,16 @@ fn a_name_is_one_line_of_1_to_80_characters_after_trimming() {
     let room = create(&ledger, "r", &format!("  {longest}\n"), &["a"]).unwrap();
     assert_eq!(room.name, longest);
     let mut renamed = change("r");
-    renamed.name = Some("a\nb".into());
-    let refused = ledger.change_room(&renamed, |_| true);
-    assert!(matches!(refused, Err(Error::InvalidRoomName)));
+    for name in [
+        "a\nb",
+        "\u{1F172}\u{200D}\u{1F173}",
+        "\u{1F172}\u{FE0F}\u{1F173}",
+    ] {
+        renamed.name = Some(name.into());
+        let refused = ledger.change_room(&renamed, |_| true);
+        assert!(matches!(refused, Err(Error::InvalidRoomName)), "{name:?}");
+        assert_eq!(load(&ledger.lock(), "r").unwrap().unwrap().name, longest);
+    }
     renamed.name = Some(" 부산 여행 ".into());
     ledger.change_room(&renamed, |_| true).unwrap();
     assert_eq!(

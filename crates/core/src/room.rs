@@ -106,7 +106,8 @@ fn shows(name: &[char], at: usize) -> bool {
     }
 }
 
-/// The emoji below U+10000, from the Unicode property `Emoji` without the keycap bases.
+/// The characters below U+10000 with `Emoji=Yes` in emoji-data.txt of Unicode 18.0, without the
+/// keycap bases.
 const SYMBOLS: &str = "\
     ©®‼⁉™ℹ↔↕↖↗↘↙↩↪⌚⌛⌨⏏⏩⏪⏫⏬⏭⏮⏯⏰⏱⏲⏳⏸⏹⏺Ⓜ▪▫▶\
     ◀◻◼◽◾☀☁☂☃☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸☹☺♀♂♈♉♊♋♌♍♎♏\
@@ -114,20 +115,26 @@ const SYMBOLS: &str = "\
     ⛑⛓⛔⛩⛪⛰⛱⛲⛳⛴⛵⛷⛸⛹⛺⛽✂✅✈✉✊✋✌✍✏✒✔✖✝✡✨✳✴❄❇❌\
     ❎❓❔❕❗❣❤➕➖➗➡➰➿⤴⤵⬅⬆⬇⬛⬜⭐⭕〰〽㊗㊙";
 
-/// Above U+10000 whole blocks of pictures, so a few that are not emoji are let through.
+/// The ones from U+10000 up, from the same file: the first and the last of each range.
+const PICTURES: [u32; 120] = [
+    0x1F004, 0x1F004, 0x1F0CF, 0x1F0CF, 0x1F170, 0x1F171, 0x1F17E, 0x1F17F, 0x1F18E, 0x1F18E,
+    0x1F191, 0x1F19A, 0x1F1E6, 0x1F1FF, 0x1F201, 0x1F202, 0x1F21A, 0x1F21A, 0x1F22F, 0x1F22F,
+    0x1F232, 0x1F23A, 0x1F250, 0x1F251, 0x1F300, 0x1F321, 0x1F324, 0x1F393, 0x1F396, 0x1F397,
+    0x1F399, 0x1F39B, 0x1F39E, 0x1F3F0, 0x1F3F3, 0x1F3F5, 0x1F3F7, 0x1F4FD, 0x1F4FF, 0x1F53D,
+    0x1F549, 0x1F54E, 0x1F550, 0x1F567, 0x1F56F, 0x1F570, 0x1F573, 0x1F57A, 0x1F587, 0x1F587,
+    0x1F58A, 0x1F58D, 0x1F590, 0x1F590, 0x1F595, 0x1F596, 0x1F5A4, 0x1F5A5, 0x1F5A8, 0x1F5A8,
+    0x1F5B1, 0x1F5B2, 0x1F5BC, 0x1F5BC, 0x1F5C2, 0x1F5C4, 0x1F5D1, 0x1F5D3, 0x1F5DC, 0x1F5DE,
+    0x1F5E1, 0x1F5E1, 0x1F5E3, 0x1F5E3, 0x1F5E8, 0x1F5E8, 0x1F5EF, 0x1F5EF, 0x1F5F3, 0x1F5F3,
+    0x1F5FA, 0x1F64F, 0x1F680, 0x1F6C5, 0x1F6CB, 0x1F6D2, 0x1F6D5, 0x1F6D9, 0x1F6DC, 0x1F6E5,
+    0x1F6E9, 0x1F6E9, 0x1F6EB, 0x1F6EC, 0x1F6F0, 0x1F6F0, 0x1F6F3, 0x1F6FC, 0x1F7E0, 0x1F7EB,
+    0x1F7F0, 0x1F7F0, 0x1F90C, 0x1F93A, 0x1F93C, 0x1F945, 0x1F947, 0x1F9FF, 0x1FA70, 0x1FA7C,
+    0x1FA80, 0x1FAC6, 0x1FAC8, 0x1FAC8, 0x1FACC, 0x1FADD, 0x1FADF, 0x1FAEB, 0x1FAEF, 0x1FAFA,
+];
+
 fn is_emoji(ch: char) -> bool {
-    SYMBOLS.contains(ch)
-        || matches!(
-            ch,
-            '\u{1F004}'
-                | '\u{1F0CF}'
-                | '\u{1F170}'..='\u{1F19A}'
-                | '\u{1F201}'..='\u{1F251}'
-                | '\u{1F300}'..='\u{1F6FF}'
-                | '\u{1F7E0}'..='\u{1F7F0}'
-                | '\u{1F90C}'..='\u{1F9FF}'
-                | '\u{1FA70}'..='\u{1FAFF}'
-        )
+    let (ranges, _) = PICTURES.as_chunks::<2>();
+    let within = |&[first, last]: &[u32; 2]| (first..=last).contains(&u32::from(ch));
+    SYMBOLS.contains(ch) || ranges.iter().any(within)
 }
 
 /// Line breaks, controls, and characters that reorder the text or cannot be seen.

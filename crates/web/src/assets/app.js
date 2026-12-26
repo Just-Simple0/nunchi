@@ -146,12 +146,13 @@ let pickerAsked = -Infinity;
 
 const anyAgent = (picker) => [...picker.options].some((option) => option.value);
 
-/** Asks for the picker's options. While the daemon is off this waits for `reopen`, and the
- *  timer, a return to the tab and a recovery that fall together ask once. */
+/** Asks for the picker's options, but not while the daemon is off: neither on a page drawn
+ *  like that, until `reopen`, nor after a later answer said so, until `heard` hears otherwise.
+ *  The timer, a return to the tab and a recovery that fall together ask once. */
 function refreshPicker() {
   const picker = document.getElementById("agent");
   if (!picker || document.hidden || typeof htmx === "undefined") return;
-  if (picker.form.querySelector("button[data-offline]")) return;
+  if (latest.daemon === "off" || picker.form.querySelector("button[data-offline]")) return;
   if (performance.now() - pickerAsked < 1000) return;
   pickerAsked = performance.now();
   htmx.trigger(picker, "nunchi-agents");
@@ -254,8 +255,10 @@ function showBanner() {
 /** Takes the outcome of a polled request unless a later one has already answered. */
 function heard(xhr, outcome) {
   if (xhr.sent < latest.sent) return;
+  const wasOff = latest.daemon === "off";
   latest = { sent: xhr.sent, ...outcome };
   showBanner();
+  if (wasOff && outcome.reachable) refreshPicker();
 }
 
 let sentText = null;
