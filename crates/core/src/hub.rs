@@ -2,7 +2,7 @@ mod block;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,10 +11,11 @@ use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 use crate::inbox::{Action, Outcome};
+use crate::ledger::overview::TaskOverview;
 use crate::ledger::{BlockSignal, Ledger, PendingBlock, check_idempotency_key, now_ms};
 use crate::model::{
-    AgentInfo, Approval, ApprovalQuery, BlockSource, Event, HistoryQuery, Route, RouteBlock,
-    Submission, Task, TaskPage, TaskQuery, Transport,
+    AgentInfo, Approval, ApprovalQuery, BlockSource, Delivery, Event, HistoryQuery, Route,
+    RouteBlock, Submission, Task, TaskPage, TaskQuery, Transport,
 };
 use crate::provider::{
     EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, QUEUE, Queued, StateStore,
@@ -333,6 +334,19 @@ impl Hub {
     pub async fn tasks(&self, query: TaskQuery) -> Result<TaskPage> {
         self.ledger
             .blocking(move |ledger| ledger.tasks(&query))
+            .await
+    }
+
+    pub async fn task_overview(&self) -> Result<TaskOverview> {
+        // Capture capabilities before taking the ledger lock. No adapter runs in the read.
+        let inbound: BTreeSet<_> = self
+            .providers
+            .iter()
+            .filter(|(_, provider)| provider.capabilities().delivery == Delivery::Inbound)
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.ledger
+            .blocking(move |ledger| ledger.task_overview(|id| inbound.contains(id)))
             .await
     }
 

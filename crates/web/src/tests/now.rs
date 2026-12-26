@@ -8,6 +8,48 @@ const PAGE: &str = "/tasks?filter=now";
 const PART: &str = "/part/tasks?filter=now";
 
 #[tokio::test]
+async fn a_task_moving_to_waiting_appears_once_in_one_read() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("moving.sock");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let count = reads.clone();
+    let _asked = unanswering(&socket, move |line| {
+        let request: serde_json::Value = serde_json::from_str(line).unwrap();
+        let body = &request["body"];
+        let first = count.fetch_add(1, Ordering::SeqCst) == 0;
+        // The only task is working at the first read and waiting at every later read.
+        if body["op"] == "tasks" {
+            let state = if first {
+                "working"
+            } else {
+                "awaiting_approval"
+            };
+            let states = body["states"].as_array().unwrap();
+            assert!(!states.iter().any(|s| s == state));
+            return Some(
+                "{\"v\":3,\"body\":{\"type\":\"tasks\",\"data\":{\"tasks\":[],\"next\":null}}}\n",
+            );
+        }
+        Some(concat!(
+            r#"{"v":3,"body":{"type":"task_overview","data":{"waiting":{"tasks":[],"more":false},"#,
+            r#""open":{"tasks":[{"id":"one","agent":"a","preview":"test","state":"working","#,
+            r#""last_event_ms":10,"progress":null,"inbound":false}],"more":false},"#,
+            r#""finished":{"tasks":[],"more":false}}}}"#,
+            "\n"
+        ))
+    });
+    let web = Web::start(socket).await;
+    web.log_in().await;
+    let body = web.page(PART).await;
+    assert_eq!(body.matches(r#"id="task-one""#).count(), 1);
+    assert!(!body.contains("empty-next"));
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn only_navigation_defaults_to_now_and_empty_links_to_chat() {
     let daemon = Daemon::start().await;
     let web = Web::start(daemon.socket()).await;
@@ -89,12 +131,12 @@ async fn progress_is_escaped_and_approval_content_never_reaches_now() {
 }
 
 #[tokio::test]
-async fn a_daemon_without_progress_support_is_outdated_not_quiet() {
+async fn a_daemon_without_task_overview_is_outdated_not_quiet() {
     let home = tempfile::tempdir().unwrap();
     let socket = home.path().join("old.sock");
     let _asked = unanswering(&socket, |line| {
-        Some(if line.contains("\"with_progress\":true") {
-            "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"malformed request: unknown field `with_progress`\"}}\n"
+        Some(if line.contains("\"task_overview\"") {
+            "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"malformed request: unknown variant `task_overview`\"}}\n"
         } else {
             "{\"v\":3,\"body\":{\"type\":\"tasks\",\"data\":{\"tasks\":[],\"next\":null}}}\n"
         })

@@ -72,7 +72,6 @@ async fn list(lang: Lang, app: &App, query: &ListQuery) -> Result<Html, Unavaila
             states: states.to_vec(),
             limit: PAGE,
             before: query.before.clone(),
-            with_progress: false,
         },
     )
     .await?;
