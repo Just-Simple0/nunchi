@@ -144,7 +144,7 @@ main() {
     printf "  export PATH='%s':\"\$PATH\"\n" "$quoted"
   fi
   printf '\n자동 실행(nunchi service)을 쓰고 있다면 아직 예전 버전이 돌고 있어.\n'
-  printf '쓰는 비서를 모두 적어 다시 실행하면 새 버전으로 바뀌어: %s service install <비서들>\n' "'$quoted/nunchi'"
+  printf '공식 경로를 쓰는 비서(pickle, duet, dots)를 모두 적어 다시 실행하면 새 버전으로 바뀌어: %s service install <비서들>\n' "'$quoted/nunchi'"
 }
 
 main "$@"
