@@ -30,8 +30,9 @@ use crate::send::{MAX_FORM_BYTES, acknowledge, forget, send};
 use crate::{App, Lang, guard};
 
 pub(crate) use composer::{
-    check_the_list, full, none_sent, question, results, said, send_failed, sent,
+    check_the_list, full, none_sent, question, results, said, send_failed, sent, way_back,
 };
+pub(crate) use rooms::run::offer_stop;
 
 /// Room for a name and ten agents, also where both are far too long.
 const MAX_ROOM_FORM_BYTES: usize = 64 << 10;
@@ -82,6 +83,14 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
                 .route(
                     "/room/edit",
                     get(rooms::forms::edit_page).post(rooms::forms::edit),
+                )
+                .route(
+                    "/room/relay",
+                    get(rooms::relay::page).post(rooms::relay::act),
+                )
+                .route(
+                    "/room/stop",
+                    get(rooms::run::stop_page).post(rooms::run::stop),
                 )
                 .layer(DefaultBodyLimit::max(MAX_ROOM_FORM_BYTES)),
         )

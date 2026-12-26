@@ -1,9 +1,12 @@
 mod block;
+mod outage;
 mod rooms;
+mod runs;
 #[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -141,6 +144,7 @@ impl Hub {
         let key = options.idempotency_key.map(str::to_owned);
         let room = options.room_id.map(str::to_owned);
         let source = options.source_task_id.map(str::to_owned);
+        let run = options.run.cloned();
         let submission = self
             .ledger
             .blocking(move |ledger| {
@@ -150,6 +154,7 @@ impl Hub {
                     idempotency_key: key.as_deref(),
                     room_id: room.as_deref(),
                     source_task_id: source.as_deref(),
+                    run: run.as_ref(),
                 };
                 // Held until the insert finishes, so no block can land after this check.
                 let mut blocks = lock(&blocks);
@@ -175,28 +180,62 @@ impl Hub {
             return Ok(submission);
         }
         notify(&self.changed);
-        if inbox.is_some() {
-            return Ok(submission);
-        }
+        self.dispatch(&submission.task).await;
+        Ok(submission)
+    }
 
+    /// Hands a stored task to its agent. A task that cannot be handed over fails, instead of
+    /// staying open until the next start.
+    async fn dispatch(&self, task: &Task) {
+        let sent = catch_unwind(AssertUnwindSafe(|| self.start_sending(task)));
+        let reason = match sent {
+            Ok(Ok(())) => return,
+            Ok(Err(err)) => format!("not sent: {err}"),
+            Err(_) => "not sent: agent adapter panicked".to_owned(),
+        };
+        tracing::error!(task_id = %task.id, agent = %task.agent, reason, "could not send a stored task");
+        // Once the hub stops, that marks the task.
+        let Ok(admission) = self.enter() else {
+            return;
+        };
+        let id = task.id.clone();
+        let failed = self
+            .ledger
+            .blocking(move |ledger| {
+                let _admission = admission;
+                ledger.fail_unsent(&id, &reason)
+            })
+            .await;
+        if let Err(err) = failed {
+            tracing::error!(task_id = %task.id, %err, "could not record that a task was not sent; trying again");
+        }
+        notify(&self.changed);
+    }
+
+    /// Hands a stored task to its agent's adapter in the background, unless the agent picks its
+    /// tasks up itself.
+    fn start_sending(&self, task: &Task) -> Result<()> {
+        let provider = self.provider(&task.agent)?;
+        if provider.inbox().is_some() {
+            return Ok(());
+        }
         // A blocked insert can finish while shutdown is waiting for admission.
         let Ok(_dispatch) = self.enter() else {
-            return Ok(submission);
+            return Ok(());
         };
-        let task = &submission.task;
         let (sender, events) = mpsc::channel(QUEUE);
         let outbound = OutboundTask {
             id: task.id.clone(),
             prompt: task.prompt.clone(),
         };
-        let state = self.state(agent, transport);
+        let state = self.state(&task.agent, provider.capabilities().transport);
         let recorder = Recorder {
             ledger: self.ledger.clone(),
             changed: self.changed.clone(),
             task_id: task.id.clone(),
             state: state.clone(),
         };
-        let sink = EventSink::new(sender, state.clone());
+        let sink = EventSink::new(sender, state.clone(), &task.id);
         {
             let mut states = lock(&self.states);
             states.retain(StateStore::may_hold_block);
@@ -217,7 +256,7 @@ impl Hub {
             outcome
         });
         drivers.spawn(drive(recorder, worker, events));
-        Ok(submission)
+        Ok(())
     }
 
     /// Gives up at `deadline` if the ledger or an adapter does not finish. An adapter that holds the
@@ -330,6 +369,7 @@ impl Hub {
     }
 
     pub(crate) async fn sweep_inboxes(&self) {
+        let mut sweeping = outage::Outage::of("expiring inbox tasks");
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let Ok(admission) = self.enter() else {
@@ -343,9 +383,13 @@ impl Hub {
                 })
                 .await;
             match result {
-                Ok(true) => notify(&self.changed),
-                Ok(false) => {}
-                Err(err) => tracing::error!(%err,"inbox sweep failed"),
+                Ok(changed) => {
+                    sweeping.worked();
+                    if changed {
+                        notify(&self.changed);
+                    }
+                }
+                Err(err) => sweeping.failed(&err),
             }
         }
     }
@@ -519,6 +563,15 @@ struct Recorder {
     changed: Arc<watch::Sender<u64>>,
     task_id: String,
     state: StateStore,
+}
+
+impl Drop for Recorder {
+    /// Whatever the agent still reports is lost with it.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.ledger.lose(&self.task_id);
+        }
+    }
 }
 
 impl Recorder {

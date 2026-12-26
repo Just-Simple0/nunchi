@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
 use nunchi_core::Error;
 use nunchi_core::model::AgentInfo;
+use nunchi_core::room::Room;
 use serde::Deserialize;
 
 use crate::auth::Secrets;
@@ -25,6 +26,8 @@ pub(super) enum To<'a> {
     Agent(&'a str),
     /// The agents of the room with this id.
     Room(&'a str),
+    /// The first agent in the order of this room, which passes replies on by itself.
+    Relay(&'a Room),
 }
 
 /// The composer under a chat. It sits outside the polled log, so typing is never disturbed.
@@ -39,7 +42,7 @@ pub(super) fn form(
 ) -> Html {
     let base = &secrets.base;
     // Only the form that picks an agent can have none to pick.
-    let empty = !matches!(to, To::Agent(_)) && agents.is_some_and(<[AgentInfo]>::is_empty);
+    let empty = matches!(to, To::Any | To::Room(_)) && agents.is_some_and(<[AgentInfo]>::is_empty);
     html! {
         form id="composer" method="post" action={ (base) "/send" }
             hx-post={ (base) "/send" } hx-target="#send-result" hx-swap="innerHTML"
@@ -53,6 +56,7 @@ pub(super) fn form(
             // page must not choose either, and could go by the place in the list.
             @match to {
                 To::Agent(id) => input type="hidden" name="agent" value=(id);,
+                To::Relay(room) => (relayed(lang, room)),
                 To::Any => {
                     label for="agent" { (lang.t("받을 비서", "Assistant")) }
                     select id="agent" name="agent" required autocomplete="off" data-poll
@@ -96,6 +100,36 @@ pub(super) fn form(
                 span class="shortcut" { "⌘/Ctrl + Enter" }
                 button type="submit" disabled[agents.is_none() || empty]
                     data-offline[agents.is_none()] { (lang.t("맡기기", "Send")) }
+            }
+        }
+    }
+}
+
+/// Whom the request goes through. The daemon refuses it if that has changed since.
+fn relayed(lang: Lang, room: &Room) -> Html {
+    let relay = &room.relay;
+    html! {
+        input type="hidden" name="room" value=(room.id);
+        @if let Some(first) = relay.receiver(0) { input type="hidden" name="agent" value=(first); }
+        @for agent in &relay.order { input type="hidden" name="path" value=(agent); }
+        input type="hidden" name="hand_overs" value=(relay.hand_overs);
+        span class="label" { (lang.t("순서", "Order")) }
+        div id="path" {
+            @if let Some(order) = rooms::relay::whole_order(relay) {
+                (lang.t("이번 요청: ", "This request: ")) (rooms::relay::path(relay))
+                div class="hint" id="whole-order" { (lang.t("전체 순서: ", "Whole order: ")) (order) }
+            } @else {
+                (rooms::relay::path(relay))
+            }
+            div class="hint" {
+                @match lang {
+                    Lang::Ko => { (bind("보내면 답을 ")) (relay.hand_overs) (bind("번 자동으로 넘겨. 넘기기 전에 묻지 않아.")) },
+                    Lang::En => {
+                        "Replies are passed on automatically, "
+                        @if relay.hand_overs == 1 { "once" } @else { (relay.hand_overs) " times" }
+                        ", without asking you first."
+                    },
+                }
             }
         }
     }
@@ -357,6 +391,18 @@ fn refused(lang: Lang, reason: &str) -> Html {
     html! {
         span class="error-text" { (lang.bound("데몬이 받지 않아서 못 보냈어.", "Not sent. The daemon refused the task.")) }
         (recorded(lang.t("오류 내용 (원문)", "Error (original)"), reason))
+    }
+}
+
+/// From an answer that is a page of its own to where the text was written.
+pub(crate) fn way_back(lang: Lang, base: &str, room: Option<&str>) -> Html {
+    html! {
+        p {
+            @match room {
+                Some(id) => a href={ (base) "/room?id=" (query_value(id)) } { (lang.t("방으로 돌아가기", "Back to the room")) },
+                None => a href={ (base) "/chat" } { (lang.t("채팅으로 돌아가기", "Back to chat")) },
+            }
+        }
     }
 }
 

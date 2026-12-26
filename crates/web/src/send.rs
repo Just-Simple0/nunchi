@@ -3,13 +3,15 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::body::to_bytes;
 use axum::extract::{Form, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
 use nunchi_core::model::AskOptions;
-use nunchi_core::relay::clean_note;
-use nunchi_core::room::MAX_AGENTS;
+use nunchi_core::relay::{Language, MAX_CHARS, clean_note};
+use nunchi_core::room::{MAX_AGENTS, Room};
+use nunchi_core::run::StartRun;
 use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
 
@@ -23,9 +25,11 @@ mod forms;
 pub(crate) use forms::MAX_UNCONFIRMED;
 use forms::{Answered, Question, Stop, Words};
 pub(crate) use forms::{Forms, Results, Sent};
+mod switch;
+pub(crate) use switch::{Switched, issue_switch, switch};
 
 /// Longest prompt the form takes, in characters.
-pub(crate) const MAX_PROMPT_CHARS: usize = 100_000;
+pub(crate) const MAX_PROMPT_CHARS: usize = MAX_CHARS;
 /// Room for `MAX_PROMPT_CHARS` of percent-encoded Korean plus the other fields.
 pub(crate) const MAX_FORM_BYTES: usize = 1 << 20;
 /// How long each of several sends may take before the others are answered for without it.
@@ -50,12 +54,39 @@ pub(crate) struct Press {
     pub room: Option<String>,
     pub text: String,
     pub relayed: Option<Relayed>,
+    /// How the page said that the replies are passed on.
+    pub run: Option<StartRun>,
 }
 
 impl Press {
-    /// Everything a preview showed. Any other press is not what was read.
-    fn preview(&self, forms: &Forms) -> u64 {
-        forms.fingerprint((&self.agents, &self.room, &self.text, &self.relayed))
+    /// What the composer of a room that passes replies on by itself sends, but for the text.
+    pub fn automatic(room: &Room, lang: Lang) -> Self {
+        Self {
+            agents: room.relay.receiver(0).cloned().into_iter().collect(),
+            room: Some(room.id.clone()),
+            run: Some(StartRun {
+                order: room.relay.order.clone(),
+                hand_overs: room.relay.hand_overs,
+                language: lang.into(),
+            }),
+            ..Self::default()
+        }
+    }
+
+    /// Everything the page showed that this press may not differ from: all of a preview, and
+    /// whom an automatic room passes the replies to and how often. `None` for any other form,
+    /// where the reader chooses.
+    fn shown(&self, forms: &Forms) -> Option<u64> {
+        let Self {
+            agents, room, text, ..
+        } = self;
+        match (&self.relayed, &self.run) {
+            (None, None) => None,
+            (Some(relayed), _) => Some(forms.fingerprint((agents, room, text, relayed))),
+            (None, Some(run)) => {
+                Some(forms.fingerprint((agents, room, &run.order, run.hand_overs)))
+            }
+        }
     }
 
     /// What counts as the same words. Each preview of a reply has its own code in the text,
@@ -102,7 +133,7 @@ pub(crate) struct Asked {
     pub about: Vec<String>,
     press: u64,
     covers: u64,
-    preview: Option<u64>,
+    shown: Option<u64>,
 }
 
 impl Asked {
@@ -115,7 +146,7 @@ impl Asked {
             about: self.about.clone(),
             at: Instant::now(),
         };
-        lock(app).issue_for(Some(question), self.preview).ok()
+        lock(app).issue_for(Some(question), self.shown).ok()
     }
 }
 
@@ -123,12 +154,12 @@ impl Asked {
 /// them before anything goes to one.
 pub(crate) async fn press(app: &Arc<App>, press: Press) -> Answer {
     let press = Arc::new(press);
-    let (opened, words, preview) = {
+    let (opened, words, shown) = {
         let mut forms = lock(app);
         let words = press.words(&forms);
-        let preview = press.relayed.is_some().then(|| press.preview(&forms));
-        let opened = forms.open(&press.form, words.press, preview);
-        (opened, words, preview)
+        let shown = press.shown(&forms);
+        let opened = forms.open(&press.form, words.press, shown);
+        (opened, words, shown)
     };
     let Some((cell, answered)) = opened else {
         return Answer::Stale;
@@ -166,7 +197,7 @@ pub(crate) async fn press(app: &Arc<App>, press: Press) -> Answer {
             about,
             press: pressed,
             covers,
-            preview,
+            shown,
         }),
         // The tasks may have gone before the failure.
         Err(_) => {
@@ -180,11 +211,11 @@ pub(crate) async fn press(app: &Arc<App>, press: Press) -> Answer {
     }
 }
 
-/// An id that sends exactly this preview.
-pub(crate) fn issue_preview(app: &App, press: &Press) -> std::io::Result<String> {
+/// An id that sends only what a page with this press shows.
+pub(crate) fn issue_shown(app: &App, press: &Press) -> std::io::Result<String> {
     let mut forms = lock(app);
-    let preview = press.preview(&forms);
-    forms.issue_for(None, Some(preview))
+    let shown = press.shown(&forms);
+    forms.issue_for(None, shown)
 }
 
 /// Hands the words to every agent at once, so that none waits for another.
@@ -239,6 +270,7 @@ async fn hand_over(app: Arc<App>, press: Arc<Press>, index: usize, number: u64) 
         idempotency_key: Some(&key),
         room_id: press.room.as_deref(),
         source_task_id: press.relayed.as_ref().map(|relayed| &*relayed.source),
+        run: press.run.as_ref(),
     };
     match app.client.ask_with(agent, &press.text, options).await {
         Ok(submission) => {
@@ -287,14 +319,36 @@ const NOBODY: (&str, &str) = (
     "Not sent. Choose at least one assistant.",
 );
 
+/// Without the page script the answer is a page of its own, and gets a way back.
 pub(crate) async fn send(
     Extension(lang): Extension<Lang>,
     State(app): State<Arc<App>>,
+    headers: HeaderMap,
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Response {
+    let room = fields.iter().find(|(field, _)| field == "room");
+    let back = views::way_back(lang, &app.secrets.base, room.map(|(_, id)| &**id));
+    let answer = answer(lang, app, fields).await;
+    if headers.contains_key("hx-request") || answer.status() != StatusCode::OK {
+        return answer;
+    }
+    let (parts, body) = answer.into_parts();
+    let Ok(body) = to_bytes(body, usize::MAX).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let body = [&body[..], back.into_string().as_bytes()].concat();
+    Response::from_parts(parts, body.into())
+}
+
+async fn answer(lang: Lang, app: Arc<App>, fields: Vec<(String, String)>) -> Response {
     let mut allowed = false;
     let mut input = Press::default();
     let mut receivers = Ok(());
+    let mut run = StartRun {
+        order: Vec::new(),
+        hand_overs: 0,
+        language: Language::from(lang),
+    };
     for (field, value) in fields {
         match field.as_str() {
             "csrf" => allowed = same(&app.secrets.csrf, &value),
@@ -303,6 +357,8 @@ pub(crate) async fn send(
             "agent" => receivers = receivers.and(add_receiver(&mut input.agents, value)),
             "prompt" => input.text = line_feeds(&value),
             "room" => input.room = Some(value),
+            "path" => run.order.push(value),
+            "hand_overs" => run.hand_overs = value.parse().unwrap_or(0),
             _ => {}
         }
     }
@@ -331,11 +387,20 @@ pub(crate) async fn send(
             "Not sent. Outside a room, a task goes to one assistant.",
         );
     }
+    // Only the form of an automatic room has these.
+    input.run = (!run.order.is_empty()).then_some(run);
     let (form, chosen) = (input.form.clone(), input.agents.len());
+    let room = input.room.clone();
+    let shown = input.shown(&lock(&app));
     let answer = press(&app, input).await;
     // The task may be sent: failing to issue the next id must not read as "not sent".
-    let fresh = || lock(&app).issue().ok();
+    let fresh = || lock(&app).issue_for(None, shown).ok();
     match answer {
+        // What was posted may not be what the page showed, so it gets no id to go with.
+        Answer::Stale if shown.is_some() => turned_down(
+            "안 보냈어. 이 화면이 오래됐거나 보여 준 순서와 달라. 작업 목록을 확인하고 화면을 새로 고쳐 줘.",
+            "Not sent. This page is out of date or does not match the order it showed. Check the task list, then refresh the page.",
+        ),
         Answer::Stale => match fresh() {
             Some(fresh) => views::send_failed(
                 views::said(lang, "이 화면은 오래됐어. 작업 목록에 없는지 확인하고 다시 눌러 줘.", "This form is out of date. Check that the task isn't in the task list before pressing Send again."),
@@ -359,7 +424,12 @@ pub(crate) async fn send(
             repeated,
         ),
         Answer::Refused(results) => {
-            views::none_sent(lang, &app.secrets.base, &results).into_response()
+            let base = &app.secrets.base;
+            html! {
+                (views::none_sent(lang, base, &results))
+                (views::offer_stop(lang, base, room.as_deref(), &results))
+            }
+            .into_response()
         }
         Answer::Ask(asked) => {
             let named = if chosen > 1 { &asked.about[..] } else { &[] };

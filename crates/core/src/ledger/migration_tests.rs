@@ -319,7 +319,7 @@ fn v5_ledger_gains_sources_without_touching_its_rows() {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!((version, sourceless), (6, 2));
+        assert_eq!((version as usize, sourceless), (MIGRATIONS.len(), 2));
     }
     // A reply stored before the upgrade can be passed on after it.
     let ledger = Ledger::open(&path).unwrap();
@@ -356,4 +356,100 @@ fn failed_v6_migration_leaves_a_v5_ledger_that_upgrades_later() {
     conn.execute_batch("DROP INDEX tasks_by_source;").unwrap();
     let upgraded = Ledger::open(&path).unwrap();
     assert_eq!(v5_rows(&upgraded.lock()), before);
+}
+
+/// [`v5_ledger`] with one task that passes on the reply of the other.
+fn v6_ledger(path: &Path) -> Connection {
+    let conn = v5_ledger(path);
+    conn.execute_batch(&format!(
+        "{}
+         UPDATE tasks SET source_task_id='t-1', room_id='r-1' WHERE id='t-2';
+         PRAGMA user_version=6;",
+        sources::SCHEMA
+    ))
+    .unwrap();
+    conn
+}
+
+/// Every row the version 6 tables hold.
+fn v6_rows(conn: &Connection) -> Vec<String> {
+    let mut rows = v5_rows(conn);
+    rows.extend(
+        conn.prepare("SELECT json_array(id, source_task_id) FROM tasks")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .unwrap(),
+    );
+    rows
+}
+
+#[test]
+fn v6_ledger_gains_runs_without_touching_its_rows_and_every_room_stays_manual() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let before = v6_rows(&v6_ledger(&path));
+    assert_eq!(before.len(), 19);
+    for _ in 0..2 {
+        let ledger = Ledger::open(&path).unwrap();
+        assert_eq!(v6_rows(&ledger.lock()), before);
+        let (version, outside, runs): (u32, u32, u32) = ledger
+            .lock()
+            .query_row(
+                "SELECT (SELECT user_version FROM pragma_user_version),
+                    (SELECT count(*) FROM tasks WHERE run_id IS NULL AND run_step IS NULL),
+                    (SELECT count(*) FROM runs)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((version, outside, runs), (7, 2, 0));
+        for archived in [false, true] {
+            let query = crate::room::RoomQuery {
+                archived,
+                ..Default::default()
+            };
+            let rooms = ledger.rooms(&query).unwrap().rooms;
+            assert_eq!(rooms.len(), 1);
+            assert!(rooms[0].relay.is_default());
+        }
+    }
+    // A room made before the upgrade can be switched after it.
+    let ledger = Ledger::open(&path).unwrap();
+    let on = crate::room::RoomChange {
+        room_id: "r-1".into(),
+        automatic: Some(true),
+        order: Some(vec!["alpha".into(), "beta".into()]),
+        ..Default::default()
+    };
+    let room = ledger.change_room(&on, |_| true).unwrap();
+    assert_eq!(room.agents, ["beta", "alpha"]);
+    assert_eq!(room.relay.order, ["alpha", "beta"]);
+}
+
+#[test]
+fn failed_v7_migration_leaves_a_v6_ledger_that_upgrades_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let conn = v6_ledger(&path);
+    let before = v6_rows(&conn);
+    // The name is taken, so the migration fails at its last statement.
+    conn.execute_batch("CREATE INDEX tasks_by_run ON tasks(created_ms);")
+        .unwrap();
+    assert!(matches!(Ledger::open(&path), Err(Error::Ledger(_))));
+    let (version, tables, columns): (u32, u32, u32) = conn
+        .query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version),
+                (SELECT count(*) FROM sqlite_master WHERE name = 'runs'),
+                (SELECT count(*) FROM pragma_table_info('rooms') WHERE name = 'automatic')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!((version, tables, columns), (6, 0, 0));
+
+    conn.execute_batch("DROP INDEX tasks_by_run;").unwrap();
+    let upgraded = Ledger::open(&path).unwrap();
+    assert_eq!(v6_rows(&upgraded.lock()), before);
 }

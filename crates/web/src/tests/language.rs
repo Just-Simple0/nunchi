@@ -103,6 +103,7 @@ async fn english_pages_and_polled_regions_keep_original_data() {
         "/room?id=missing",
         "/room/new",
         "/room/edit?id=trip",
+        "/room/stop?id=trip",
         "/rooms",
         "/rooms?archived=true",
         "/part/room?id=trip",

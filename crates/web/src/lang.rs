@@ -19,6 +19,15 @@ impl std::str::FromStr for Lang {
     }
 }
 
+impl From<Lang> for nunchi_core::relay::Language {
+    fn from(lang: Lang) -> Self {
+        match lang {
+            Lang::Ko => Self::Ko,
+            Lang::En => Self::En,
+        }
+    }
+}
+
 impl Lang {
     pub(crate) const fn t<'a>(self, ko: &'a str, en: &'a str) -> &'a str {
         match self {

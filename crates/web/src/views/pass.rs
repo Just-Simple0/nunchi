@@ -18,7 +18,7 @@ use super::{IdQuery, empty, query_value, rooms, unavailable};
 use crate::auth::{random, same};
 use crate::data::{self, Unavailable};
 use crate::send::{
-    Answer, MAX_PROMPT_CHARS, Press, Relayed, Sent, add_receiver, issue_preview, line_feeds, press,
+    Answer, MAX_PROMPT_CHARS, Press, Relayed, Sent, add_receiver, issue_shown, line_feeds, press,
 };
 use crate::{App, Lang};
 
@@ -159,6 +159,7 @@ pub(crate) async fn act(
                 source: query.id.clone(),
                 note: draft.note.clone(),
             }),
+            run: None,
         };
         if let Some(answer) = deliver(lang, &app, pressed).await {
             return answer;
@@ -326,10 +327,7 @@ async fn preview(
         ))
         .await;
     }
-    let language = match lang {
-        Lang::Ko => Language::Ko,
-        Lang::En => Language::En,
-    };
+    let language = Language::from(lang);
     let passed = Passed {
         note: &draft.note,
         author: &source.task.agent,
@@ -361,8 +359,9 @@ async fn preview(
             source: source.task.id.clone(),
             note: draft.note.clone(),
         }),
+        run: None,
     };
-    let Ok(form) = issue_preview(app, &ready) else {
+    let Ok(form) = issue_shown(app, &ready) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let body = html! {
@@ -445,7 +444,10 @@ async fn deliver(lang: Lang, app: &Arc<App>, pressed: Press) -> Option<Response>
                 @else { h2 { (lang.t("못 받은 비서에게 다시 보내기", "Send again to the ones that did not get it")) } }
             }
         }
-        Answer::Refused(went) => notice("notice", none_sent(lang, base, &went)),
+        Answer::Refused(went) => {
+            let stop = rooms::run::offer_stop(lang, base, left.room.as_deref(), &went);
+            notice("notice", html! { (none_sent(lang, base, &went)) (stop) })
+        }
         Answer::Full => notice("notice", full(lang, base)),
         Answer::Ask(asked) => {
             let Some(id) = asked.confirm(app) else {
@@ -463,7 +465,7 @@ async fn deliver(lang: Lang, app: &Arc<App>, pressed: Press) -> Option<Response>
     let again = match (left.agents.is_empty(), confirm) {
         (true, _) => None,
         (false, Some(id)) => Some(id),
-        (false, None) => issue_preview(app, &left).ok(),
+        (false, None) => issue_shown(app, &left).ok(),
     };
     let body = html! {
         (said)

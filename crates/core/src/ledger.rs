@@ -6,12 +6,14 @@ mod files;
 mod idempotency;
 pub(crate) use idempotency::check as check_idempotency_key;
 mod inbox;
+mod lost;
 #[cfg(test)]
 mod migration_tests;
 pub mod overview;
 mod rooms;
 mod routes;
 pub(crate) use routes::{BlockSignal, Markers, PendingBlock, display_text};
+mod runs;
 mod sources;
 mod state;
 mod tasks;
@@ -31,17 +33,20 @@ use crate::model::{
     TaskRef, TaskState, Transport,
 };
 use crate::provider::ProviderEvent;
+use crate::relay::Language;
 use crate::room::RoomRef;
+use crate::run::RunStop;
 use crate::{Error, Result};
 
 /// Applied in order; `PRAGMA user_version` counts the ones already applied.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     SCHEMA_V1,
     SCHEMA_V2,
     inbox::SCHEMA,
     idempotency::SCHEMA,
     rooms::SCHEMA,
     sources::SCHEMA,
+    runs::SCHEMA,
 ];
 
 const SCHEMA_V1: &str = "
@@ -111,7 +116,8 @@ const SELECT_EVENTS: &str = "
 SELECT e.seq, e.task_id, t.agent, e.kind, e.text, e.ts_ms, r.id, r.name, s.id, s.agent,
     CASE WHEN e.kind = 'reply' AND t.state = 'completed' THEN NOT EXISTS (
         SELECT 1 FROM events WHERE task_id = e.task_id AND kind = 'reply' AND seq < e.seq)
-    ELSE 0 END
+    ELSE 0 END,
+    coalesce(t.run_step, 0) > 0
 FROM events e JOIN tasks t ON t.id = e.task_id
 LEFT JOIN rooms r ON r.id = t.room_id
 LEFT JOIN tasks s ON s.id = t.source_task_id WHERE 1 = 1";
@@ -119,10 +125,14 @@ LEFT JOIN tasks s ON s.id = t.source_task_id WHERE 1 = 1";
 /// The trigram tokenizer cannot match queries shorter than three characters.
 const MIN_FTS_CHARS: usize = 3;
 
+/// An agent's transport, and its policy if it picks its tasks up from an inbox.
+pub(crate) type Route = (Transport, Option<crate::inbox::Policy>);
+
 pub struct Ledger {
     conn: Mutex<Connection>,
     pickup_limits: BTreeMap<String, u32>,
     pub(crate) markers: Markers,
+    lost: lost::Lost,
     /// Read-locked by every [`Ledger::blocking`] call until it ends.
     calls: Arc<RwLock<()>>,
 }
@@ -140,6 +150,7 @@ impl Ledger {
             conn: Mutex::new(conn),
             pickup_limits: BTreeMap::new(),
             markers: Markers::beside(path),
+            lost: lost::Lost::default(),
             calls: Arc::default(),
         })
     }
@@ -159,12 +170,7 @@ impl Ledger {
         self.submit(agent, (transport, None), prompt)
     }
 
-    pub(crate) fn submit(
-        &self,
-        agent: &str,
-        route: (Transport, Option<crate::inbox::Policy>),
-        prompt: &str,
-    ) -> Result<Task> {
+    pub(crate) fn submit(&self, agent: &str, route: Route, prompt: &str) -> Result<Task> {
         Ok(self
             .submit_once(agent, route, prompt, AskOptions::default())?
             .task)
@@ -175,11 +181,10 @@ impl Ledger {
     pub(crate) fn submit_once(
         &self,
         agent: &str,
-        route: (Transport, Option<crate::inbox::Policy>),
+        route: Route,
         prompt: &str,
         options: AskOptions<'_>,
     ) -> Result<Submission> {
-        let (transport, policy) = route;
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(task) = idempotency::find(&tx, agent, prompt, options)? {
@@ -188,35 +193,14 @@ impl Ledger {
                 existing: true,
             });
         }
-        if let Some(block) = routes::stored_block(&tx, agent, transport)? {
-            return Err(Error::RouteDisabled {
-                agent: agent.to_owned(),
-                transport,
-                reason: block.reason(),
-            });
+        if let Some(room_id) = options.room_id
+            && runs::is_active(&tx, room_id)?
+        {
+            return Err(Error::RunActive);
         }
-        if let Some(policy) = policy {
-            policy.check_task(agent, prompt)?;
-        }
-        let mut task = insert_task(&tx, agent, prompt)?;
-        if let Some(room_id) = options.room_id {
-            rooms::assign(&tx, &mut task, room_id)?;
-        }
-        if let Some(source_id) = options.source_task_id {
-            sources::assign(&tx, &mut task, source_id)?;
-        }
-        if let Some(key) = options.idempotency_key {
-            idempotency::assign(&tx, &task.id, key)?;
-        }
-        if let Some(policy) = policy {
-            tx.execute(
-                "INSERT INTO inbox(task_id,deadline,max_claims) VALUES(?1,?2,?3)",
-                params![
-                    task.id,
-                    task.created_ms + i64::from(policy.expire_secs) * 1000,
-                    policy.max_claims
-                ],
-            )?;
+        let task = create(&tx, agent, route, prompt, options)?;
+        if let Some(run) = options.run {
+            runs::start(&tx, &task, run)?;
         }
         tx.commit()?;
         Ok(Submission {
@@ -240,18 +224,15 @@ impl Ledger {
         event: &ProviderEvent,
         write: Option<(&str, &str, &str)>,
     ) -> Result<Task> {
-        let mut conn = self.lock();
-        // Taking the write lock first waits for another connection's write. Only a read that
-        // turned into a write would be refused instead.
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current =
-            load_task(&tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
-        let task = Self::append(&tx, current, event, now_ms())?;
-        if let Some((agent, key, value)) = write {
-            state::put(&tx, agent, key, value)?;
-        }
-        tx.commit()?;
-        Ok(task)
+        self.recording(task_id, None, |tx| {
+            let current =
+                load_task(tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
+            let task = Self::append(tx, current, event, now_ms())?;
+            if let Some((agent, key, value)) = write {
+                state::put(tx, agent, key, value)?;
+            }
+            Ok(task)
+        })
     }
 
     fn append(tx: &Connection, current: Task, event: &ProviderEvent, now: i64) -> Result<Task> {
@@ -277,6 +258,7 @@ impl Ledger {
             if next.state.is_terminal() {
                 approvals::close_pending(tx, &next.id, now)?;
             }
+            runs::settle(tx, &next)?;
             tx.execute(
                 "UPDATE tasks SET state = ?2, result = ?3, error = ?4, updated_ms = ?5 WHERE id = ?1",
                 params![next.id, next.state, next.result, next.error, next.updated_ms],
@@ -316,6 +298,8 @@ impl Ledger {
     }
 
     pub(crate) fn fail_interrupted_tasks(&self) -> Result<()> {
+        // First, so that the failures below are not taken for the reason.
+        self.end_interrupted_runs()?;
         let ids = {
             let conn = self.lock();
             let mut stmt = conn.prepare(
@@ -448,6 +432,47 @@ fn apply(mut task: Task, event: &ProviderEvent, now: i64, resumes: bool) -> Task
     task
 }
 
+/// Stores a new task with all that belongs to it, unless its route, room or source refuses it.
+fn create(
+    tx: &Connection,
+    agent: &str,
+    (transport, policy): Route,
+    prompt: &str,
+    options: AskOptions<'_>,
+) -> Result<Task> {
+    if let Some(block) = routes::stored_block(tx, agent, transport)? {
+        return Err(Error::RouteDisabled {
+            agent: agent.to_owned(),
+            transport,
+            reason: block.reason(),
+        });
+    }
+    if let Some(policy) = policy {
+        policy.check_task(agent, prompt)?;
+    }
+    let mut task = insert_task(tx, agent, prompt)?;
+    if let Some(room_id) = options.room_id {
+        rooms::assign(tx, &mut task, room_id)?;
+    }
+    if let Some(source_id) = options.source_task_id {
+        sources::assign(tx, &mut task, source_id)?;
+    }
+    if let Some(key) = options.idempotency_key {
+        idempotency::assign(tx, &task.id, key)?;
+    }
+    if let Some(policy) = policy {
+        tx.execute(
+            "INSERT INTO inbox(task_id,deadline,max_claims) VALUES(?1,?2,?3)",
+            params![
+                task.id,
+                task.created_ms + i64::from(policy.expire_secs) * 1000,
+                policy.max_claims
+            ],
+        )?;
+    }
+    Ok(task)
+}
+
 fn insert_task(conn: &Connection, agent: &str, prompt: &str) -> Result<Task> {
     let now = now_ms();
     let task = Task {
@@ -566,6 +591,7 @@ fn event_from_row(row: &Row<'_>) -> rusqlite::Result<Event> {
         room,
         source,
         is_result: row.get(10)?,
+        automatic: row.get(11)?,
     })
 }
 
@@ -613,6 +639,8 @@ sql_text_enum!(EventKind);
 sql_text_enum!(ApprovalKind);
 sql_text_enum!(ApprovalState);
 sql_text_enum!(Transport);
+sql_text_enum!(RunStop);
+sql_text_enum!(Language);
 
 #[cfg(test)]
 mod tests {

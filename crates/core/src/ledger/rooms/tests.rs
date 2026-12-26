@@ -410,6 +410,7 @@ fn an_archived_room_changes_only_in_a_request_that_restores_it() {
         name: name.map(str::to_owned),
         agents: agents.map(strings),
         archived,
+        ..Default::default()
     };
     for archived in [None, Some(true)] {
         for (name, agents) in [

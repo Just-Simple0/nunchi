@@ -9,6 +9,7 @@ mod limits;
 mod now;
 mod pages;
 mod pass;
+mod relay;
 mod requests;
 mod resend;
 mod rooms;

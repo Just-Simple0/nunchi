@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::room::RoomRef;
+use crate::run::StartRun;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,6 +95,8 @@ pub struct AskOptions<'a> {
     pub room_id: Option<&'a str>,
     /// The completed task whose reply the prompt passes on; it has to be in the same room.
     pub source_task_id: Option<&'a str>,
+    /// Pass the replies on from here by the room's order; the agent has to be its first.
+    pub run: Option<&'a StartRun>,
 }
 
 /// The answer to a request for a task.
@@ -301,6 +304,9 @@ pub struct Event {
     /// This is the reply its completed task stored as the result, not a later one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_result: bool,
+    /// Its task was made by the daemon to pass on a reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub automatic: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -22,6 +22,7 @@ use super::{
     state_badge, time, transport_label, unavailable,
 };
 use crate::data::{self, Unavailable};
+use crate::send::{Press, issue_shown};
 use crate::{App, Lang};
 use axum::Extension;
 
@@ -142,7 +143,10 @@ pub(crate) async fn room_page(
             .as_ref()
             .map_or(lang.t("방", "Room"), |room| &room.name),
         part,
-        to: To::Room(&query.id),
+        to: match &room {
+            Some(room) if room.relay.automatic => To::Relay(room),
+            _ => To::Room(&query.id),
+        },
         agents,
     };
     conversation.show(lang, &app, log).await
@@ -173,11 +177,11 @@ impl Conversation<'_> {
         let navigation = navigation(lang, app, self.section).await;
         // Only now that the daemon has answered everything: a page that keeps asking a silent
         // daemon must not push out the forms this server still has to recognise.
-        let form = app
-            .forms
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .issue();
+        let press = match self.to {
+            To::Relay(room) => Press::automatic(room, lang),
+            To::Any | To::Agent(_) | To::Room(_) => Press::default(),
+        };
+        let form = issue_shown(app, &press);
         let Ok(form) = form else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
@@ -270,6 +274,8 @@ async fn log(lang: Lang, app: &App, scope: Scope<'_>) -> Result<Html, Unavailabl
                 }
             }
         }
+        // Last, where the reader is: beside the newest messages and the composer.
+        @if let Scope::Room(room) = scope { (rooms::run::status(lang, app, room)) }
     })
 }
 
@@ -288,7 +294,14 @@ fn message(
     let (class, who, text) = match event.kind {
         EventKind::Submitted => (
             "mine",
-            format!("{} → {}", lang.t("나", "Me"), event.agent),
+            match event.automatic {
+                true => format!(
+                    "{} → {}",
+                    lang.t("자동으로 넘김", "Passed on automatically"),
+                    event.agent
+                ),
+                false => format!("{} → {}", lang.t("나", "Me"), event.agent),
+            },
             Some(&event.text),
         ),
         EventKind::Reply => ("theirs", event.agent.clone(), Some(&event.text)),
@@ -447,6 +460,7 @@ fn room_status(lang: Lang, base: &str, agents: &Agents, room: &Room) -> Html {
         .collect();
     html! {
         p class="route" {
+            @if room.relay.automatic { span class="badge" { (lang.t("자동으로 넘기기", "Automatic")) } }
             span { (lang.t("비서: ", "Assistants: ")) (room.agents.join(", ")) }
             @if room.archived_ms.is_none() {
                 a id="room-edit" href={ (base) "/room/edit?id=" (query_value(&room.id)) } { (lang.t("방 고치기", "Edit room")) }

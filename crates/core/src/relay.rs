@@ -1,11 +1,34 @@
 //! What an agent is told when another agent's reply is passed on to it.
 
+use serde::{Deserialize, Serialize};
+
 use crate::text::sanitize;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Longest text a user or the daemon sends for a reply, in characters.
+pub const MAX_CHARS: usize = 100_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Language {
     Ko,
     En,
+}
+
+impl Language {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Ko => "ko",
+            Self::En => "en",
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        match text {
+            "ko" => Some(Self::Ko),
+            "en" => Some(Self::En),
+            _ => None,
+        }
+    }
 }
 
 /// A reply on its way to other agents.

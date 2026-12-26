@@ -338,3 +338,29 @@ async fn an_empty_assistant_stores_nothing_from_all_chats_or_a_room() {
     }
     assert!(daemon.tasks().await.is_empty());
 }
+
+#[tokio::test]
+async fn an_answer_that_is_a_page_of_its_own_leads_back() {
+    let (_daemon, web) = trip(Lang::En).await;
+    let base = web.app.secrets.base.clone();
+    for (room, back) in [
+        (
+            Some("trip"),
+            format!("{base}/room?id=trip\">Back to the room"),
+        ),
+        (None, format!("{base}/chat\">Back to chat")),
+    ] {
+        for (prompt, scripted) in [("one", false), ("two", true), ("", false)] {
+            let (id, csrf) = (issue(&web), web.app.secrets.csrf.clone());
+            let mut fields = vec![("csrf", &*csrf), ("form", &*id), ("prompt", prompt)];
+            fields.extend(room.map(|room| ("room", room)));
+            fields.push(("agent", "helper"));
+            let mut request = web.post("/send", &fields);
+            if scripted {
+                request = request.header("hx-request", "true");
+            }
+            let answer = request.send().await.unwrap().text().await.unwrap();
+            assert_eq!(answer.contains(&back), !scripted, "{answer}");
+        }
+    }
+}

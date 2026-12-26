@@ -30,6 +30,7 @@ pub const HOSTILE: &str = r#"<script>alert(1)</script>"'><img src=x onerror=aler
 struct Fake {
     id: &'static str,
     inbox: bool,
+    sent: mpsc::UnboundedSender<String>,
 }
 
 #[async_trait]
@@ -63,7 +64,9 @@ impl Provider for Fake {
         })
     }
 
-    async fn send(&self, _: OutboundTask, _: EventSink) -> Result<(), ProviderError> {
+    async fn send(&self, task: OutboundTask, _: EventSink) -> Result<(), ProviderError> {
+        // Nobody listens once the test is over.
+        let _ = self.sent.send(task.id);
         Ok(())
     }
 }
@@ -72,6 +75,8 @@ pub struct Daemon {
     home: tempfile::TempDir,
     stop: Option<oneshot::Sender<()>>,
     run: Option<JoinHandle<()>>,
+    /// The tasks that reached an agent other than `mailbox`.
+    pub sent: mpsc::UnboundedReceiver<String>,
 }
 
 impl Daemon {
@@ -80,6 +85,7 @@ impl Daemon {
             home: tempfile::tempdir().unwrap(),
             stop: None,
             run: None,
+            sent: mpsc::unbounded_channel().1,
         };
         daemon.restart().await;
         daemon
@@ -87,19 +93,16 @@ impl Daemon {
 
     pub async fn restart(&mut self) {
         let ledger = Ledger::open(&self.home.path().join("ledger.db")).unwrap();
-        let providers: Vec<Arc<dyn Provider>> = vec![
-            Arc::new(Fake {
-                id: "helper",
-                inbox: false,
-            }),
-            Arc::new(Fake {
-                id: "mailbox",
-                inbox: true,
-            }),
-            Arc::new(Fake {
-                id: HOSTILE,
-                inbox: false,
-            }),
+        let (sender, sent) = mpsc::unbounded_channel();
+        self.sent = sent;
+        let agent = |id, inbox| -> Arc<dyn Provider> {
+            let sent = sender.clone();
+            Arc::new(Fake { id, inbox, sent })
+        };
+        let providers = vec![
+            agent("helper", false),
+            agent("mailbox", true),
+            agent(HOSTILE, false),
         ];
         let hub = Arc::new(Hub::new(ledger, providers).unwrap());
         let server = Server::bind(&self.socket()).await.unwrap();
