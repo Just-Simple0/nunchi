@@ -78,6 +78,11 @@ fn run_in(ledger: &Ledger, room: &str) -> Run {
     page.rooms.remove(0).run.unwrap()
 }
 
+fn count(ledger: &Ledger) -> u32 {
+    let sql = "SELECT count(*) FROM tasks";
+    ledger.lock().query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
 fn claim(ledger: &Ledger, task: &Task, lease_secs: u32) -> Result<String> {
     let policy = Policy {
         lease_secs,
@@ -107,139 +112,117 @@ fn reply(ledger: &Ledger, task: &Task, lease: &str, is_final: bool) -> Result<Ou
 fn pass(ledger: &Ledger) -> Option<Task> {
     let due = run(ledger).id;
     let next = ledger.next_receiver(&due).unwrap().unwrap();
-    assert_eq!(next, "b");
     let routes = [(next, ROUTE)].into();
     ledger.hand_over(&due, &routes, |_, _| false).unwrap()
 }
 
-/// What fails, after the first claim.
-type Lose = fn(&Ledger, &Task, &str);
+fn progress(ledger: &Ledger, task: &Task) -> Result<()> {
+    let event = ProviderEvent::Progress("x".into());
+    ledger.record(&task.id, &event).map(drop)
+}
+
+fn noted(ledger: &Ledger) -> Vec<String> {
+    ledger.lost.ids().keys().cloned().collect()
+}
 
 #[test]
-fn whatever_event_is_lost_the_reply_after_it_is_stored_and_not_passed_on() {
-    let ways: [(&str, u32, Lose); 5] = [
-        ("nothing", 600, |_, _, _| {}),
-        ("adapter", 600, |ledger, task, _| {
-            let event = ProviderEvent::Progress("x".into());
-            ledger.record(&task.id, &event).unwrap_err();
-        }),
-        ("progress", 600, |ledger, task, lease| {
-            reply(ledger, task, lease, false).unwrap_err();
-        }),
-        ("reply", 600, |ledger, task, lease| {
-            reply(ledger, task, lease, true).unwrap_err();
-        }),
-        ("expiry", 0, |ledger, _, _| {
-            ledger.sweep().unwrap_err();
-        }),
-    ];
+fn after_a_lost_event_the_reply_is_stored_and_not_passed_on() {
     // The event itself cannot be written, or the write cannot even begin.
-    for (busy, (name, lease_secs, lose)) in [false, true]
-        .into_iter()
-        .flat_map(|busy| ways.map(|way| (busy, way)))
-    {
+    for (refuse, allow) in [
+        (NO_EVENT, "DROP TRIGGER no_event"),
+        ("BEGIN IMMEDIATE", "ROLLBACK"),
+        ("SELECT 1", "SELECT 1"),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let (ledger, db, task) = begin(&dir.path().join("ledger.db"));
-        let mut lease = claim(&ledger, &task, lease_secs).unwrap();
-        let (refuse, allow) = match busy {
-            true => ("BEGIN IMMEDIATE", "ROLLBACK"),
-            false => (NO_EVENT, "DROP TRIGGER no_event"),
-        };
         db.execute_batch(refuse).unwrap();
-        lose(&ledger, &task, &lease);
+        let lost = progress(&ledger, &task).is_err();
         db.execute_batch(allow).unwrap();
-        if name == "expiry" {
-            assert!(ledger.sweep().unwrap());
-            lease = claim(&ledger, &task, 600).unwrap();
-        }
-        let stored = reply(&ledger, &task, &lease, true).unwrap();
-        assert!(matches!(
-            stored,
-            Outcome::Replied {
-                state: TaskState::Completed,
-                replayed: false
-            }
-        ));
-        let lost = name != "nothing";
-        assert_eq!(ledger.due_runs().unwrap().is_empty(), lost, "{name} {busy}");
-        assert_eq!(pass(&ledger).is_none(), lost, "{name} {busy}");
+        assert_eq!(lost, refuse != "SELECT 1");
+        let reply = ProviderEvent::Reply("answer".into());
+        let stored = ledger.record(&task.id, &reply).unwrap();
+        assert_eq!(stored.state, TaskState::Completed);
+        assert_eq!(ledger.due_runs().unwrap().is_empty(), lost, "{refuse}");
+        assert_eq!(pass(&ledger).is_none(), lost, "{refuse}");
         let why = lost.then_some(RunStop::Unknown);
-        assert_eq!(run(&ledger).stop, why, "{name} {busy}");
+        assert_eq!(run(&ledger).stop, why, "{refuse}");
     }
 }
 
-/// What goes on while no event of room `s` can be stored, or nothing at all.
-type Request = fn(&Ledger, &Task, &str) -> Result<Outcome>;
+#[test]
+fn a_reply_refused_by_another_rooms_expiry_is_repeated_and_passed_on_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ledger, db, task) = begin(&dir.path().join("ledger.db"));
+    let lease = claim(&ledger, &task, 600).unwrap();
+    let expiring = begin_in(&ledger, "s");
+    claim(&ledger, &expiring, 0).unwrap();
+    let only = format!("ON events WHEN NEW.task_id = '{}'", expiring.id);
+    db.execute_batch(&NO_EVENT.replace("ON events", &only))
+        .unwrap();
+    for is_final in [false, true] {
+        assert!(reply(&ledger, &task, &lease, is_final).is_err());
+    }
+    assert!(claim(&ledger, &expiring, 600).is_err());
+    assert!(ledger.sweep().is_err());
+    // Nothing was stored and nothing is lost.
+    assert_eq!(noted(&ledger), [""; 0]);
+    assert!(ledger.due_runs().unwrap().is_empty());
+    let open = ledger.task(&task.id).unwrap().unwrap();
+    assert_eq!((open.state, count(&ledger)), (TaskState::Working, 2));
+
+    db.execute_batch("DROP TRIGGER no_event").unwrap();
+    for replayed in [false, true] {
+        let answered = reply(&ledger, &task, &lease, true).unwrap();
+        let Outcome::Replied {
+            state: TaskState::Completed,
+            replayed: again,
+        } = answered
+        else {
+            panic!("{answered:?}");
+        };
+        assert_eq!((again, pass(&ledger).is_some()), (replayed, !replayed));
+    }
+    assert_eq!((run(&ledger).stop, run(&ledger).step), (None, 1));
+    assert_eq!(count(&ledger), 3);
+    // The other one was expired by the first request that could, and can be fetched again.
+    assert_eq!(run_in(&ledger, "s").stop, None);
+    claim(&ledger, &expiring, 600).unwrap();
+}
 
 #[test]
-fn a_request_that_would_not_have_stored_anything_loses_nothing() {
-    let requests: [(&str, bool, Request); 6] = [
-        ("replayed", false, |ledger, task, lease| {
-            reply(ledger, task, lease, false)
-        }),
-        ("refused", false, |ledger, task, _| {
-            reply(ledger, task, "another lease", true)
-        }),
-        ("foreign", false, |ledger, task, lease| {
-            let answer = Answer {
-                text: "answer".into(),
-                is_final: true,
-                idempotency_key: "k".into(),
-            };
-            let action = Action::Reply {
-                id: task.id.clone(),
-                lease: Some(lease.into()),
-                answer,
-            };
-            Ok(ledger.inbox("b", POLICY, action)?.0)
-        }),
-        ("claimed again", false, |ledger, task, _| {
-            Ok(ledger.inbox("a", POLICY, Action::Claim(task.id.clone()))?.0)
-        }),
-        ("read", false, |ledger, task, _| {
-            Ok(ledger.inbox("a", POLICY, Action::Get(task.id.clone()))?.0)
-        }),
-        ("new", true, |ledger, task, lease| {
-            reply(ledger, task, lease, true)
-        }),
-    ];
-    for (busy, (name, loses, request)) in [false, true]
-        .into_iter()
-        .flat_map(|busy| requests.map(|request| (busy, request)))
-    {
-        let dir = tempfile::tempdir().unwrap();
-        let (ledger, db, task) = begin(&dir.path().join("ledger.db"));
-        let lease = claim(&ledger, &task, 600).unwrap();
-        reply(&ledger, &task, &lease, false).unwrap();
-        let expiring = begin_in(&ledger, "s");
-        claim(&ledger, &expiring, 0).unwrap();
-        db.execute_batch(match busy {
-            true => "BEGIN IMMEDIATE",
-            false => NO_EVENT,
-        })
+fn an_expiry_that_was_refused_comes_before_the_next_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ledger, db, task) = begin(&dir.path().join("ledger.db"));
+    let lease = claim(&ledger, &task, 600).unwrap();
+    // The last lease there is runs out.
+    ledger
+        .lock()
+        .execute("UPDATE inbox SET deadline = 0, claims = max_claims", [])
         .unwrap();
-        assert!(request(&ledger, &task, &lease).is_err(), "{name} {busy}");
-        let noted: Vec<String> = ledger.lost.ids().keys().cloned().collect();
-        let mut expected = vec![expiring.id];
-        expected.extend(loses.then(|| task.id.clone()));
-        expected.sort();
-        assert_eq!(noted, expected, "{name} {busy}");
-    }
+    db.execute_batch(NO_EVENT).unwrap();
+    assert!(reply(&ledger, &task, &lease, true).is_err());
+    assert_eq!((noted(&ledger), run(&ledger).stop), (vec![], None));
+    db.execute_batch("DROP TRIGGER no_event").unwrap();
+    let late = reply(&ledger, &task, &lease, true).unwrap();
+    assert!(matches!(late, Outcome::Conflict), "{late:?}");
+    let failed = ledger.task(&task.id).unwrap().unwrap();
+    assert_eq!((failed.state, failed.result), (TaskState::Failed, None));
+    assert_eq!(run(&ledger).stop, Some(RunStop::Failed));
+    assert_eq!((pass(&ledger), count(&ledger)), (None, 1));
 }
 
 #[test]
 fn an_event_after_the_end_of_its_task_is_no_loss() {
     let dir = tempfile::tempdir().unwrap();
     let (ledger, db, task) = begin(&dir.path().join("ledger.db"));
-    let lease = claim(&ledger, &task, 600).unwrap();
-    reply(&ledger, &task, &lease, true).unwrap();
+    let reply = ProviderEvent::Reply("answer".into());
+    ledger.record(&task.id, &reply).unwrap();
     let second = pass(&ledger).unwrap();
     db.execute_batch(NO_EVENT).unwrap();
-    let late = ProviderEvent::Progress("late".into());
-    ledger.record(&task.id, &late).unwrap_err();
-    assert!(ledger.lost.ids().is_empty());
-    ledger.record(&second.id, &late).unwrap_err();
-    assert!(ledger.lost.ids().contains_key(&second.id));
+    progress(&ledger, &task).unwrap_err();
+    assert_eq!(noted(&ledger), [""; 0]);
+    progress(&ledger, &second).unwrap_err();
+    assert_eq!(noted(&ledger), [second.id]);
 }
 
 #[test]
@@ -249,7 +232,7 @@ fn a_run_that_cannot_be_ended_keeps_no_other_from_ending() {
     let other = begin_in(&ledger, "s");
     db.execute_batch(NO_EVENT).unwrap();
     for task in [&first, &other] {
-        claim(&ledger, task, 600).unwrap_err();
+        progress(&ledger, task).unwrap_err();
     }
     db.execute_batch("DROP TRIGGER no_event").unwrap();
     db.execute_batch(NO_END).unwrap();
@@ -258,8 +241,7 @@ fn a_run_that_cannot_be_ended_keeps_no_other_from_ending() {
     assert_eq!(run_in(&ledger, "s").stop, Some(RunStop::Unknown));
     ask(&ledger, "s").unwrap();
     // Only the first is left to try again, and its room goes on refusing.
-    let left: Vec<String> = ledger.lost.ids().keys().cloned().collect();
-    assert_eq!((run(&ledger).stop, left), (None, vec![first.id]));
+    assert_eq!((run(&ledger).stop, noted(&ledger)), (None, vec![first.id]));
     assert!(matches!(ask(&ledger, "r"), Err(Error::RunActive)));
     db.execute_batch("DROP TRIGGER no_end").unwrap();
     assert!(matches!(ledger.settle_lost(), (true, Ok(()))));
@@ -270,18 +252,22 @@ fn a_run_that_cannot_be_ended_keeps_no_other_from_ending() {
 
 #[test]
 fn a_task_that_was_fetched_meanwhile_is_not_failed_as_unsent() {
-    let dir = tempfile::tempdir().unwrap();
-    let (ledger, db, task) = begin(&dir.path().join("ledger.db"));
-    db.execute_batch(NO_EVENT).unwrap();
-    ledger.fail_unsent(&task.id, "not sent").unwrap_err();
-    db.execute_batch("DROP TRIGGER no_event").unwrap();
-    claim(&ledger, &task, 600).unwrap();
-    assert!(matches!(ledger.settle_lost(), (true, Ok(()))));
-    let state = ledger.task(&task.id).unwrap().unwrap().state;
-    assert_eq!(
-        (state, run(&ledger).stop),
-        (TaskState::Working, Some(RunStop::Unknown))
-    );
+    // It is still being worked on, or its lease has run out and it can be fetched again.
+    for (lease_secs, state) in [(600, TaskState::Working), (0, TaskState::Submitted)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (ledger, db, task) = begin(&dir.path().join("ledger.db"));
+        db.execute_batch(NO_EVENT).unwrap();
+        ledger.fail_unsent(&task.id, "not sent").unwrap_err();
+        db.execute_batch("DROP TRIGGER no_event").unwrap();
+        claim(&ledger, &task, lease_secs).unwrap();
+        ledger.sweep().unwrap();
+        assert!(matches!(ledger.settle_lost(), (true, Ok(()))));
+        assert_eq!(ledger.task(&task.id).unwrap().unwrap().state, state);
+        assert_eq!(run(&ledger).stop, Some(RunStop::Unknown));
+        if state == TaskState::Submitted {
+            claim(&ledger, &task, 600).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -289,12 +275,12 @@ fn a_restart_before_the_stop_is_stored_ends_the_run_too() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("ledger.db");
     let (ledger, db, task) = begin(&path);
-    let lease = claim(&ledger, &task, 600).unwrap();
     db.execute_batch(NO_EVENT).unwrap();
     db.execute_batch(NO_END).unwrap();
-    reply(&ledger, &task, &lease, false).unwrap_err();
+    progress(&ledger, &task).unwrap_err();
     db.execute_batch("DROP TRIGGER no_event").unwrap();
-    reply(&ledger, &task, &lease, true).unwrap();
+    let reply = ProviderEvent::Reply("answer".into());
+    ledger.record(&task.id, &reply).unwrap();
     for _ in 0..2 {
         assert!(ledger.settle_lost().1.is_err());
         assert!(ledger.due_runs().unwrap().is_empty());
@@ -317,11 +303,8 @@ fn a_restart_before_the_stop_is_stored_ends_the_run_too() {
 fn a_write_that_panics_counts_as_lost() {
     let dir = tempfile::tempdir().unwrap();
     let (ledger, _db, task) = begin(&dir.path().join("ledger.db"));
-    let write = AssertUnwindSafe(|| {
-        let conn = ledger.lock();
-        let loses = |_: &Connection| Some(task.id.clone());
-        ledger.recording(&conn, loses, |_| -> Result<()> { panic!("broken") })
-    });
+    let write =
+        AssertUnwindSafe(|| ledger.recording(&task.id, |_| -> Result<()> { panic!("broken") }));
     assert!(catch_unwind(write).is_err());
     assert!(ledger.lost.ids().contains_key(&task.id));
     // The transaction is over, too.

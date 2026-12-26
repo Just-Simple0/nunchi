@@ -56,7 +56,7 @@ fn requeued_tasks_expire_once_unless_reclaimed_before_the_new_deadline() {
         };
         let Outcome::Claimed {
             lease_expires_at, ..
-        } = queue.run("a", &Action::Claim(id.into())).unwrap()
+        } = queue.run("a", Action::Claim(id.into())).unwrap()
         else {
             panic!("expected claim")
         };

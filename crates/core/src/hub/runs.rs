@@ -17,9 +17,9 @@ use crate::{Error, Result};
 const RETRY: Duration = Duration::from_secs(1);
 
 impl Hub {
-    /// Passes on every reply that is due, whenever something was recorded, until the hub stops.
-    /// A run that cannot go on is ended instead, like one that lost an event. While that
-    /// cannot be stored, it is tried once in a while, whatever else is recorded.
+    /// Passes on every reply that is due, whenever something was recorded or lost, until the
+    /// hub stops. A run that cannot go on is ended instead, like one that lost an event. While
+    /// that cannot be stored, it is tried once in a while, whatever else is recorded.
     pub(crate) async fn run_relays(self: Arc<Self>) {
         let mut changes = self.changed.subscribe();
         let mut looking = Outage::of("looking for replies to pass on");
@@ -75,6 +75,7 @@ impl Hub {
             };
             tokio::select! {
                 changed = changes.changed() => if changed.is_err() { return },
+                () = self.ledger.lost() => {}
                 () = retry => {}
             }
         }

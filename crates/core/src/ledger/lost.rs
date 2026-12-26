@@ -1,43 +1,67 @@
-//! What the ledger could not take: events, whose run must not go on without them, and failures
-//! of tasks that were never sent.
+//! What the ledger could not take from adapters: events, whose run must not go on without them,
+//! and failures of tasks that were never sent.
 //!
-//! A lost event may have been the reason to stop, so its run never passes a reply on again.
-//! Every write of an event goes through [`Ledger::recording`], which notes a lost one before it
-//! lets go of the connection. [`Ledger::hand_over`] looks here while it holds the connection,
-//! so none fits between.
+//! An adapter reports an event once. A lost one may have been the reason to stop, so its run
+//! never passes a reply on again. [`Ledger::recording`] notes it before it lets go of the
+//! connection, and [`Ledger::hand_over`] looks here while it holds the connection, so none
+//! fits between.
 //!
 //! An event that never got as far as a write is noted without the connection: when the queue
 //! is full, when its sender gave up waiting, or when the recorder died. That is early enough.
-//! What its agent reports afterwards is queued after the note, so the note is there before the
-//! reply is stored, and only a stored reply is passed on. A reply that was queued before is
+//! What the same sink reports afterwards is queued after the note, so the note is there before
+//! the reply is stored, and only a stored reply is passed on. A reply that was queued before is
 //! stored first, and after it the lost event would only have been logged: such a note comes
-//! too late to matter, or ends a run that could have gone on.
+//! too late to matter, or ends a run that could have gone on. Two clones of a sink have no
+//! order between them, so either one may count as the first.
+//!
+//! The inbox needs none of this, as it never records an approval or a choice. If a request
+//! cannot be stored, all of it is rolled back and its agent gets an error and can repeat it
+//! with the same key. If an expiry cannot be stored, the state and the deadline stay, and the
+//! next request or sweep does it again, before anything else in the same transaction. Either
+//! way no reply was stored, so there is nothing to pass on.
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, TransactionBehavior, params};
+use tokio::sync::Notify;
 
-use super::{Ledger, load_task, now_ms};
+use super::{Ledger, inbox, load_task, now_ms};
 use crate::model::TaskState;
 use crate::provider::ProviderEvent;
 use crate::run::RunStop;
 use crate::{Error, Result};
 
-/// By the id of a task, or of a run that could not go on: why the task was not sent, if its
-/// failure still has to be stored. Lock order: the connection, then this.
 #[derive(Default)]
-pub(super) struct Lost(Mutex<BTreeMap<String, Option<String>>>);
+pub(super) struct Lost {
+    /// By the id of a task, or of a run that could not go on: why the task was not sent, if
+    /// its failure still has to be stored. Lock order: the connection, then this.
+    ids: Mutex<BTreeMap<String, Option<String>>>,
+    /// Told of every new one.
+    noted: Notify,
+}
 
 impl Lost {
     fn ids(&self) -> MutexGuard<'_, BTreeMap<String, Option<String>>> {
-        self.0.lock().unwrap_or_else(|err| err.into_inner())
+        self.ids.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    fn note(&self, id: &str, unsent: Option<String>) {
+        let mut ids = self.ids();
+        let known = ids.contains_key(id);
+        if !known || unsent.is_some() {
+            ids.insert(id.to_owned(), unsent);
+        }
+        if !known {
+            self.noted.notify_one();
+        }
     }
 }
 
-/// Whether an event of this task can still change something. When in doubt, it can.
-pub(super) fn is_open(conn: &Connection, task_id: &str) -> bool {
+/// Whether an event of this task can still change something: after its end they are only
+/// logged. When in doubt, it can.
+fn is_open(conn: &Connection, task_id: &str) -> bool {
     load_task(conn, task_id).map_or(true, |task| {
         task.is_some_and(|task| !task.state.is_terminal())
     })
@@ -47,41 +71,44 @@ impl Ledger {
     /// From here on the run with this id, or the run of the task with this id, makes no
     /// further task. [`Ledger::settle_lost`] stores that.
     pub(crate) fn lose(&self, id: &str) {
-        self.lost.ids().entry(id.to_owned()).or_default();
+        self.lost.note(id, None);
     }
 
-    /// Makes one write in a transaction of its own. When it fails or panics, `loses` names the
-    /// task that lost an event by it, going by what is stored then.
+    /// Returns once something was lost, also if that was before the call.
+    pub(crate) async fn lost(&self) {
+        self.lost.noted.notified().await;
+    }
+
+    /// Stores an event of this task in a transaction of its own. When that fails or panics,
+    /// the event is lost.
     pub(super) fn recording<T>(
         &self,
-        conn: &Connection,
-        loses: impl FnOnce(&Connection) -> Option<String>,
+        task_id: &str,
         write: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
+        let mut conn = self.lock();
         let done = catch_unwind(AssertUnwindSafe(|| {
             // Taking the write lock first waits for another connection's write. Only a read
             // that turned into a write would be refused instead.
-            let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let written = write(&tx)?;
             tx.commit()?;
             Ok(written)
         }));
-        if !matches!(done, Ok(Ok(_)))
-            && let Some(id) = loses(conn)
-        {
-            self.lose(&id);
+        if !matches!(done, Ok(Ok(_))) && is_open(&conn, task_id) {
+            self.lose(task_id);
         }
         done.unwrap_or_else(|panic| resume_unwind(panic))
     }
 
     /// Fails a task that certainly was not sent. If that cannot be stored,
-    /// [`Ledger::settle_lost`] tries again. One that its agent fetched meanwhile goes on.
+    /// [`Ledger::settle_lost`] tries again. One that its agent has fetched meanwhile is left to
+    /// the rules of the inbox.
     pub(crate) fn fail_unsent(&self, task_id: &str, reason: &str) -> Result<()> {
-        let conn = self.lock();
-        let loses = |conn: &Connection| is_open(conn, task_id).then(|| task_id.to_owned());
-        let failed = self.recording(&conn, loses, |tx| {
+        let failed = self.recording(task_id, |tx| {
             if let Some(task) = load_task(tx, task_id)?
                 && task.state == TaskState::Submitted
+                && !inbox::was_claimed(tx, task_id)?
             {
                 let failure = ProviderEvent::Failed(reason.to_owned());
                 Self::append(tx, task, &failure, now_ms())?;
@@ -89,8 +116,7 @@ impl Ledger {
             Ok(())
         });
         if failed.is_err() {
-            let reason = Some(reason.to_owned());
-            self.lost.ids().insert(task_id.to_owned(), reason);
+            self.lost.note(task_id, Some(reason.to_owned()));
         }
         failed
     }
@@ -155,7 +181,7 @@ impl Ledger {
     }
 }
 
-pub(super) fn is_busy(err: &Error) -> bool {
+fn is_busy(err: &Error) -> bool {
     matches!(err, Error::Ledger(err) if err.sqlite_error_code() == Some(ErrorCode::DatabaseBusy))
 }
 

@@ -133,7 +133,7 @@ fn progress_renews_lease_and_old_holder_cannot_answer_after_reclaim() {
         .submit("a", (Transport::Official, Some(POLICY)), "test")
         .unwrap();
     let id = &task.id;
-    let at = |offset, action: Action| {
+    let at = |offset, action| {
         let conn = ledger.lock();
         let now = task.created_ms + offset;
         ledger.expire(&conn, now).unwrap();
@@ -142,7 +142,7 @@ fn progress_renews_lease_and_old_holder_cannot_answer_after_reclaim() {
             policy: POLICY,
             now,
         }
-        .run("a", &action)
+        .run("a", action)
         .unwrap()
     };
     let Outcome::Claimed { lease, .. } = at(0, Action::Claim(id.clone())) else {

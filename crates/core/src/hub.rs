@@ -359,12 +359,11 @@ impl Hub {
         self.ledger
             .blocking(move |ledger| {
                 let _admission = admission;
-                let done = ledger.inbox(&agent, policy, action);
-                // An event that was not stored ends the run of its task.
-                if !matches!(done, Ok((_, false))) {
+                let (result, updated) = ledger.inbox(&agent, policy, action)?;
+                if updated {
                     notify(&changed);
                 }
-                Ok(done?.0)
+                Ok(result)
             })
             .await
     }
@@ -390,11 +389,7 @@ impl Hub {
                         notify(&self.changed);
                     }
                 }
-                Err(err) => {
-                    sweeping.failed(&err);
-                    // An event that was not stored ends the run of its task.
-                    notify(&self.changed);
-                }
+                Err(err) => sweeping.failed(&err),
             }
         }
     }
@@ -575,7 +570,6 @@ impl Drop for Recorder {
     fn drop(&mut self) {
         if std::thread::panicking() {
             self.ledger.lose(&self.task_id);
-            notify(&self.changed);
         }
     }
 }
@@ -596,11 +590,12 @@ impl Recorder {
                 ledger.record_with_state(&task_id, &event, state)
             })
             .await;
-        if let Err(err) = &recorded {
-            tracing::error!(task_id = %self.task_id, %err, "could not record agent event");
+        match &recorded {
+            Ok(_) => notify(&self.changed),
+            Err(err) => {
+                tracing::error!(task_id = %self.task_id, %err, "could not record agent event")
+            }
         }
-        // Also then: the run of the task has to end.
-        notify(&self.changed);
         if let Some(done) = done {
             // A cancelled adapter no longer listens.
             let _ = done.send(recorded.map(|_| ()));

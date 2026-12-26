@@ -15,7 +15,8 @@ use crate::inbox::{Action, Answer, Outcome, Policy};
 use crate::ipc::{Client, Server};
 use crate::ledger::Ledger;
 use crate::model::{
-    ApprovalKind, AskOptions, Capabilities, Delivery, Task, TaskQuery, TaskState, Transport,
+    ApprovalKind, AskOptions, Capabilities, Delivery, HistoryQuery, Task, TaskQuery, TaskState,
+    Transport,
 };
 use crate::provider::{
     ApprovalRequest, EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, QUEUE,
@@ -563,14 +564,7 @@ async fn a_stop_that_cannot_be_stored_is_tried_again_without_any_news() {
     let logs = Logs::start();
     lose(&db, &sink, ProviderEvent::Progress("x".into())).await;
     // The first try fails. Whatever news there was cannot bring the next one forward.
-    timeout(LIMIT, async {
-        while logs.with(SETTLING).is_empty() {
-            tokio::task::yield_now().await;
-            daemon.hub.ledger.idle().await;
-        }
-    })
-    .await
-    .unwrap();
+    timeout(LIMIT, logs.wait_for(SETTLING)).await.unwrap();
     db.execute_batch("DROP TRIGGER no_end").unwrap();
     assert_eq!(daemon.ended("r").await, RunStop::Unknown);
     assert_eq!(daemon.count().await, 1);
@@ -717,9 +711,7 @@ async fn other_news_makes_no_more_tries_questions_or_log_lines() {
     db.execute_batch("DROP TRIGGER no_end").unwrap();
     assert_eq!(daemon.ended("r").await, RunStop::Unknown);
     // The last try is noted after it has woken the test.
-    while logs.with("works again").is_empty() {
-        tokio::task::yield_now().await;
-    }
+    timeout(LIMIT, logs.wait_for("works again")).await.unwrap();
     let seconds = begun.elapsed().as_secs();
     assert_eq!(daemon.asks.load(Ordering::Relaxed), asks);
     let settling = logs.with(SETTLING);
@@ -754,6 +746,41 @@ async fn an_event_whose_sender_gave_up_waiting_for_the_queue_is_lost() {
     sink.emit_with_state(reply, "cursor", "1").await.unwrap();
     assert_eq!(daemon.ended("r").await, RunStop::Unknown);
     assert_eq!(daemon.count().await, 1);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn an_event_dropped_when_all_others_are_recorded_ends_the_run_at_once() {
+    let mut daemon = start().await;
+    let first = daemon.begin("r", ["a", "b"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    for n in 1..=QUEUE {
+        sink.emit(ProviderEvent::Progress(n.to_string())).unwrap();
+    }
+    let asked = sink.emit_with_state(approval(ApprovalKind::Card), "cursor", "1");
+    let mut asked = Box::pin(asked);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(asked.as_mut().poll(&mut context).is_pending());
+    let newest = HistoryQuery {
+        task_id: Some(first.id),
+        limit: 1,
+        ..Default::default()
+    };
+    let mut changes = daemon.hub.changed.subscribe();
+    timeout(LIMIT, async {
+        while daemon.hub.history(&newest).await.unwrap()[0].text != QUEUE.to_string() {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    // Enough for the hub to be done with that last news, so that only the loss can wake it.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+        daemon.hub.ledger.idle().await;
+    }
+    drop(asked);
+    assert_eq!(daemon.ended("r").await, RunStop::Unknown);
     daemon.stop().await;
 }
 

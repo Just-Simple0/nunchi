@@ -3,6 +3,7 @@
 use std::fmt::{Debug, Write};
 use std::sync::{Arc, Mutex};
 
+use tokio::sync::Notify;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::subscriber::DefaultGuard;
@@ -11,17 +12,29 @@ use tracing::{Event, Metadata, Subscriber};
 /// The lines logged on this thread while it lives.
 pub struct Logs {
     lines: Arc<Mutex<Vec<String>>>,
+    logged: Arc<Notify>,
     _guard: DefaultGuard,
 }
 
-struct Collector(Arc<Mutex<Vec<String>>>);
+struct Collector(Arc<Mutex<Vec<String>>>, Arc<Notify>);
 struct Line(String);
 
 impl Logs {
     pub fn start() -> Self {
-        let lines = Arc::default();
-        let _guard = tracing::subscriber::set_default(Collector(Arc::clone(&lines)));
-        Self { lines, _guard }
+        let (lines, logged) = (Arc::default(), Arc::default());
+        let collector = Collector(Arc::clone(&lines), Arc::clone(&logged));
+        Self {
+            lines,
+            logged,
+            _guard: tracing::subscriber::set_default(collector),
+        }
+    }
+
+    /// Returns once a line with this text was logged.
+    pub async fn wait_for(&self, text: &str) {
+        while self.with(text).is_empty() {
+            self.logged.notified().await;
+        }
     }
 
     pub fn with(&self, text: &str) -> Vec<String> {
@@ -50,6 +63,7 @@ impl Subscriber for Collector {
         let mut line = Line(String::new());
         event.record(&mut line);
         self.0.lock().unwrap().push(line.0);
+        self.1.notify_one();
     }
     fn enter(&self, _: &Id) {}
     fn exit(&self, _: &Id) {}
