@@ -193,7 +193,7 @@ main a {
 .notice.warn { background: var(--wait-bg); color: var(--wait); margin-top: var(--s2); }
 .notice code { overflow-wrap: anywhere; }
 /* Keep the last word of a warning with the rest of the sentence. */
-.notice:lang(en), #send-result:lang(en), .approval:lang(en) .hint { text-wrap: pretty; }
+.notice:lang(en), #agent-note:lang(en), #send-result:lang(en), .approval:lang(en) .hint { text-wrap: pretty; }
 #send-result:lang(en) a { white-space: nowrap; }
 .route { display: flex; flex-wrap: wrap; gap: var(--s2); align-items: center; margin: 0 0 var(--s3); color: var(--ink-soft); font-size: var(--text-s); }
 .route a { display: inline-flex; align-items: center; min-height: 1.5rem; }
@@ -201,7 +201,7 @@ main a {
 .hint.warn { color: var(--wait); }
 .error-text { color: var(--bad); }
 .warn-text { color: var(--wait); }
-[data-hasty], [data-no-agents] { display: block; }
+[data-hasty] { display: block; }
 /* Each ignored press draws the line anew, so it shows again. */
 [data-hasty] { animation: arrive 0.3s ease-out; }
 @keyframes arrive { from { opacity: 0; } }
@@ -314,10 +314,10 @@ button[data-offline] { cursor: not-allowed; }
 #composer label, .search label { font-size: var(--text-s); color: var(--ink-soft); }
 #composer label[for="prompt"] { align-self: start; padding-top: var(--s3); }
 .composer-foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); }
-#send-result { flex: 1; min-width: 0; font-size: var(--text-s); }
+.composer-said { flex: 1; min-width: 0; font-size: var(--text-s); }
 .shortcut { margin-left: auto; font-size: var(--text-s); color: var(--ink-soft); }
 /* A recorded error is long: it takes its own row above the button. */
-#send-result:has(.recorded) { flex-basis: 100%; }
+.composer-said:has(.recorded) { flex-basis: 100%; }
 .search { display: flex; align-items: center; gap: var(--s2); }
 .search input { flex: 1; }
 .search button { align-self: stretch; }
@@ -409,6 +409,8 @@ body.login { display: flex; flex-direction: column; }
   main { flex: 1; padding: var(--s4) var(--s4) 0; min-height: 0; }
   .messages li { max-width: 92%; }
   .meta a, .route a { min-height: var(--control); }
+  .facts { align-items: baseline; }
+  .facts a { display: inline-flex; align-items: center; min-height: var(--control); }
   .meta .room-link { line-height: var(--control); }
   /* Padding on an inline link makes it easy to press without spreading the lines apart. */
   #send-result a, .hint a { padding-block: calc((var(--control) - 1em) / 2); }

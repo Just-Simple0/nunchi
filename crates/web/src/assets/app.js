@@ -99,7 +99,8 @@ document.addEventListener("htmx:beforeSwap", ({ detail }) => {
   }
   if (!detail.shouldSwap) return;
   // An open select must not be rebuilt under the pointer.
-  const busy = target.tagName === "SELECT" && target.value && document.activeElement === target;
+  const busy = target.tagName === "SELECT" && document.activeElement === target &&
+    (target.value || target.hasAttribute("data-unpicked"));
   const next = normal(detail.serverResponse);
   if (busy || shown.get(target) === next) {
     detail.shouldSwap = false;
@@ -122,11 +123,16 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
     // Its second starts once it has been painted. A hidden tab paints nothing until it is
     // looked at, and a frozen one until it moves again.
     askedAt = Infinity;
-    requestAnimationFrame(() => requestAnimationFrame(() => (askedAt = performance.now())));
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (target.querySelector("[data-question]")) askedAt = performance.now();
+    }));
+    withdraw();
   }
-  if (target.tagName === "SELECT" && keep?.value) {
-    if ([...target.options].some((option) => option.value === keep.value)) {
+  if (target.id === "agent" && (keep?.value || target.hasAttribute("data-unpicked"))) {
+    if ([...target.options].some((option) => option.value && option.value === keep?.value)) {
       target.value = keep.value;
+    } else {
+      unpick(target, target.dataset.unpicked ?? "gone");
     }
   } else if (target.hasAttribute("data-stick") && keep) {
     if (keep.bottom) toBottom();
@@ -139,21 +145,56 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
   keep = null;
 });
 
-/** Keeps the send button shut while there is no agent to send to. */
+const anyAgent = (picker) => [...picker.options].some((option) => option.value);
+
+/** Leaves no agent chosen until the reader picks one, so none is ever chosen for them. */
+function unpick(picker, why) {
+  picker.dataset.unpicked = why;
+  if (anyAgent(picker) && !picker.querySelector("[data-placeholder]")) {
+    const option = document.createElement("option");
+    option.value = "";
+    option.disabled = true;
+    option.dataset.placeholder = "";
+    option.textContent = t("비서를 골라", "Choose an assistant");
+    picker.prepend(option);
+    // The picker is `required`, so the browser does not submit the form like this either.
+    picker.value = "";
+  }
+  withdraw();
+}
+
+/** Keeps the send button shut while no agent is chosen, and says why. */
 function gate(picker) {
   const button = picker.form.querySelector("button");
   if (button.hasAttribute("data-offline")) return;
-  button.disabled = ![...picker.options].some((option) => option.value);
-  const said = document.querySelector("#send-result [data-no-agents]");
-  if (button.disabled && !said) {
-    // Added below what is there: a question must still be read when the agents are back.
-    const text = line(t("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings."), "warn-text");
-    text.dataset.noAgents = "";
-    document.getElementById("send-result").append(text);
-  } else if (!button.disabled && said) {
-    said.remove();
-  }
+  const why = anyAgent(picker) ? picker.dataset.unpicked : "none";
+  button.disabled = Boolean(why);
+  const said = {
+    none: t("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings."),
+    gone: t("고른 비서가 목록에서 빠졌어. 받을 비서를 다시_골라.", "The assistant you chose is no longer available here. Choose one again."),
+    restored: t("적던 글을 되살렸어. 받을 비서를 다시_골라.", "Your draft was restored. Choose an assistant again."),
+  }[why] ?? "";
+  const note = document.getElementById("agent-note");
+  // The same words are not written again, so they are read out once.
+  if (note.textContent !== bound(said)) note.textContent = bound(said);
 }
+
+document.addEventListener("change", ({ target }) => {
+  if (target.id !== "agent") return;
+  delete target.dataset.unpicked;
+  target.querySelector("[data-placeholder]")?.remove();
+  withdraw();
+  gate(target);
+});
+
+// A reload can bring the text back without the agent it was written for. A page that comes
+// back whole still has both.
+addEventListener("pageshow", ({ persisted }) => {
+  const picker = document.getElementById("agent");
+  if (persisted || !picker || !document.getElementById("prompt").value) return;
+  unpick(picker, "restored");
+  gate(picker);
+});
 
 // In the messages below "_" joins words that must stay on one line, and backticks mark a
 // command.
@@ -222,6 +263,9 @@ function heard(xhr, outcome) {
 }
 
 let sentText = null;
+// The agent and the form id of the latest press.
+let sentTo;
+let sentForm = null;
 // When the question beside the button was painted; Infinity until then.
 let askedAt = -Infinity;
 // When the press now on its way was made, which a busy page only handles later.
@@ -244,6 +288,12 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   // Neither a poll nor an acknowledgement goes out while nobody is looking.
   if (element.matches("[data-poll], [data-ack]") && document.hidden) event.preventDefault();
   if (element.id === "composer") {
+    const picker = document.getElementById("agent");
+    if (picker?.hasAttribute("data-unpicked")) {
+      pressedAt = null;
+      event.preventDefault();
+      return;
+    }
     // The server holds this rule too; a question that arrived unseen only the page knows of.
     // Clicking on starts the second over.
     const pressed =
@@ -256,6 +306,8 @@ document.addEventListener("htmx:beforeRequest", (event) => {
       return;
     }
     sentText = element.elements.prompt.value;
+    sentTo = picker?.value;
+    sentForm = document.getElementById("form-id").value;
     document.getElementById("send-result").textContent = t("보내는 중…", "Sending…");
     // Not `disabled`: that would drop the focus. htmx drops a second submit by itself.
     element.querySelector("button").setAttribute("aria-disabled", "true");
@@ -277,6 +329,18 @@ function line(message, className) {
 /** Says beside the button that something went wrong, as the server's own answers do. */
 function complain(message, className = "error-text") {
   document.getElementById("send-result").replaceChildren(line(message, className));
+}
+
+/** Takes back the question once its agent is not the chosen one. The id that would confirm it
+ *  goes with it, so choosing that agent again asks again. */
+function withdraw() {
+  const question = document.querySelector("#send-result [data-question]");
+  if (!question || document.getElementById("agent")?.value === sentTo) return;
+  document.getElementById("form-id").value = sentForm;
+  askedAt = -Infinity;
+  // The question was asked because an earlier press may have sent this text.
+  complain(t("이번에는 안_보냈어. 전에 맡겼을 수_있으니 작업_목록을 확인해.",
+    "Not sent this time. It may have been sent before, so check the task list."), "warn-text");
 }
 
 /** Says under the question that the press was ignored, anew each time. */
@@ -314,7 +378,9 @@ function reopen() {
   button.removeAttribute("data-offline");
   document.getElementById("send-result").textContent = "";
   const picker = document.getElementById("agent");
-  if (picker) htmx.trigger(picker, "refresh");
+  if (!picker) return;
+  if (picker.hasAttribute("data-unpicked")) gate(picker);
+  htmx.trigger(picker, "refresh");
 }
 
 document.addEventListener("htmx:afterRequest", ({ detail }) => {

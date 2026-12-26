@@ -78,7 +78,7 @@ async fn with_no_agents_the_form_is_shut_and_says_why() {
     without_agents(&socket);
     let web = logged_in(socket).await;
     let chat = web.page("/chat").await;
-    assert!(chat.contains("data-no-agents"), "{chat}");
+    assert!(chat.contains("맡길 비서가"), "{chat}");
     assert!(
         chat.contains(r#"<button type="submit" disabled>"#),
         "{chat}"

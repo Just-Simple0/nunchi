@@ -49,6 +49,7 @@ class Element {
       {},
       {
         get: (_, key) => this.attributes.get(attributeName(key)),
+        deleteProperty: (_, key) => (this.attributes.delete(attributeName(key)), true),
         set: (_, key, value) => (this.attributes.set(attributeName(key), String(value)), true),
       },
     );
@@ -133,7 +134,11 @@ function page(lang = "ko", overview = false) {
   const button = new Element("button", { type: "submit" });
   const result = new Element("div", { id: "send-result" });
   const prompt = new Element("textarea", { id: "prompt" });
-  const composer = new Element("form", { id: "composer", action: "/s/key/send" }, prompt, result, button);
+  const note = new Element("div", { id: "agent-note" });
+  const formId = new Element("input", { id: "form-id" });
+  const composer = new Element(
+    "form", { id: "composer", action: "/s/key/send" }, formId, prompt, note, result, button,
+  );
   composer.elements = { prompt };
   composer.requestSubmit = () => {};
   prompt.form = composer;
@@ -147,12 +152,12 @@ function page(lang = "ko", overview = false) {
   const triggered = [];
   const clock = { now: 0 };
   const intervals = [];
+  const listen = (type, listener) =>
+    listeners.set(type, [...(listeners.get(type) ?? []), listener]);
   const document = {
     hidden: false,
     documentElement: { lang, style: { setProperty() {} }, scrollHeight: 0 },
-    addEventListener(type, listener) {
-      listeners.set(type, [...(listeners.get(type) ?? []), listener]);
-    },
+    addEventListener: listen,
     getElementById: (id) => body.querySelector("#" + id),
     querySelector: (selector) => body.querySelector(selector),
     querySelectorAll: (selector) => body.querySelectorAll(selector),
@@ -160,6 +165,7 @@ function page(lang = "ko", overview = false) {
   };
   vm.runInNewContext(SOURCE, {
     document,
+    addEventListener: listen,
     Date: class extends Date {
       static now() { return clock.now; }
     },
@@ -434,20 +440,195 @@ test("the answer is acknowledged once the hidden tab is looked at", () => {
   assert.equal(request(), false);
 });
 
-test("with no agent to pick, the button is shut and says why", () => {
-  const ui = page();
-  const picker = new Element("select", { id: "agent" });
-  ui.composer.append(picker);
+/** The picker of a chat page, choosing by itself as a browser does. */
+class Picker extends Element {
+  constructor(...agents) {
+    super("select", { id: "agent", "data-poll": "" });
+    this.tagName = "SELECT";
+    this.fill(agents);
+  }
+  get options() {
+    return this.children;
+  }
+  get value() {
+    return this.chosen?.value ?? "";
+  }
+  set value(value) {
+    this.chosen = this.children.find((option) => option.value === value);
+  }
+  prepend(option) {
+    option.parent = this;
+    this.children.unshift(option);
+  }
+  /** What new markup does: the first option that can be chosen is. */
+  fill(agents) {
+    const options = agents.map((value) => Object.assign(new Element("option"), { value }));
+    if (!agents.length) options.push(Object.assign(new Element("option"), { value: "", disabled: true }));
+    this.replaceChildren(...options);
+    this.chosen = options.find((option) => !option.disabled) ?? options[0];
+  }
+}
+
+/** A page whose picker offers `agents`, with a draft for `chosen`. */
+function picking(agents, chosen, lang) {
+  const ui = page(lang);
+  const picker = new Picker(...agents);
   picker.form = ui.composer;
-  ui.composer.querySelector = (selector) => ui.body.querySelector(selector);
-  ui.question(1);
-  picker.options = [{ value: "" }];
-  ui.emit("htmx:afterSwap", { detail: { target: picker } });
+  if (chosen) picker.value = chosen;
+  ui.composer.append(picker);
+  const prompt = ui.composer.elements.prompt;
+  prompt.value = "draft";
+  const form = ui.document.getElementById("form-id");
+  /** A refresh of the picker, as htmx makes it. */
+  const refresh = (...now) => {
+    const detail = {
+      requestConfig: { elt: picker }, target: picker, shouldSwap: true, serverResponse: now.join(),
+    };
+    ui.emit("htmx:beforeSwap", { detail });
+    if (!detail.shouldSwap) return;
+    picker.fill(now);
+    ui.emit("htmx:afterSwap", { detail: { target: picker } });
+  };
+  const pick = (agent) => {
+    picker.value = agent;
+    ui.emit("change", { target: picker });
+  };
+  /** The server's answer to a press with the question, whose id confirms it. */
+  const asked = (confirm) => {
+    form.value = confirm;
+    ui.question(ui.clock.now);
+  };
+  let submitted = 0;
+  ui.composer.requestSubmit = () => (submitted += 1);
+  /** Whether each way to send gets as far as a request. */
+  const ways = () => {
+    const before = submitted;
+    ui.emit("keydown", {
+      key: "Enter", ctrlKey: true, target: prompt, timeStamp: ui.clock.now, preventDefault() {},
+    });
+    return {
+      button: !ui.button.disabled,
+      shortcut: submitted > before,
+      request: ui.press(ui.clock.now) !== null,
+    };
+  };
+  const note = () => ui.document.getElementById("agent-note").textContent.replaceAll("\u00a0", " ");
+  return { ...ui, picker, prompt, form, refresh, pick, asked, ways, note };
+}
+
+const SHUT = { button: false, shortcut: false, request: false };
+const OPEN = { button: true, shortcut: true, request: true };
+
+test("with no agent to pick, the button is shut and says why", () => {
+  const ui = picking([]);
+  ui.refresh();
   assert.ok(ui.button.disabled);
-  assert.match(ui.said(), /맡길 비서가 없어/);
-  picker.options = [{ value: "echo" }];
-  ui.emit("htmx:afterSwap", { detail: { target: picker } });
-  assert.ok(!ui.button.disabled);
-  assert.equal(ui.said(), "");
-  assert.ok(ui.result.querySelector("[data-question]"), "the next press answers it");
+  assert.match(ui.note(), /맡길 비서가 없어/);
+  ui.refresh("echo");
+  assert.equal(ui.picker.value, "echo", "nothing was chosen before");
+  assert.equal(ui.note(), "");
+  assert.deepEqual(ui.ways(), OPEN);
+});
+
+test("when the chosen agent is gone, nothing is chosen or sent until the reader picks", () => {
+  for (const [lang, said] of [
+    ["ko", /고른 비서가 목록에서 빠졌어\. 받을 비서를 다시 골라/],
+    ["en", /no longer available here\. Choose one again/],
+  ]) {
+    const ui = picking(["echo", "duet"], "duet", lang);
+    ui.refresh("echo");
+    assert.equal(ui.picker.value, "");
+    assert.equal(ui.prompt.value, "draft");
+    assert.match(ui.note(), said);
+    assert.deepEqual(ui.ways(), SHUT);
+    ui.refresh("echo", "muse");
+    assert.equal(ui.picker.value, "", "the next refresh does not choose either");
+    assert.deepEqual(ui.ways(), SHUT);
+    ui.pick("echo");
+    assert.equal(ui.note(), "");
+    assert.equal(ui.picker.querySelector("[data-placeholder]"), null);
+    assert.deepEqual(ui.ways(), OPEN);
+  }
+});
+
+test("an agent that comes back is not chosen again by itself", () => {
+  const ui = picking(["echo", "duet"], "duet");
+  ui.refresh();
+  assert.match(ui.note(), /맡길 비서가 없어/);
+  ui.refresh("echo", "duet");
+  assert.equal(ui.picker.value, "");
+  assert.match(ui.note(), /다시 골라/);
+  assert.deepEqual(ui.ways(), SHUT);
+});
+
+test("a refresh that still has the chosen agent changes nothing", () => {
+  const ui = picking(["echo", "duet"], "duet");
+  ui.press(1);
+  ui.asked("confirm");
+  ui.refresh("duet", "muse", "echo");
+  assert.equal(ui.picker.value, "duet");
+  assert.equal(ui.note(), "");
+  assert.ok(ui.result.querySelector("[data-question]"));
+  assert.equal(ui.form.value, "confirm");
+  ui.clock.now += 1000;
+  assert.deepEqual(ui.ways(), OPEN);
+});
+
+test("a question goes with the agent it was about, and so does its confirming id", () => {
+  for (const leave of [(ui) => ui.refresh("echo"), (ui) => ui.pick("echo")]) {
+    const ui = picking(["echo", "duet"], "duet");
+    ui.form.value = "first";
+    ui.press(1);
+    ui.asked("confirm");
+    leave(ui);
+    assert.equal(ui.result.querySelector("[data-question]"), null);
+    assert.equal(ui.form.value, "first");
+    assert.match(ui.said(), /이번에는 안 보냈어.*전에 맡겼을 수/);
+    ui.pick("echo");
+    assert.ok(ui.press(ui.clock.now), "nothing is left to be read for a second");
+  }
+});
+
+test("a question that arrives after its agent has gone is not shown", () => {
+  for (const next of [null, "echo"]) {
+    const ui = picking(["echo", "duet"], "duet");
+    ui.form.value = "first";
+    ui.press(1);
+    ui.refresh("echo");
+    if (next) ui.pick(next);
+    ui.asked("confirm");
+    assert.equal(ui.result.querySelector("[data-question]"), null);
+    assert.equal(ui.form.value, "first");
+    if (!next) ui.pick("echo");
+    assert.ok(ui.press(ui.clock.now));
+  }
+});
+
+test("a draft the browser restored needs its agent picked, a new page does not", () => {
+  const show = (draft, persisted) => {
+    const ui = picking(["echo", "duet"]);
+    ui.prompt.value = draft;
+    ui.emit("pageshow", { persisted });
+    return ui;
+  };
+  const restored = show("draft", false);
+  assert.equal(restored.picker.value, "");
+  assert.match(restored.note(), /되살렸어/);
+  assert.deepEqual(restored.ways(), SHUT);
+  restored.refresh("duet");
+  assert.equal(restored.picker.value, "");
+  for (const ui of [show("", false), show("draft", true)]) {
+    assert.equal(ui.picker.value, "echo");
+    assert.deepEqual(ui.ways(), OPEN);
+  }
+});
+
+test("a composer that opens late stays shut while no agent is chosen", () => {
+  const ui = picking(["echo", "duet"], "duet");
+  ui.button.setAttribute("data-offline", "");
+  ui.button.disabled = true;
+  ui.refresh("echo");
+  ui.answer(ui.live, ui.poll(), 200);
+  assert.match(ui.note(), /다시 골라/);
+  assert.deepEqual(ui.ways(), SHUT);
 });

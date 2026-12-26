@@ -67,12 +67,17 @@ pub(super) fn form(
             label for="prompt" { (lang.t("맡길 일", "Task")) }
             textarea id="prompt" name="prompt" rows="2" required placeholder=(lang.t("예: 내일 일정을 알려 줘", "e.g. Show tomorrow's schedule")) {}
             div class="composer-foot" {
-                div id="send-result" role="status" {
-                    @if agents.is_none() {
-                        span class="error-text" { (lang.bound("지금은 못 보내.", "Can't send right now.")) }
-                    } @else if empty {
-                        span class="warn-text" data-no-agents {
+                div class="composer-said" {
+                    // Apart from the answers, which replace each other: it stays until an
+                    // assistant is chosen.
+                    div id="agent-note" class="warn-text" role="status" {
+                        @if empty {
                             (lang.bound("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings."))
+                        }
+                    }
+                    div id="send-result" role="status" {
+                        @if agents.is_none() {
+                            span class="error-text" { (lang.bound("지금은 못 보내.", "Can't send right now.")) }
                         }
                     }
                 }
