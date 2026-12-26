@@ -5,15 +5,16 @@ use std::sync::Arc;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use maud::{Html, html};
-use nunchi_core::Error;
-use nunchi_core::model::{EventKind, HistoryQuery, Task, TaskQuery, TaskState, TaskSummary};
+use nunchi_core::model::{
+    EventKind, HistoryQuery, MAX_PASSED_TO, TaskQuery, TaskRef, TaskState, TaskSummary,
+};
 use serde::Deserialize;
 
 use super::approvals::{card, partial_approvals};
 use super::layout::{Section, shell};
 use super::{
-    IdQuery, bind, empty, failure, fragment, maybe_handled_warning, query_value, state_badge, time,
-    unavailable,
+    IdQuery, bind, empty, failure, fragment, maybe_handled_warning, pass, query_value, state_badge,
+    time, unavailable,
 };
 use crate::data::{self, Unavailable};
 use crate::send::lock;
@@ -204,13 +205,11 @@ pub(crate) async fn part(
 
 /// One task, or `None` when there is no task with this id.
 async fn detail(lang: Lang, app: &App, id: &str) -> Result<Option<Html>, Unavailable> {
-    // The daemon reports errors as text, so its own wording of this one is compared whole.
-    let not_found = Error::TaskNotFound(id.to_owned()).to_string();
-    let task: Task = match app.client.status(id).await {
-        Ok(task) => task,
-        Err(Error::Remote(message)) if message == not_found => return Ok(None),
-        Err(err) => return Err(err.into()),
+    let Some(task) = data::task(&app.client, id).await? else {
+        return Ok(None);
     };
+    let base = &app.secrets.base;
+    let link = |id: String, to: &TaskRef, text: &str| html! { a id=(id) href={ (base) "/task?id=" (query_value(&to.id)) } { (text) } };
     let approvals = data::approvals(&app.client, true, Some(&task.id)).await?;
     let events = data::history(
         &app.client,
@@ -231,7 +230,24 @@ async fn detail(lang: Lang, app: &App, id: &str) -> Result<Option<Html>, Unavail
             dt { (lang.t("비서", "Assistant")) } dd { (task.agent) }
             @if let Some(room) = &task.room {
                 dt { (lang.t("방", "Room")) }
-                dd { a id="task-room" href={ (app.secrets.base) "/room?id=" (query_value(&room.id)) } { (room.name) } }
+                dd { a id="task-room" href={ (base) "/room?id=" (query_value(&room.id)) } { (room.name) } }
+            }
+            @if let Some(source) = &task.source {
+                dt { (lang.t("출처", "From")) }
+                dd { (link("task-source".to_owned(), source, &pass::reply_of(lang, &source.agent))) }
+            }
+            @if !task.passed_to.is_empty() {
+                dt { (lang.t("답을 넘긴 곳", "Passed on to")) }
+                dd {
+                    @let older = task.passed_to.len().saturating_sub(MAX_PASSED_TO);
+                    @for (index, to) in task.passed_to[older..].iter().enumerate() {
+                        @if index > 0 { ", " }
+                        (link(format!("passed-to-{}", to.id), to, &to.agent))
+                    }
+                    @if older > 0 {
+                        " " span class="hint" data-more { (lang.bound("최근 20개만 보여 줘. 더 있어.", "The latest 20 are shown. There are more.")) }
+                    }
+                }
             }
             dt { (lang.t("맡긴 시각", "Sent")) } dd { (time(task.created_ms)) }
             dt { (lang.t("마지막 변화", "Updated")) } dd { (time(task.updated_ms)) }
@@ -242,6 +258,7 @@ async fn detail(lang: Lang, app: &App, id: &str) -> Result<Option<Html>, Unavail
         @if let Some(result) = &task.result {
             h2 { (lang.t("답", "Reply")) }
             div class="text block" { (result) }
+            @if task.state == TaskState::Completed { (pass::link(lang, base, "pass-on", &task.id)) }
         }
         @if let Some(error) = &task.error {
             h2 { (lang.t("실패 이유", "Reason for failure")) }

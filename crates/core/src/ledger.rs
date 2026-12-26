@@ -12,6 +12,7 @@ pub mod overview;
 mod rooms;
 mod routes;
 pub(crate) use routes::{BlockSignal, Markers, PendingBlock, display_text};
+mod sources;
 mod state;
 mod tasks;
 
@@ -27,19 +28,20 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params, 
 
 use crate::model::{
     ApprovalKind, ApprovalState, AskOptions, Event, EventKind, HistoryQuery, Submission, Task,
-    TaskState, Transport,
+    TaskRef, TaskState, Transport,
 };
 use crate::provider::ProviderEvent;
 use crate::room::RoomRef;
 use crate::{Error, Result};
 
 /// Applied in order; `PRAGMA user_version` counts the ones already applied.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     SCHEMA_V1,
     SCHEMA_V2,
     inbox::SCHEMA,
     idempotency::SCHEMA,
     rooms::SCHEMA,
+    sources::SCHEMA,
 ];
 
 const SCHEMA_V1: &str = "
@@ -102,6 +104,17 @@ CREATE TABLE routes (
 ";
 
 const TASK_COLUMNS: &str = "id, agent, prompt, state, result, error, created_ms, updated_ms";
+
+/// The search for an earlier reply can read all events of a task, so it is made only for the
+/// few rows whose answer depends on it.
+const SELECT_EVENTS: &str = "
+SELECT e.seq, e.task_id, t.agent, e.kind, e.text, e.ts_ms, r.id, r.name, s.id, s.agent,
+    CASE WHEN e.kind = 'reply' AND t.state = 'completed' THEN NOT EXISTS (
+        SELECT 1 FROM events WHERE task_id = e.task_id AND kind = 'reply' AND seq < e.seq)
+    ELSE 0 END
+FROM events e JOIN tasks t ON t.id = e.task_id
+LEFT JOIN rooms r ON r.id = t.room_id
+LEFT JOIN tasks s ON s.id = t.source_task_id WHERE 1 = 1";
 
 /// The trigram tokenizer cannot match queries shorter than three characters.
 const MIN_FTS_CHARS: usize = 3;
@@ -188,6 +201,9 @@ impl Ledger {
         let mut task = insert_task(&tx, agent, prompt)?;
         if let Some(room_id) = options.room_id {
             rooms::assign(&tx, &mut task, room_id)?;
+        }
+        if let Some(source_id) = options.source_task_id {
+            sources::assign(&tx, &mut task, source_id)?;
         }
         if let Some(key) = options.idempotency_key {
             idempotency::assign(&tx, &task.id, key)?;
@@ -322,11 +338,7 @@ impl Ledger {
 
     /// The newest matching events, oldest first.
     pub fn history(&self, query: &HistoryQuery) -> Result<Vec<Event>> {
-        let mut sql = String::from(
-            "SELECT e.seq, e.task_id, t.agent, e.kind, e.text, e.ts_ms, r.id, r.name
-             FROM events e JOIN tasks t ON t.id = e.task_id
-             LEFT JOIN rooms r ON r.id = t.room_id WHERE 1 = 1",
-        );
+        let mut sql = String::from(SELECT_EVENTS);
         let mut args: Vec<Value> = Vec::new();
         if let Some(agent) = &query.agent {
             sql.push_str(" AND t.agent = ?");
@@ -449,6 +461,8 @@ fn insert_task(conn: &Connection, agent: &str, prompt: &str) -> Result<Task> {
         updated_ms: now,
         maybe_handled: false,
         room: None,
+        source: None,
+        passed_to: Vec::new(),
     };
     conn.execute(
         &format!("INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"),
@@ -497,18 +511,19 @@ fn load_task(conn: &Connection, id: &str) -> Result<Option<Task>> {
         .optional()?)
 }
 
-/// [`load_task`] with `maybe_handled` and `room` filled in.
+/// [`load_task`] with what other tables and tasks say about it filled in.
 fn load_current(conn: &Connection, id: &str) -> Result<Option<Task>> {
     let Some(mut task) = load_task(conn, id)? else {
         return Ok(None);
     };
     task.maybe_handled = task.state == TaskState::Failed && inbox::was_claimed(conn, id)?;
     task.room = rooms::of_task(conn, id)?;
+    task.source = sources::of_task(conn, id)?;
+    task.passed_to = sources::passed_to(conn, id)?;
     Ok(Some(task))
 }
 
-/// Reads `TASK_COLUMNS`; `load_current` fills in `maybe_handled` and `room`, which are not
-/// among them.
+/// Reads `TASK_COLUMNS`; `load_current` fills in the fields that are not among them.
 fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
         id: row.get(0)?,
@@ -521,6 +536,8 @@ fn task_from_row(row: &Row<'_>) -> rusqlite::Result<Task> {
         updated_ms: row.get(7)?,
         maybe_handled: false,
         room: None,
+        source: None,
+        passed_to: Vec::new(),
     })
 }
 
@@ -532,6 +549,13 @@ fn event_from_row(row: &Row<'_>) -> rusqlite::Result<Event> {
         }),
         None => None,
     };
+    let source = match row.get(8)? {
+        Some(id) => Some(TaskRef {
+            id,
+            agent: row.get(9)?,
+        }),
+        None => None,
+    };
     Ok(Event {
         seq: row.get(0)?,
         task_id: row.get(1)?,
@@ -540,6 +564,8 @@ fn event_from_row(row: &Row<'_>) -> rusqlite::Result<Event> {
         text: row.get(4)?,
         ts_ms: row.get(5)?,
         room,
+        source,
+        is_result: row.get(10)?,
     })
 }
 
@@ -979,6 +1005,18 @@ mod tests {
             kinds,
             [EventKind::Submitted, EventKind::Reply, EventKind::Failed]
         );
+    }
+
+    #[test]
+    fn a_late_reply_does_not_replace_the_result() {
+        let (ledger, _dir) = ledger();
+        let task = ledger.create_task("pickle", "book a table").unwrap();
+        for reply in ["booked", "booked elsewhere"] {
+            let reply = ProviderEvent::Reply(reply.into());
+            ledger.record(&task.id, &reply).unwrap();
+        }
+        let stored = ledger.task(&task.id).unwrap().unwrap();
+        assert_eq!(stored.result.as_deref(), Some("booked"));
     }
 
     #[test]

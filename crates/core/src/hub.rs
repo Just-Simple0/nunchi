@@ -120,7 +120,8 @@ impl Hub {
 
     /// [`Hub::submit_once`] that can also send the task from a room. An unknown or archived
     /// room and an agent that is not in it are refused before anything is stored or sent, and
-    /// a key belongs to one room as it does to one prompt.
+    /// a key belongs to one room as it does to one prompt. The same goes for the task whose
+    /// reply is passed on: it has to be completed and in the same room.
     pub async fn submit_with(
         &self,
         agent: &str,
@@ -139,6 +140,7 @@ impl Hub {
         let (id, text) = (agent.to_owned(), prompt.to_owned());
         let key = options.idempotency_key.map(str::to_owned);
         let room = options.room_id.map(str::to_owned);
+        let source = options.source_task_id.map(str::to_owned);
         let submission = self
             .ledger
             .blocking(move |ledger| {
@@ -147,6 +149,7 @@ impl Hub {
                 let options = AskOptions {
                     idempotency_key: key.as_deref(),
                     room_id: room.as_deref(),
+                    source_task_id: source.as_deref(),
                 };
                 // Held until the insert finishes, so no block can land after this check.
                 let mut blocks = lock(&blocks);

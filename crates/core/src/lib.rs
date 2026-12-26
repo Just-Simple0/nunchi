@@ -9,7 +9,9 @@ pub mod ipc;
 pub mod ledger;
 pub mod model;
 pub mod provider;
+pub mod relay;
 pub mod room;
+pub mod text;
 
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;

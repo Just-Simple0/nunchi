@@ -290,11 +290,15 @@ button[data-offline] { cursor: not-allowed; }
 .room-form .hint { margin: var(--s1) 0; }
 .room-form fieldset { min-width: 0; padding: 0; border: 0; }
 .room-form legend { padding: 0; }
-.room-form .choice { display: flex; align-items: center; gap: var(--s3); min-height: var(--control); font-weight: 400; cursor: pointer; }
-.room-form .choice input { flex: none; width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--accent); }
-.room-form .choice span { min-width: 0; }
+.choice { display: flex; align-items: center; gap: var(--s3); min-height: var(--control); cursor: pointer; }
+.room-form .choice { font-weight: 400; }
+.choice input { flex: none; width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--accent); }
+.choice span { min-width: 0; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); }
 .actions .more { margin-top: 0; }
+/* Stays in reach however long the text above it is. */
+.pass-send { position: sticky; bottom: 0; margin-top: var(--s4); padding: var(--s3) 0; border-top: 1px solid var(--line); background: var(--bg); }
+.pass-on { display: inline-flex; align-items: center; min-height: 1.5rem; }
 .archived { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); padding: var(--s3) 0; border-top: 1px solid var(--line); }
 .archived p { flex: 1 1 18rem; margin: 0; }
 
@@ -311,13 +315,20 @@ button[data-offline] { cursor: not-allowed; }
   border-top: 1px solid var(--line);
   background: var(--bg);
 }
-#composer label, .search label { font-size: var(--text-s); color: var(--ink-soft); }
+#composer label, #composer .label, .search label { font-size: var(--text-s); color: var(--ink-soft); }
+/* Many assistants scroll here instead of covering the chat. */
+.choices { display: flex; flex-wrap: wrap; column-gap: var(--s4); max-height: 6rem; overflow-y: auto; margin: calc(-1 * var(--s1)); padding: var(--s1); scroll-padding: var(--s1); }
+#composer .choice { gap: var(--s2); color: var(--ink); font-size: var(--text-m); }
 #composer label[for="prompt"] { align-self: start; padding-top: var(--s3); }
 .composer-foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); }
 .composer-said { flex: 1; min-width: 0; font-size: var(--text-s); }
 .shortcut { margin-left: auto; font-size: var(--text-s); color: var(--ink-soft); }
 /* A recorded error is long: it takes its own row above the button. */
 .composer-said:has(.recorded) { flex-basis: 100%; }
+.composer-said:has(.results) { flex-basis: 100%; }
+.results li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s2); padding-block: var(--s1); }
+.results li > div { flex: 1 1 14rem; min-width: 0; }
+#composer .results { max-height: 30dvh; overflow-y: auto; }
 .search { display: flex; align-items: center; gap: var(--s2); }
 .search input { flex: 1; }
 .search button { align-self: stretch; }
@@ -410,10 +421,13 @@ body.login { display: flex; flex-direction: column; }
   .messages li { max-width: 92%; }
   .meta a, .route a { min-height: var(--control); }
   .facts { align-items: baseline; }
+  .pass-on { min-height: var(--control); }
+  /* Room for the padding of the links, which would make a short list scroll. */
+  #composer .results { padding-block: var(--s2); }
   .facts a { display: inline-flex; align-items: center; min-height: var(--control); }
   .meta .room-link { line-height: var(--control); }
   /* Padding on an inline link makes it easy to press without spreading the lines apart. */
-  #send-result a, .hint a { padding-block: calc((var(--control) - 1em) / 2); }
+  #send-result a, #pass-result a, .hint a { padding-block: calc((var(--control) - 1em) / 2); }
   .open-tasks ul { grid-template-columns: max-content minmax(0, 1fr); }
   .open-tasks a { min-height: var(--control); align-content: center; }
   .open-tasks .hint { grid-column: 2; }

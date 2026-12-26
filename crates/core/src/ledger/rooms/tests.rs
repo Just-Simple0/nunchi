@@ -321,6 +321,7 @@ fn a_key_belongs_to_one_room() {
         let options = AskOptions {
             idempotency_key: Some("k"),
             room_id,
+            ..Default::default()
         };
         ledger.submit_once("a", ROUTE, "x", options)
     };

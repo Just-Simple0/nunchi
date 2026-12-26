@@ -23,7 +23,7 @@ pub(crate) fn check(key: &str) -> Result<()> {
     Err(Error::InvalidIdempotencyKey)
 }
 
-/// The agent's task with this key; an error when it was made for another prompt or room.
+/// The agent's task with this key; an error when it was made for another prompt, room or source.
 /// `None` also when the request has no key.
 pub(super) fn find(
     conn: &Connection,
@@ -49,6 +49,8 @@ pub(super) fn find(
         "prompt"
     } else if task.room.as_ref().map(|room| room.id.as_str()) != options.room_id {
         "room"
+    } else if task.source.as_ref().map(|source| source.id.as_str()) != options.source_task_id {
+        "source"
     } else {
         return Ok(Some(task));
     };

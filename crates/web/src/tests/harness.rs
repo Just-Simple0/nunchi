@@ -247,9 +247,14 @@ pub async fn outlast<T>(
 /// Moves the clock ahead by `by` at once and lets it run on.
 pub fn leap(by: Duration) {
     tokio::time::pause();
+    jump(by);
+    tokio::time::resume();
+}
+
+/// Moves a clock that stands still ahead by `by` at once.
+pub fn jump(by: Duration) {
     // The first poll moves the clock; the rest would only yield.
     let _ = pin!(tokio::time::advance(by)).poll(&mut Context::from_waker(Waker::noop()));
-    tokio::time::resume();
 }
 
 /// Keeps the clock still until dropped, while sockets go on working. After a minute it moves

@@ -8,6 +8,7 @@ mod approvals;
 mod chat;
 mod composer;
 mod layout;
+mod pass;
 mod rooms;
 mod search;
 mod tasks;
@@ -29,8 +30,7 @@ use crate::send::{MAX_FORM_BYTES, acknowledge, forget, send};
 use crate::{App, Lang, guard};
 
 pub(crate) use composer::{
-    check_the_list, full, question, said, seen, send_failed, send_refused, send_unconnected,
-    send_while_off, sent,
+    check_the_list, full, none_sent, question, results, said, send_failed, sent,
 };
 
 /// Room for a name and ten agents, also where both are far too long.
@@ -64,6 +64,12 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route(
             "/send",
             post(send).layer(DefaultBodyLimit::max(MAX_FORM_BYTES)),
+        )
+        .route(
+            "/pass",
+            get(pass::page)
+                .post(pass::act)
+                .layer(DefaultBodyLimit::max(pass::MAX_PASS_FORM_BYTES)),
         )
         // Each form posts to its own page, so asking for that page again shows what is stored.
         .merge(
@@ -161,6 +167,20 @@ impl Lang {
 /// Belongs under every notice that advises restarting the daemon.
 fn restart_risk(lang: Lang) -> Html {
     html! { p class="restart-risk" { (lang.bound("다시 켜면 진행 중인 일이 끊길 수 있어.", "Restarting the daemon may interrupt tasks in progress.")) } }
+}
+
+/// What an older daemon could not do, and how to get a new one.
+fn outdated(lang: Lang, ko: &str, en: &str) -> Html {
+    html! {
+        p {
+            (lang.bound(ko, en))
+            @match lang {
+                Lang::Ko => { (bind(" 새로 빌드한 ")) (command("nunchi daemon")) "으로 다시\u{a0}켜." },
+                Lang::En => { " Restart it with the new build of " (command("nunchi daemon")) "." },
+            }
+        }
+        (restart_risk(lang))
+    }
 }
 
 /// What a polled region shows when the daemon takes its request and never answers.
@@ -297,14 +317,7 @@ fn unavailable(lang: Lang, why: &Unavailable) -> Html {
                 }
             },
             Unavailable::Outdated => div class="notice error" role="alert" {
-                p {
-                    @match lang {
-                        Lang::Ko => { (bind("데몬이 이전 버전이라 이 화면을 못 보여 줘. 새로 빌드한 "))
-                            (command("nunchi daemon")) "으로 다시\u{a0}켜." },
-                        Lang::En => { "The daemon is too old to show this page. Restart it with the new build of " (command("nunchi daemon")) "." },
-                    }
-                }
-                (restart_risk(lang))
+                (outdated(lang, "데몬이 이전 버전이라 이 화면을 못 보여 줘.", "The daemon is too old to show this page."))
             },
             Unavailable::Mismatch(message) => div class="notice error" role="alert" {
                 p { (unread) }

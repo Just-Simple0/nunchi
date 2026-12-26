@@ -228,16 +228,16 @@ fn v4_ledger_gains_rooms_without_touching_its_rows() {
     for _ in 0..2 {
         let ledger = Ledger::open(&path).unwrap();
         assert_eq!(v4_rows(&ledger.lock()), before);
-        let (version, roomless): (u32, u32) = ledger
+        let (version, untouched): (u32, u32) = ledger
             .lock()
             .query_row(
                 "SELECT (SELECT user_version FROM pragma_user_version),
-                    (SELECT count(*) FROM tasks WHERE room_id IS NULL)",
+                    (SELECT count(*) FROM tasks WHERE room_id IS NULL AND source_task_id IS NULL)",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!((version, roomless), (5, 2));
+        assert_eq!((version as usize, untouched), (MIGRATIONS.len(), 2));
         assert_eq!(ledger.task("t-1").unwrap().unwrap().room, None);
     }
 }
@@ -266,4 +266,94 @@ fn failed_v5_migration_leaves_a_v4_ledger_that_upgrades_later() {
     conn.execute_batch("DROP INDEX tasks_by_room;").unwrap();
     let upgraded = Ledger::open(&path).unwrap();
     assert_eq!(v4_rows(&upgraded.lock()), before);
+}
+
+/// [`v4_ledger`] with rooms, one of the tasks in one of them.
+fn v5_ledger(path: &Path) -> Connection {
+    let conn = v4_ledger(path);
+    conn.execute_batch(&format!(
+        "{}
+         INSERT INTO rooms VALUES ('r-1', '부산 여행', 5, NULL), ('r-2', 'old', 6, 7);
+         INSERT INTO room_agents VALUES ('r-1', 'beta', 0), ('r-1', 'alpha', 1), ('r-2', 'beta', 0);
+         UPDATE tasks SET room_id='r-1' WHERE id='t-1';
+         PRAGMA user_version=5;",
+        rooms::SCHEMA
+    ))
+    .unwrap();
+    conn
+}
+
+/// Every row the version 5 tables hold.
+fn v5_rows(conn: &Connection) -> Vec<String> {
+    let mut rows = v4_rows(conn);
+    rows.extend(
+        conn.prepare(
+            "SELECT json_array(id, room_id) FROM tasks
+             UNION ALL SELECT json_array(id, name, created_ms, archived_ms) FROM rooms
+             UNION ALL SELECT json_array(room_id, agent, position) FROM room_agents",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .unwrap(),
+    );
+    rows
+}
+
+#[test]
+fn v5_ledger_gains_sources_without_touching_its_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let before = v5_rows(&v5_ledger(&path));
+    assert_eq!(before.len(), 17);
+    for _ in 0..2 {
+        let ledger = Ledger::open(&path).unwrap();
+        assert_eq!(v5_rows(&ledger.lock()), before);
+        let (version, sourceless): (u32, u32) = ledger
+            .lock()
+            .query_row(
+                "SELECT (SELECT user_version FROM pragma_user_version),
+                    (SELECT count(*) FROM tasks WHERE source_task_id IS NULL)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((version, sourceless), (6, 2));
+    }
+    // A reply stored before the upgrade can be passed on after it.
+    let ledger = Ledger::open(&path).unwrap();
+    let options = AskOptions {
+        room_id: Some("r-1"),
+        source_task_id: Some("t-1"),
+        ..Default::default()
+    };
+    let route = (Transport::Local, None);
+    let sent = ledger.submit_once("beta", route, "x", options).unwrap();
+    assert_eq!(sent.task.source.unwrap().id, "t-1");
+}
+
+#[test]
+fn failed_v6_migration_leaves_a_v5_ledger_that_upgrades_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let conn = v5_ledger(&path);
+    let before = v5_rows(&conn);
+    // The name is taken, so the migration fails after it added the column.
+    conn.execute_batch("CREATE INDEX tasks_by_source ON tasks(created_ms);")
+        .unwrap();
+    assert!(matches!(Ledger::open(&path), Err(Error::Ledger(_))));
+    let (version, columns): (u32, u32) = conn
+        .query_row(
+            "SELECT (SELECT user_version FROM pragma_user_version),
+                (SELECT count(*) FROM pragma_table_info('tasks') WHERE name='source_task_id')",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((version, columns), (5, 0));
+
+    conn.execute_batch("DROP INDEX tasks_by_source;").unwrap();
+    let upgraded = Ledger::open(&path).unwrap();
+    assert_eq!(v5_rows(&upgraded.lock()), before);
 }

@@ -129,7 +129,7 @@ class Element {
 }
 
 /** A chat page with the script running in it. */
-function page(lang = "ko", overview = false, loaded = true) {
+function page(lang = "ko", overview = false, { loaded = true, room = false, passing = false, arrived = false, hidden = false } = {}) {
   const button = new Element("button", { type: "submit" });
   const result = new Element("div", { id: "send-result" });
   const prompt = new Element("textarea", { id: "prompt" });
@@ -138,6 +138,7 @@ function page(lang = "ko", overview = false, loaded = true) {
   const composer = new Element(
     "form", { id: "composer", action: "/s/key/send" }, formId, prompt, note, result, button,
   );
+  if (room) composer.append(new Element("div", { id: "agents", "data-poll": "" }));
   composer.elements = { prompt };
   composer.requestSubmit = () => {};
   prompt.form = composer;
@@ -145,6 +146,15 @@ function page(lang = "ko", overview = false, loaded = true) {
   if (overview) live.setAttribute("data-overview", "");
   const connection = new Element("div", { id: "connection" });
   const body = new Element("body", {}, connection, live, composer);
+  if (passing) {
+    // The page that passes a reply on arrives with its question.
+    body.append(
+      new Element("div", { id: "pass-result" }, new Element("span", { "data-question": "" })),
+      new Element("form", { id: "pass-send" }, new Element("button", { type: "submit" })),
+    );
+  }
+
+  if (arrived) body.append(new Element("span", { "data-ack": "f" }));
 
   const listeners = new Map();
   const frames = [];
@@ -154,7 +164,7 @@ function page(lang = "ko", overview = false, loaded = true) {
   const listen = (type, listener) =>
     listeners.set(type, [...(listeners.get(type) ?? []), listener]);
   const document = {
-    hidden: false,
+    hidden,
     documentElement: { lang, style: { setProperty() {} }, scrollHeight: 0 },
     addEventListener: listen,
     getElementById: (id) => body.querySelector("#" + id),
@@ -171,7 +181,10 @@ function page(lang = "ko", overview = false, loaded = true) {
     setInterval: (callback) => intervals.push(callback),
     performance: { now: () => clock.now },
     requestAnimationFrame: (run) => frames.push(run),
-    ...(loaded && { htmx: { trigger: (target, name) => triggered.push([target, name]) } }),
+    ...(loaded && { htmx: {
+      trigger: (target, name) => triggered.push([target, name]),
+      process: (target) => triggered.push([target, "processed"]),
+    } }),
     ResizeObserver: class {
       observe() {}
     },
@@ -198,6 +211,14 @@ function page(lang = "ko", overview = false, loaded = true) {
     if (at === undefined) return;
     clock.now = at;
     paint();
+  };
+  /** The answer that says a task went, with the agents to untick where only some got it. */
+  const went = (...marks) => {
+    const ack = new Element("span", { "data-ack": "f" });
+    result.replaceChildren(...marks.map((agent) => new Element("span", { "data-done": agent })), ack);
+    // htmx announces it again for the form id that comes with it.
+    for (let n = 0; n < 2; n += 1) emit("htmx:afterSwap", { detail: { target: result } });
+    return ack;
   };
   /** A click made at `at` and handled now. Says whether a request went out. */
   const press = (at) => {
@@ -230,7 +251,7 @@ function page(lang = "ko", overview = false, loaded = true) {
   const said = () => result.textContent.replaceAll("\u00a0", " ");
   return {
     button, result, composer, live, body, document, clock, triggered,
-    emit, paint, question, press, answer, poll, said, intervals,
+    emit, paint, question, went, press, answer, poll, said, intervals,
   };
 }
 
@@ -406,6 +427,45 @@ test("'the daemon is off' reads as the earlier send once it answers again", () =
   assert.match(ui.said(), /아까 누른 글은 데몬이 꺼져 있어서 못 보냈어/);
 });
 
+test("the results of the others stay when the daemon answers again", () => {
+  const ui = page();
+  const xhr = ui.press(1);
+  const link = new Element("a", { href: "/s/key/task?id=t-1" }, "작업 보기");
+  const off = () => new Element("span", { "data-was-off": "" }, "데몬이 꺼져 있어서 못 보냈어.");
+  ui.result.replaceChildren(new Element("ul", {},
+    new Element("li", {}, "맡겼어. ", link), new Element("li", {}, off()), new Element("li", {}, off())));
+  ui.answer(ui.composer, xhr, 200);
+  ui.answer(ui.live, ui.poll(), 200);
+  assert.equal(ui.result.querySelector("a[href]"), link);
+  assert.match(ui.said(), /맡겼어\. 작업 보기/);
+  assert.equal(ui.said().match(/아까 누른 글은/g).length, 2);
+});
+
+test("passing on, a press counts a second after the question was painted", () => {
+  const ui = page("ko", false, { passing: true });
+  const form = ui.document.getElementById("pass-send");
+  const button = form.querySelector("button");
+  const passed = ui.document.getElementById("pass-result");
+  const submit = (at, value = "send") => {
+    ui.emit("pointerdown", { target: button, timeStamp: at });
+    return !ui.emit("submit", {
+      target: form, submitter: { value }, timeStamp: at + 5_000,
+      preventDefault() {
+        this.prevented = true;
+      },
+    }).prevented;
+  };
+  assert.equal(submit(9_000), false, "made before it was on screen");
+  ui.clock.now = 10_000;
+  ui.paint();
+  assert.equal(submit(10_999), false);
+  assert.match(passed.textContent.replaceAll("\u00a0", " "), /너무 빨랐어/);
+  assert.ok(passed.querySelector("[data-question]"));
+  assert.ok(submit(11_100, "edit"), "going back is no answer");
+  assert.equal(submit(11_500), false, "clicking on starts it over");
+  assert.ok(submit(12_500));
+});
+
 test("an answer overtaken by 'the daemon is off' does not say it is back", () => {
   const ui = page();
   const menu = new Element("nav", { "data-poll": "" });
@@ -418,25 +478,6 @@ test("an answer overtaken by 'the daemon is off' does not say it is back", () =>
   assert.doesNotMatch(ui.said(), /아까/);
   ui.answer(ui.live, ui.poll(), 200);
   assert.match(ui.said(), /아까/);
-});
-
-test("the answer is acknowledged once the hidden tab is looked at", () => {
-  const ui = page();
-  const ack = new Element("span", { "data-ack": "f" });
-  ui.result.append(ack);
-  const request = () =>
-    ui.emit("htmx:beforeRequest", {
-      detail: { elt: ack, xhr: {}, requestConfig: { elt: ack } },
-      preventDefault() {
-        this.prevented = true;
-      },
-    }).prevented ?? false;
-  ui.document.hidden = true;
-  assert.equal(request(), true);
-  ui.document.hidden = false;
-  ui.emit("visibilitychange", {});
-  assert.ok(ui.triggered.some(([target, name]) => target === ack && name === "refresh"));
-  assert.equal(request(), false);
 });
 
 /** The picker of a chat page. New markup selects its first option, which chooses nobody. */
@@ -509,6 +550,56 @@ function picking(agents, chosen, lang) {
   return { ...ui, picker, prompt, form, refresh, pick, asked, ways, note };
 }
 
+/** A room's page: a box for each of `agents`, with a draft and `wanted` ticked by the reader. */
+function ticking(agents, wanted, lang) {
+  const ui = page(lang, false, { room: true });
+  const group = ui.document.getElementById("agents");
+  /** New markup, in which no box is ever ticked. */
+  const fill = (now) => group.replaceChildren(
+    ...now.map((value) => Object.assign(new Element("input"), { value, checked: false })));
+  const prompt = ui.composer.elements.prompt;
+  prompt.value = "draft";
+  fill(agents);
+  const form = ui.document.getElementById("form-id");
+  const refresh = (...now) => {
+    const detail = {
+      requestConfig: { elt: group }, target: group, shouldSwap: true, serverResponse: now.join(),
+    };
+    ui.emit("htmx:beforeSwap", { detail });
+    if (!detail.shouldSwap) return;
+    fill(now);
+    ui.emit("htmx:afterSwap", { detail: { target: group } });
+  };
+  const box = (agent) => group.children.find((box) => box.value === agent);
+  const tick = (agent, on = true) => {
+    box(agent).checked = on;
+    ui.emit("change", { target: box(agent) });
+  };
+  for (const agent of wanted) tick(agent);
+  const now = () => group.children.filter((box) => box.checked).map((box) => box.value);
+  /** The server's answer to a press. */
+  const told = (...marks) => {
+    ui.result.replaceChildren(
+      ...marks.map((agent) => new Element("span", { "data-done": agent })));
+    ui.emit("htmx:afterSwap", { detail: { target: ui.result } });
+  };
+  let submitted = 0;
+  ui.composer.requestSubmit = () => (submitted += 1);
+  const ways = () => {
+    const before = submitted;
+    ui.emit("keydown", {
+      key: "Enter", ctrlKey: true, target: prompt, timeStamp: ui.clock.now, preventDefault() {},
+    });
+    return {
+      button: !ui.button.disabled,
+      shortcut: submitted > before,
+      request: ui.press(ui.clock.now) !== null,
+    };
+  };
+  const note = () => ui.document.getElementById("agent-note").textContent.replaceAll("\u00a0", " ");
+  return { ...ui, group, form, prompt, refresh, box, tick, now, told, ways, note };
+}
+
 const SHUT = { button: false, shortcut: false, request: false };
 const OPEN = { button: true, shortcut: true, request: true };
 
@@ -544,7 +635,7 @@ test("the page script asks for the picker's refreshes, and only while the page i
 });
 
 test("without htmx the timer does nothing", () => {
-  const ui = page("ko", false, false);
+  const ui = page("ko", false, { loaded: false });
   ui.composer.append(new Picker("echo"));
   for (const tick of ui.intervals) tick();
   assert.deepEqual(ui.triggered, []);
@@ -643,10 +734,220 @@ test("a choice the browser restored is not the reader's, a page that comes back 
 test("the choice stays after a send", () => {
   const ui = picking(["echo", "duet"], "duet");
   assert.ok(ui.press(1));
-  ui.emit("sent", {});
+  ui.went();
   assert.equal(ui.prompt.value, "");
   ui.refresh("echo", "duet", "muse");
   assert.equal(ui.picker.value, "duet");
+});
+
+test("no box is ticked for the reader, and pressing with none says what to do", () => {
+  for (const [lang, said] of [["ko", /받을 비서를 하나 이상 골라/], ["en", /at least one assistant/]]) {
+    for (const [first, then] of [[[], ["echo"]], [[], ["echo", "duet"]], [["echo"], ["duet", "echo"]]]) {
+      const ui = ticking(first, [], lang);
+      ui.refresh(...then);
+      assert.deepEqual(ui.now(), []);
+      assert.equal(ui.note(), "", "nothing is wrong yet");
+      assert.ok(!ui.button.disabled);
+      assert.equal(ui.press(ui.clock.now), null);
+      assert.match(ui.note(), said);
+      assert.equal(ui.prompt.value, "draft");
+      ui.tick("echo");
+      assert.equal(ui.note(), "");
+      assert.deepEqual(ui.ways(), OPEN);
+      ui.tick("echo", false);
+      assert.equal(ui.press(ui.clock.now), null);
+    }
+  }
+  const nobody = ticking(["echo"], []);
+  nobody.refresh();
+  assert.match(nobody.note(), /맡길 비서가 없어/);
+  assert.deepEqual(nobody.ways(), SHUT);
+});
+
+test("a refresh and a send keep the reader's ticks and make no others", () => {
+  const ui = ticking(["echo", "duet", "muse"], ["duet", "muse"]);
+  ui.box("echo").checked = true;
+  ui.refresh("muse", "duet", "echo");
+  assert.deepEqual(ui.now(), ["muse", "duet"], "a tick nobody made is not kept");
+  assert.equal(ui.note(), "");
+  assert.ok(ui.press(1));
+  ui.went();
+  ui.refresh("duet", "muse");
+  assert.deepEqual(ui.now(), ["duet", "muse"]);
+  assert.deepEqual(ui.ways(), OPEN);
+});
+
+test("ticks the browser restored are not the reader's, a page that comes back whole has them", () => {
+  const ui = ticking(["echo", "duet"], []);
+  ui.box("duet").checked = true;
+  ui.emit("pageshow", { persisted: false });
+  assert.deepEqual(ui.now(), []);
+  assert.equal(ui.prompt.value, "draft");
+  assert.equal(ui.press(ui.clock.now), null);
+  const whole = ticking(["echo", "duet"], ["duet"]);
+  whole.emit("pageshow", { persisted: true });
+  assert.deepEqual(whole.now(), ["duet"]);
+  assert.deepEqual(whole.ways(), OPEN);
+});
+
+test("a ticked assistant that disappears is unticked, said, and not ticked again", () => {
+  const ui = ticking(["echo", "duet"], ["echo", "duet"]);
+  ui.refresh("echo");
+  assert.deepEqual(ui.now(), ["echo"]);
+  assert.match(ui.note(), /목록에서 빠졌어.*골라진 비서에게만/);
+  assert.deepEqual(ui.ways(), OPEN);
+  ui.refresh("echo", "duet");
+  assert.deepEqual(ui.now(), ["echo"]);
+  assert.match(ui.note(), /목록에서 빠졌어/);
+  ui.refresh("duet");
+  assert.deepEqual(ui.now(), []);
+  assert.match(ui.note(), /다시 골라/);
+  assert.deepEqual(ui.ways(), SHUT);
+  ui.tick("duet");
+  assert.equal(ui.note(), "");
+  assert.deepEqual(ui.ways(), OPEN);
+});
+
+test("a question about a set goes with any change of it, and only then", () => {
+  for (const [change, kept] of [
+    [(ui) => ui.refresh("echo"), false],
+    [(ui) => ui.tick("muse"), false],
+    [(ui) => ui.tick("duet", false), false],
+    [(ui) => ui.refresh("duet", "echo"), true],
+  ]) {
+    const ui = ticking(["echo", "duet", "muse"], ["echo", "duet"]);
+    ui.form.value = "first";
+    ui.press(1);
+    ui.form.value = "confirm";
+    ui.question(ui.clock.now);
+    change(ui);
+    assert.equal(Boolean(ui.result.querySelector("[data-question]")), kept);
+    assert.equal(ui.form.value, kept ? "confirm" : "first");
+    if (!kept) assert.match(ui.said(), /이번에는 안 보냈어/);
+  }
+});
+
+test("a question that arrives after its set changed is not shown", () => {
+  const ui = ticking(["echo", "duet"], ["echo", "duet"]);
+  ui.form.value = "first";
+  ui.press(1);
+  ui.refresh("echo");
+  ui.form.value = "confirm";
+  ui.question(ui.clock.now);
+  assert.equal(ui.result.querySelector("[data-question]"), null);
+  assert.equal(ui.form.value, "first");
+});
+
+test("after a partial send only the ones that did not get it stay ticked", () => {
+  const ui = ticking(["echo", "duet", "muse"], ["echo", "duet"]);
+  ui.press(1);
+  ui.told("echo");
+  assert.deepEqual(ui.now(), ["duet"]);
+  assert.equal(ui.prompt.value, "draft");
+  assert.deepEqual(ui.ways(), OPEN);
+  ui.refresh("duet", "echo");
+  assert.deepEqual(ui.now(), ["duet"]);
+  ui.told("duet");
+  assert.equal(ui.press(ui.clock.now), null);
+  const all = ticking(["echo", "duet"], ["echo", "duet"]);
+  all.told();
+  assert.deepEqual(all.now(), ["echo", "duet"]);
+});
+
+/** What the page asked the server to take as seen, with what was still in it at that moment. */
+function acknowledged(ui) {
+  const seen = [];
+  const push = ui.triggered.push;
+  ui.triggered.push = (call) => {
+    if (call[1] === "nunchi-seen") seen.push([ui.prompt.value, ui.now?.() ?? null]);
+    return push.call(ui.triggered, call);
+  };
+  return seen;
+}
+
+const ROOM = () => ticking(["echo", "duet"], ["echo", "duet"]);
+const ONE = () => picking(["echo", "duet"], "duet");
+
+test("an answer is acknowledged once, after what would send it again is gone", () => {
+  const both = ["echo", "duet"];
+  for (const [make, marks, meanwhile, text, left] of [
+    [ONE, [], () => {}, "", null],
+    [ONE, [], (ui) => (ui.prompt.value = "other"), "other", null],
+    [ROOM, [], () => {}, "", both],
+    [ROOM, [], (ui) => (ui.prompt.value = "other"), "other", both],
+    [ROOM, [], (ui) => ui.tick("echo", false), "", ["duet"]],
+    [ROOM, ["echo"], () => {}, "draft", ["duet"]],
+    [ROOM, ["echo"], (ui) => (ui.prompt.value = "other"), "other", ["duet"]],
+    [ROOM, ["echo"], (ui) => ui.tick("echo", false), "draft", ["duet"]],
+    [ROOM, ["echo"], (ui) => both.forEach((agent) => ui.tick(agent, false)), "draft", []],
+  ]) {
+    for (const hidden of [false, true]) {
+      const ui = make();
+      const seen = acknowledged(ui);
+      const back = () => ui.emit("visibilitychange", {});
+      assert.ok(ui.press(1));
+      meanwhile(ui);
+      ui.document.hidden = hidden;
+      const ack = ui.went(...marks);
+      if (hidden) {
+        assert.deepEqual(seen, [], "nobody has seen it");
+        ui.document.hidden = false;
+        back();
+      }
+      assert.deepEqual(seen, [[text, left]]);
+      back();
+      assert.equal(seen.length, 1, "it is on its way");
+      ui.answer(ack, {}, 204);
+      back();
+      back();
+      assert.equal(seen.length, 1, "it has arrived");
+    }
+  }
+});
+
+test("an acknowledgement that failed goes again at the next return to the tab", () => {
+  for (const status of [0, 503]) {
+    const ui = ROOM();
+    const seen = acknowledged(ui);
+    ui.press(1);
+    const ack = ui.went();
+    ui.answer(ack, {}, status);
+    assert.equal(seen.length, 1);
+    ui.emit("visibilitychange", {});
+    assert.equal(seen.length, 2);
+    ui.answer(ack, {}, 204);
+    ui.emit("visibilitychange", {});
+    assert.equal(seen.length, 2);
+  }
+});
+
+test("pressing again before the acknowledgement went leaves the first send asked about", () => {
+  const ui = ROOM();
+  const seen = acknowledged(ui);
+  ui.press(1);
+  ui.document.hidden = true;
+  ui.went();
+  ui.document.hidden = false;
+  ui.prompt.value = "draft";
+  assert.ok(ui.press(2));
+  ui.question(3);
+  ui.emit("visibilitychange", {});
+  assert.deepEqual(seen, []);
+  assert.ok(ui.result.querySelector("[data-question]"));
+});
+
+test("a page that arrives with its answer acknowledges it once somebody looks", () => {
+  for (const hidden of [false, true]) {
+    const ui = page("ko", false, { arrived: true, hidden });
+    const seen = () => ui.triggered.filter(([, name]) => name === "nunchi-seen").length;
+    assert.equal(seen(), hidden ? 0 : 1);
+    ui.document.hidden = false;
+    ui.emit("visibilitychange", {});
+    assert.equal(seen(), 1);
+    ui.answer(ui.document.querySelector("[data-ack]"), {}, 204);
+    ui.emit("visibilitychange", {});
+    assert.equal(seen(), 1);
+  }
 });
 
 test("the picker is asked for once when a return, a recovery and the timer meet", () => {
@@ -660,27 +961,31 @@ test("the picker is asked for once when a return, a recovery and the timer meet"
     ["tick", "recovered"], ["recovered", "tick"], ["back", "recovered", "tick"],
     ["back", "tick", "recovered"], ["recovered", "back", "tick"],
   ]) {
-    const ui = picking([]);
-    ui.button.setAttribute("data-offline", "");
-    steps.tick(ui);
-    assert.equal(asked(ui), 0, "nobody would answer");
-    ui.clock.now += 3000;
-    for (const step of order) steps[step](ui);
-    assert.equal(asked(ui), 1, order.join());
-    ui.clock.now += 3000;
-    steps.tick(ui);
-    assert.equal(asked(ui), 1, "and again at the next turn");
-    ui.clock.now += 3000;
-    steps.back(ui);
-    steps.tick(ui);
-    assert.equal(asked(ui), 1, "a return with the daemon on");
+    // The boxes of a room are asked for in the same way.
+    for (const ui of [picking([]), ticking([], [])]) {
+      ui.button.setAttribute("data-offline", "");
+      steps.tick(ui);
+      assert.equal(asked(ui), 0, "nobody would answer");
+      ui.clock.now += 3000;
+      for (const step of order) steps[step](ui);
+      assert.equal(asked(ui), 1, order.join());
+      ui.clock.now += 3000;
+      steps.tick(ui);
+      assert.equal(asked(ui), 1, "and again at the next turn");
+      ui.clock.now += 3000;
+      steps.back(ui);
+      steps.tick(ui);
+      assert.equal(asked(ui), 1, "a return with the daemon on");
+    }
   }
 });
 
 test("the picker is not asked for while the daemon is off, however the page began", () => {
   const nav = new Element("nav", { "data-poll": "" });
-  for (const offline of [false, true]) {
-    const ui = picking(["echo"]);
+  // The boxes of a room follow the same rule.
+  const pages = [() => picking(["echo"]), () => ticking(["echo"], [])];
+  for (const [offline, make] of [false, true].flatMap((off) => pages.map((make) => [off, make]))) {
+    const ui = make();
     const asked = () => ui.triggered.splice(0).filter(([, name]) => name === "nunchi-agents").length;
     /** The timer's next turn, and what the polled regions then hear. */
     const turn = (status, regions = [nav, ui.live]) => {
@@ -702,7 +1007,7 @@ test("the picker is not asked for while the daemon is off, however the page bega
     assert.equal(turn(200), 1, "one for the recovery");
     assert.equal(turn(200), 1, "and then every turn");
     // Its own failure holds it only until another region is answered.
-    assert.equal(turn(503, [ui.picker]), 1);
+    assert.equal(turn(503, [ui.picker ?? ui.group]), 1);
     assert.equal(turn(200, [nav]), 1);
     assert.equal(turn(200), 1);
   }

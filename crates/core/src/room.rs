@@ -3,10 +3,12 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::text::is_hidden_in_name;
 use crate::{Error, Result};
 
 const MAX_NAME_CHARS: usize = 80;
-const MAX_AGENTS: usize = 10;
+/// Also the most agents one press of the dashboard sends to.
+pub const MAX_AGENTS: usize = 10;
 const MAX_ID_CHARS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,7 +104,7 @@ fn shows(name: &[char], at: usize) -> bool {
         '\u{200D}' => {
             before.is_some_and(|ch| ch == '\u{FE0F}' || is_emoji(ch)) && after.is_some_and(is_emoji)
         }
-        ch => !is_hidden(ch),
+        ch => !is_hidden_in_name(ch),
     }
 }
 
@@ -135,33 +137,6 @@ fn is_emoji(ch: char) -> bool {
     let (ranges, _) = PICTURES.as_chunks::<2>();
     let within = |&[first, last]: &[u32; 2]| (first..=last).contains(&u32::from(ch));
     SYMBOLS.contains(ch) || ranges.iter().any(within)
-}
-
-/// Line breaks, controls, and characters that reorder the text or cannot be seen.
-fn is_hidden(ch: char) -> bool {
-    ch.is_control()
-        || matches!(
-            ch,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180B}'..='\u{180F}'
-                | '\u{200B}'..='\u{200C}'
-                | '\u{200E}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{2800}'
-                | '\u{3164}'
-                | '\u{FE00}'..='\u{FE0E}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-                | '\u{FFF0}'..='\u{FFFB}'
-                | '\u{1BCA0}'..='\u{1BCA3}'
-                | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0000}'..='\u{E0FFF}'
-        )
 }
 
 pub(crate) fn check_agents(agents: &[String]) -> Result<()> {
