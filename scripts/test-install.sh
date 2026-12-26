@@ -85,7 +85,7 @@ run() {
   want=$1
   shift
   got=0
-  installer_sh "$@" <"${script:-$installer}" >"$CASE/log" 2>&1 || got=$?
+  installer_sh "$@" <"$installer" >"$CASE/log" 2>&1 || got=$?
   [ "$got" = "$want" ] || broken "exit $got, expected $want"
   [ -z "$(ls -A "$CASE/tmp")" ] || broken "temporary files left behind"
   [ -z "$(find "$CASE/home" -name '.nunchi.*')" ] || broken "staged file left behind"
@@ -385,18 +385,27 @@ passed
 begin "does nothing when the script is cut off"
 old_binary
 pack
-size=$(wc -c <"$installer")
-last=$(tail -n 1 "$installer" | wc -c)
-end=$((size - last))
-script=$CASE/cut.sh
-at=1
-while [ "$at" -lt "$end" ]; do
-  head -c "$at" "$installer" >"$script"
-  installer_sh <"$script" >"$CASE/log" 2>&1 || true
-  at=$((at + 61))
+# Every function has a namesake on PATH that records that it ran.
+mkdir "$CASE/fake"
+names=$(sed -n 's/^\([a-z_]*\)() {.*/\1/p' "$installer")
+for f in $names; do
+  printf '#!/bin/sh\necho %s >>"$CASE/ran"\n' "$f" >"$CASE/fake/$f"
+  chmod +x "$CASE/fake/$f"
 done
-head -c "$end" "$installer" >"$script"
-run 0
+# Right after each function name, and right after "main" and the whole line that calls it.
+cuts=$(LC_ALL=C awk '
+  /^[a-z_]+\(\) \{/ { print at + index($0, "(") - 1 }
+  /^main "\$@"$/ { print at + 4; print at + length($0); print at + length($0) + 1 }
+  { at += length($0) + 1 }' "$installer")
+[ "$(echo $cuts | wc -w)" -eq "$(($(echo $names | wc -w) + 3))" ] || broken "boundaries not found"
+# Where the last line starts: just before the closing brace.
+end=$(($(wc -c <"$installer") - $(tail -n 1 "$installer" | wc -c)))
+: >"$CASE/log"
+for at in $(seq 1 61 "$end") $cuts "$end"; do
+  head -c "$at" "$installer" >"$CASE/cut.sh"
+  installer_sh PATH="$CASE/fake:$all/bin:/usr/bin:/bin" <"$CASE/cut.sh" >"$CASE/log" 2>&1 || true
+done
+[ ! -e "$CASE/ran" ] || broken "ran from PATH: $(sort -u "$CASE/ran" | tr '\n' ' ')"
 offline
 kept
 passed

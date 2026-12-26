@@ -6,7 +6,9 @@
 # NUNCHI_VERSION      설치할 버전 (예: 0.1.0). 비우면 최신 릴리스.
 # NUNCHI_INSTALL_DIR  설치할 폴더의 절대 경로. 비우면 ~/.local/bin.
 #
-# Nothing runs until the last line, so a download that is cut off does nothing.
+# Everything below is one { } group: sh runs none of it until it has read the closing
+# brace, so a download that is cut off does nothing.
+{
 
 # msg "한국어" "English": prints the one that fits the terminal language.
 msg() {
@@ -171,3 +173,4 @@ main() {
 }
 
 main "$@"
+}
