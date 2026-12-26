@@ -1,10 +1,10 @@
-//! The task, lease, event and replay receipt always commit together.
-use super::{Ledger, TASK_COLUMNS, now_ms, task_from_row};
+//! The task, lease, event and replay receipt always commit together. What expires commits first.
+use super::{Ledger, TASK_COLUMNS, lost, now_ms, task_from_row};
 use crate::Result;
 use crate::inbox::{Action, Outcome, Policy, Preview};
-use crate::model::TaskState;
+use crate::model::{Task, TaskState};
 use crate::provider::ProviderEvent;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 mod pickup;
 #[cfg(test)]
@@ -33,13 +33,7 @@ CREATE TABLE inbox_receipts (
 
 impl Ledger {
     pub(crate) fn sweep(&self) -> Result<bool> {
-        let mut conn = self.lock();
-        let storing = self.lost.storing();
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = self.expire(&tx, now_ms())?;
-        tx.commit()?;
-        storing.stored();
-        Ok(changed)
+        self.expire(&self.lock(), now_ms())
     }
 
     pub(crate) fn inbox(
@@ -48,86 +42,119 @@ impl Ledger {
         policy: Policy,
         action: Action,
     ) -> Result<(Outcome, bool)> {
-        let mut conn = self.lock();
-        let storing = self.lost.storing();
-        if let Action::Claim(id) | Action::Reply { id, .. } = &action {
-            self.lost.event_of(id);
-        }
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let conn = self.lock();
         let now = now_ms();
-        let expired = self.expire(&tx, now)?;
-        let before = tx.total_changes();
-        let result = Queue {
-            conn: &tx,
-            now,
-            policy,
-        }
-        .run(agent, action)?;
-        let changed = expired || tx.total_changes() != before;
-        tx.commit()?;
-        storing.stored();
-        Ok((result, changed))
+        let expired = self.expire(&conn, now);
+        // Only a request that would have stored something loses it. If that cannot be read,
+        // the task it names is taken for the caller's own.
+        let loses = |conn: &Connection| match &action {
+            Action::Claim(id) | Action::Reply { id, .. } => {
+                let queue = Queue { conn, now, policy };
+                let step = queue.step(agent, &action);
+                let writes = !matches!(step, Ok(Step::Answer(_)));
+                writes.then(|| id.clone())
+            }
+            Action::Count | Action::List | Action::Get(_) => None,
+        };
+        self.recording(&conn, loses, |tx| {
+            let expired = expired?;
+            let before = tx.total_changes();
+            let queue = Queue {
+                conn: tx,
+                now,
+                policy,
+            };
+            let outcome = queue.run(agent, &action)?;
+            Ok((outcome, expired || tx.total_changes() != before))
+        })
     }
 
+    /// Expires what is due, each task on its own, and reports whether something was recorded.
     fn expire(&self, conn: &Connection, now: i64) -> Result<bool> {
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {TASK_COLUMNS},claims,max_claims FROM inbox
-             JOIN tasks ON id=task_id WHERE deadline<=?1"
-        ))?;
-        let due = stmt
-            .query_map([now], |row| {
+        // Once a waiting task works again, its lease must still be there to use or to expire.
+        let due = conn
+            .prepare_cached(
+                "SELECT id FROM inbox JOIN tasks ON id=task_id
+                 WHERE deadline<=?1 AND state NOT IN (?2,?3)",
+            )?
+            .query_map(
+                params![now, TaskState::InputRequired, TaskState::AwaitingApproval],
+                |row| row.get(0),
+            )?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let mut changed = Ok(false);
+        for id in due {
+            let loses = |conn: &Connection| lost::is_open(conn, &id).then(|| id.clone());
+            match self.recording(conn, loses, |tx| self.expire_one(tx, &id, now)) {
+                Ok(expired) => changed = changed.map(|before| before || expired),
+                Err(err) => {
+                    // Each of the others would wait as long for whoever holds the ledger.
+                    let busy = lost::is_busy(&err);
+                    changed = changed.and(Err(err));
+                    if busy {
+                        break;
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    fn expire_one(&self, conn: &Connection, id: &str, now: i64) -> Result<bool> {
+        let (task, claims, max_claims) = conn.query_row(
+            &format!(
+                "SELECT {TASK_COLUMNS},claims,max_claims FROM inbox
+                 JOIN tasks ON id=task_id WHERE id=?1"
+            ),
+            [id],
+            |row| {
                 Ok((
                     task_from_row(row)?,
                     row.get::<_, u32>(8)?,
                     row.get::<_, u32>(9)?,
                 ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut changed = false;
-        for (task, claims, max_claims) in due {
-            self.lost.event_of(&task.id);
-            let (event, deadline) = match task.state {
-                TaskState::Submitted if claims == 0 => {
-                    let reason = "expired: not picked up".into();
-                    (Some(ProviderEvent::Failed(reason)), None)
-                }
-                TaskState::Submitted => {
-                    let unit = if claims == 1 {
-                        "delivery"
-                    } else {
-                        "deliveries"
-                    };
-                    let reason = format!(
-                        "expired: not picked up again after {claims} {unit}; {PARTIAL_HANDLING}"
-                    );
-                    (Some(ProviderEvent::Failed(reason)), None)
-                }
-                TaskState::Working if claims >= max_claims => (
-                    Some(ProviderEvent::Failed(format!(
-                        "expired: lease expired {claims} times; {PARTIAL_HANDLING}"
-                    ))),
-                    None,
-                ),
-                TaskState::Working => (
-                    Some(ProviderEvent::LeaseExpired),
-                    Some(pickup::deadline(&self.pickup_limits, &task.agent, now)),
-                ),
-                // Once the task works again, its lease must still be there to use or to expire.
-                TaskState::InputRequired | TaskState::AwaitingApproval => continue,
-                // Nothing expires, but a deadline left due would be selected on every sweep.
-                TaskState::Completed | TaskState::Failed => (None, None),
-            };
-            conn.execute(
-                "UPDATE inbox SET deadline=?2,lease=NULL WHERE task_id=?1",
-                params![task.id, deadline],
-            )?;
-            // Only an event changes what a waiting caller can see.
-            if let Some(event) = event {
-                Ledger::append(conn, task, &event, now)?;
-                changed = true;
+            },
+        )?;
+        let (event, deadline) = match task.state {
+            TaskState::Submitted if claims == 0 => {
+                let reason = "expired: not picked up".into();
+                (Some(ProviderEvent::Failed(reason)), None)
             }
-        }
-        Ok(changed)
+            TaskState::Submitted => {
+                let unit = if claims == 1 {
+                    "delivery"
+                } else {
+                    "deliveries"
+                };
+                let reason = format!(
+                    "expired: not picked up again after {claims} {unit}; {PARTIAL_HANDLING}"
+                );
+                (Some(ProviderEvent::Failed(reason)), None)
+            }
+            TaskState::Working if claims >= max_claims => (
+                Some(ProviderEvent::Failed(format!(
+                    "expired: lease expired {claims} times; {PARTIAL_HANDLING}"
+                ))),
+                None,
+            ),
+            TaskState::Working => (
+                Some(ProviderEvent::LeaseExpired),
+                Some(pickup::deadline(&self.pickup_limits, &task.agent, now)),
+            ),
+            TaskState::InputRequired | TaskState::AwaitingApproval => return Ok(false),
+            // Nothing expires, but a deadline left due would be selected on every sweep.
+            TaskState::Completed | TaskState::Failed => (None, None),
+        };
+        conn.execute(
+            "UPDATE inbox SET deadline=?2,lease=NULL WHERE task_id=?1",
+            params![task.id, deadline],
+        )?;
+        // Only an event changes what a waiting caller can see.
+        let Some(event) = event else {
+            return Ok(false);
+        };
+        Ledger::append(conn, task, &event, now)?;
+        Ok(true)
     }
 }
 
@@ -154,10 +181,23 @@ fn same_holder(header: Option<&str>, lease: &str, claims: u32) -> bool {
     }
 }
 
+/// What a request comes to, before anything is written.
+enum Step {
+    /// This, and nothing is stored.
+    Answer(Outcome),
+    Claim(Task),
+    Reply {
+        task: Task,
+        lease: String,
+        claims: u32,
+    },
+}
+
 impl Queue<'_> {
-    fn run(&self, agent: &str, action: Action) -> Result<Outcome> {
+    fn step(&self, agent: &str, action: &Action) -> Result<Step> {
         let conn = self.conn;
-        let id = match &action {
+        let answer = |outcome| Ok(Step::Answer(outcome));
+        let id = match action {
             Action::Count => {
                 let count = conn.query_row(
                     "SELECT count(*) FROM tasks JOIN inbox ON id=task_id
@@ -165,7 +205,7 @@ impl Queue<'_> {
                     [agent],
                     |r| r.get(0),
                 )?;
-                return Ok(Outcome::Count(count));
+                return answer(Outcome::Count(count));
             }
             Action::List => {
                 // At most 6 JSON bytes per scalar, plus < 128 bytes per UUID and metadata.
@@ -180,7 +220,7 @@ impl Queue<'_> {
                         preview: r.get(2)?,
                     })
                 })?;
-                return Ok(Outcome::List(rows.collect::<rusqlite::Result<_>>()?));
+                return answer(Outcome::List(rows.collect::<rusqlite::Result<_>>()?));
             }
             Action::Get(id) | Action::Claim(id) | Action::Reply { id, .. } => id,
         };
@@ -198,27 +238,77 @@ impl Queue<'_> {
             })
             .optional()?;
         let Some((task, current, claims)) = row else {
-            return Ok(Outcome::Missing);
+            return answer(Outcome::Missing);
         };
-        let deadline = self.now + i64::from(self.policy.lease_secs) * 1000;
         match action {
-            Action::Get(id) => Ok(Outcome::Task {
-                id,
+            Action::Get(_) => answer(Outcome::Task {
+                id: task.id,
                 text: task.prompt,
                 state: task.state,
                 claims,
             }),
-            Action::Claim(id) => {
-                if task.state.is_terminal() {
-                    return Ok(Outcome::Missing);
+            Action::Claim(_) if task.state.is_terminal() => answer(Outcome::Missing),
+            Action::Claim(_) if task.state != TaskState::Submitted => answer(Outcome::Conflict),
+            Action::Claim(_) => Ok(Step::Claim(task)),
+            Action::Reply {
+                lease,
+                answer: given,
+                ..
+            } => {
+                let key = &given.idempotency_key;
+                if let Some((state, saved_lease)) = conn
+                    .query_row(
+                        "SELECT state,lease FROM inbox_receipts WHERE task_id=?1 AND key=?2",
+                        params![id, key],
+                        |r| Ok((r.get::<_, TaskState>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?
+                {
+                    return answer(if !same_holder(lease.as_deref(), &saved_lease, claims) {
+                        Outcome::Conflict
+                    } else if given.is_final != (state == TaskState::Completed) {
+                        Outcome::KeyReused
+                    } else {
+                        Outcome::Replied {
+                            state,
+                            replayed: true,
+                        }
+                    });
                 }
-                if task.state != TaskState::Submitted {
-                    return Ok(Outcome::Conflict);
+                if given.text.len() > self.policy.max_reply_bytes {
+                    return answer(Outcome::TooLarge);
                 }
+                if key.trim().is_empty() || key.len() > 256 {
+                    return answer(Outcome::InvalidKey);
+                }
+                match current {
+                    Some(current)
+                        if task.state == TaskState::Working
+                            && same_holder(lease.as_deref(), &current, claims) =>
+                    {
+                        Ok(Step::Reply {
+                            task,
+                            lease: current,
+                            claims,
+                        })
+                    }
+                    _ => answer(Outcome::Conflict),
+                }
+            }
+            Action::List | Action::Count => unreachable!("queue-wide operations returned above"),
+        }
+    }
+
+    fn run(&self, agent: &str, action: &Action) -> Result<Outcome> {
+        let conn = self.conn;
+        let deadline = self.now + i64::from(self.policy.lease_secs) * 1000;
+        match (self.step(agent, action)?, action) {
+            (Step::Answer(outcome), _) => Ok(outcome),
+            (Step::Claim(task), _) => {
                 let lease = uuid::Uuid::now_v7().to_string();
                 let claims = conn.query_row(
                     "UPDATE inbox SET deadline=?2,lease=?3,claims=claims+1 WHERE task_id=?1 RETURNING claims",
-                    params![id, deadline, lease],
+                    params![task.id, deadline, lease],
                     |row| row.get(0),
                 )?;
                 Ledger::append(conn, task, &ProviderEvent::Delivered, self.now)?;
@@ -228,45 +318,19 @@ impl Queue<'_> {
                     claims,
                 })
             }
-            Action::Reply { id, lease, answer } => {
-                let key = answer.idempotency_key;
-                if let Some((state, saved_lease)) = conn
-                    .query_row(
-                        "SELECT state,lease FROM inbox_receipts WHERE task_id=?1 AND key=?2",
-                        params![id, key],
-                        |r| Ok((r.get::<_, TaskState>(0)?, r.get::<_, String>(1)?)),
-                    )
-                    .optional()?
-                {
-                    return Ok(if !same_holder(lease.as_deref(), &saved_lease, claims) {
-                        Outcome::Conflict
-                    } else if answer.is_final != (state == TaskState::Completed) {
-                        Outcome::KeyReused
-                    } else {
-                        Outcome::Replied {
-                            state,
-                            replayed: true,
-                        }
-                    });
-                }
-                if answer.text.len() > self.policy.max_reply_bytes {
-                    return Ok(Outcome::TooLarge);
-                }
-                if key.trim().is_empty() || key.len() > 256 {
-                    return Ok(Outcome::InvalidKey);
-                }
-                let Some(current) = current.as_deref() else {
-                    return Ok(Outcome::Conflict);
-                };
-                if task.state != TaskState::Working
-                    || !same_holder(lease.as_deref(), current, claims)
-                {
-                    return Ok(Outcome::Conflict);
-                }
+            (
+                Step::Reply {
+                    task,
+                    lease,
+                    claims,
+                },
+                Action::Reply { id, answer, .. },
+            ) => {
+                let text = answer.text.clone();
                 let event = if answer.is_final {
-                    ProviderEvent::Reply(answer.text)
+                    ProviderEvent::Reply(text)
                 } else {
-                    ProviderEvent::Progress(answer.text)
+                    ProviderEvent::Progress(text)
                 };
                 let next = Ledger::append(conn, task, &event, self.now)?;
                 conn.execute(
@@ -274,19 +338,19 @@ impl Queue<'_> {
                     params![
                         id,
                         (!answer.is_final).then_some(deadline),
-                        (!answer.is_final).then_some(current)
+                        (!answer.is_final).then_some(&lease)
                     ],
                 )?;
                 conn.execute(
                     "INSERT INTO inbox_receipts(task_id,key,state,generation,lease) VALUES(?1,?2,?3,?4,?5)",
-                    params![id, key, next.state, claims, current],
+                    params![id, answer.idempotency_key, next.state, claims, lease],
                 )?;
                 Ok(Outcome::Replied {
                     state: next.state,
                     replayed: false,
                 })
             }
-            Action::List | Action::Count => unreachable!("queue-wide operations returned above"),
+            (Step::Reply { .. }, _) => unreachable!("only a reply gets here"),
         }
     }
 }

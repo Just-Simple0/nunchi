@@ -33,7 +33,7 @@ impl Claimed {
             policy: POLICY,
             now: self.task.created_ms + after_ms,
         }
-        .run("a", action)
+        .run("a", &action)
         .unwrap()
     }
 

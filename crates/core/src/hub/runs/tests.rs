@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -23,6 +24,9 @@ use crate::relay::Language;
 use crate::room::{NewRoom, RoomChange, RoomQuery};
 use crate::run::{Run, StartRun};
 
+mod logs;
+use logs::Logs;
+
 /// Only ends a test that hangs.
 const LIMIT: Duration = Duration::from_secs(60);
 
@@ -43,6 +47,8 @@ struct Agent {
     broken: Broken,
     /// Told whenever an agent is asked what it can do.
     asked: Arc<Notify>,
+    /// How often that was.
+    asks: Arc<AtomicU32>,
     on_look: OnLook,
 }
 
@@ -61,6 +67,7 @@ impl Provider for Agent {
 
     fn capabilities(&self) -> Capabilities {
         self.asked.notify_one();
+        self.asks.fetch_add(1, Ordering::Relaxed);
         self.check("capabilities");
         Capabilities {
             delivery: Delivery::Push,
@@ -100,6 +107,8 @@ struct Daemon {
     broken: Broken,
     /// Told whenever an agent is asked what it can do.
     asked: Arc<Notify>,
+    /// How often that was.
+    asks: Arc<AtomicU32>,
     on_look: OnLook,
     stop: oneshot::Sender<()>,
     running: JoinHandle<Result<()>>,
@@ -111,6 +120,7 @@ impl Daemon {
         let (sender, sent) = mpsc::unbounded_channel();
         let broken = Broken::default();
         let asked = Arc::new(Notify::new());
+        let asks = Arc::new(AtomicU32::new(0));
         let on_look = OnLook::default();
         let agent = |id, inbox| -> Arc<dyn Provider> {
             Arc::new(Agent {
@@ -119,6 +129,7 @@ impl Daemon {
                 sent: sender.clone(),
                 broken: Arc::clone(&broken),
                 asked: Arc::clone(&asked),
+                asks: Arc::clone(&asks),
                 on_look: Arc::clone(&on_look),
             })
         };
@@ -136,6 +147,7 @@ impl Daemon {
             sent,
             broken,
             asked,
+            asks,
             on_look,
             stop,
             running: tokio::spawn(run),
@@ -539,6 +551,8 @@ async fn a_run_that_lost_an_event_never_goes_on_and_others_do() {
     }
 }
 
+const SETTLING: &str = "storing that a run stopped or a task was not sent";
+
 #[tokio::test]
 async fn a_stop_that_cannot_be_stored_is_tried_again_without_any_news() {
     let mut daemon = start().await;
@@ -546,16 +560,17 @@ async fn a_stop_that_cannot_be_stored_is_tried_again_without_any_news() {
     let (_, _, sink) = daemon.arrival().await;
     let db = daemon.db();
     db.execute_batch(NO_END).unwrap();
+    let logs = Logs::start();
     lose(&db, &sink, ProviderEvent::Progress("x".into())).await;
-    // Forgets that the agents were asked when the task was sent.
-    let _ = timeout(Duration::ZERO, daemon.asked.notified()).await;
-    let reply = ProviderEvent::Reply("answer".into());
-    sink.emit_with_state(reply, "cursor", "1").await.unwrap();
-    // `b` is asked in each try. The reply is the last news: it can be seen by a try that was
-    // going on and by the one it causes, so the third is there without any.
-    for _ in 0..3 {
-        timeout(LIMIT, daemon.asked.notified()).await.unwrap();
-    }
+    // The first try fails. Whatever news there was cannot bring the next one forward.
+    timeout(LIMIT, async {
+        while logs.with(SETTLING).is_empty() {
+            tokio::task::yield_now().await;
+            daemon.hub.ledger.idle().await;
+        }
+    })
+    .await
+    .unwrap();
     db.execute_batch("DROP TRIGGER no_end").unwrap();
     assert_eq!(daemon.ended("r").await, RunStop::Unknown);
     assert_eq!(daemon.count().await, 1);
@@ -653,5 +668,130 @@ async fn a_stored_task_that_cannot_be_sent_fails_and_ends_its_run() {
     let asked = daemon.client.ask("a", "x").await.unwrap();
     let failed = daemon.client.wait(&asked.id, LIMIT).await.unwrap();
     assert_eq!(failed.state, TaskState::Failed);
+    daemon.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_outage_is_logged_when_it_begins_once_a_minute_and_when_it_is_over() {
+    let logs = Logs::start();
+    let mut outage = Outage::of("trying");
+    outage.worked();
+    for _ in 0..150 {
+        outage.failed(&Error::ShuttingDown);
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    for _ in 0..2 {
+        outage.worked();
+    }
+    outage.failed(&Error::ShuttingDown);
+    let lines = logs.with("trying");
+    let tries = ["=1 ", "=61 ", "=121 ", "=150 ", "=1 "];
+    assert_eq!(lines.len(), tries.len(), "{lines:?}");
+    for (line, tries) in lines.iter().zip(tries) {
+        assert!(line.contains(&format!("failed_tries{tries}")), "{line}");
+    }
+    assert!(lines[3].contains("works again"));
+}
+
+#[tokio::test]
+async fn other_news_makes_no_more_tries_questions_or_log_lines() {
+    let mut daemon = start().await;
+    daemon.begin("r", ["a", "b"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    let other = daemon.client.ask("a", "x").await.unwrap();
+    let (_, _, busy) = daemon.arrival().await;
+    let db = daemon.db();
+    db.execute_batch(NO_END).unwrap();
+    let logs = Logs::start();
+    let begun = tokio::time::Instant::now();
+    lose(&db, &sink, ProviderEvent::Progress("x".into())).await;
+    let asks = daemon.asks.load(Ordering::Relaxed);
+    let reply = ProviderEvent::Reply("answer".into());
+    sink.emit_with_state(reply, "cursor", "1").await.unwrap();
+    for n in 0..200 {
+        let news = ProviderEvent::Progress(n.to_string());
+        busy.emit_with_state(news, "cursor", "1").await.unwrap();
+    }
+    answer(&busy, "answer");
+    daemon.client.wait(&other.id, LIMIT).await.unwrap();
+    db.execute_batch("DROP TRIGGER no_end").unwrap();
+    assert_eq!(daemon.ended("r").await, RunStop::Unknown);
+    // The last try is noted after it has woken the test.
+    while logs.with("works again").is_empty() {
+        tokio::task::yield_now().await;
+    }
+    let seconds = begun.elapsed().as_secs();
+    assert_eq!(daemon.asks.load(Ordering::Relaxed), asks);
+    let settling = logs.with(SETTLING);
+    // It began and it was over. The third line is about the lost event itself.
+    assert_eq!(
+        (settling.len(), logs.with("").len()),
+        (2, 3),
+        "{settling:?}"
+    );
+    let (_, tries) = settling[1].split_once("failed_tries=").unwrap();
+    let tries: u64 = tries.split(' ').next().unwrap().parse().unwrap();
+    assert!((1..=seconds + 1).contains(&tries), "{tries} in {seconds} s");
+    println!("failed tries {tries}, log lines {}", logs.with("").len());
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn an_event_whose_sender_gave_up_waiting_for_the_queue_is_lost() {
+    let mut daemon = start().await;
+    daemon.begin("r", ["a", "b"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    // Nothing else runs on this thread meanwhile, so none of them is taken off the queue.
+    for _ in 0..QUEUE {
+        sink.emit(ProviderEvent::Progress("x".into())).unwrap();
+    }
+    let asked = sink.emit_with_state(approval(ApprovalKind::Card), "cursor", "1");
+    let mut asked = Box::pin(asked);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(asked.as_mut().poll(&mut context).is_pending());
+    drop(asked);
+    let reply = ProviderEvent::Reply("answer".into());
+    sink.emit_with_state(reply, "cursor", "1").await.unwrap();
+    assert_eq!(daemon.ended("r").await, RunStop::Unknown);
+    assert_eq!(daemon.count().await, 1);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn an_unsent_task_whose_failure_is_not_stored_fails_later_and_is_never_sent() {
+    let mut daemon = start().await;
+    daemon.begin("r", ["a", "b"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    let db = daemon.db();
+    db.execute_batch(
+        "CREATE TRIGGER no_failure BEFORE INSERT ON events WHEN NEW.kind = 'failed'
+         BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+    )
+    .unwrap();
+    panic_at(&daemon, 2);
+    answer(&sink, "answer");
+    // The run does not wait for the failure of its task.
+    assert_eq!(daemon.ended("r").await, RunStop::Unknown);
+    let second = daemon.run("r").await.task.id;
+    panic_at(&daemon, 2);
+    let plain = daemon.client.ask("a", "x").await.unwrap().id;
+    for id in [&second, &plain] {
+        let task = daemon.client.status(id).await.unwrap();
+        assert_eq!(task.state, TaskState::Submitted);
+    }
+    db.execute_batch("DROP TRIGGER no_failure").unwrap();
+    for id in [&second, &plain] {
+        let task = daemon.client.wait(id, LIMIT).await.unwrap();
+        assert_eq!(
+            task.error.as_deref(),
+            Some("not sent: agent adapter panicked")
+        );
+        let sql = "SELECT count(*) FROM events WHERE task_id = ?1 AND kind = 'failed'";
+        let failures: u32 = db.query_row(sql, [id], |row| row.get(0)).unwrap();
+        assert_eq!(failures, 1);
+    }
+    // The first thing that reaches an agent is a new request.
+    let next = daemon.client.ask("a", "new").await.unwrap();
+    assert_eq!(daemon.arrival().await.1.id, next.id);
     daemon.stop().await;
 }

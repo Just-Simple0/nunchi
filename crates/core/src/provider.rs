@@ -173,13 +173,17 @@ impl EventSink {
             value: value.to_owned(),
             done,
         };
-        self.events
-            .send(Queued {
-                event,
-                write: Some(write),
-            })
-            .await
-            .map_err(|_| ProviderError::SinkClosed)?;
+        let mut place = Place {
+            sink: self,
+            taken: false,
+        };
+        let free = self.events.reserve().await;
+        let free = free.map_err(|_| ProviderError::SinkClosed)?;
+        free.send(Queued {
+            event,
+            write: Some(write),
+        });
+        place.taken = true;
         stored
             .await
             .map_err(|_| ProviderError::SinkClosed)?
@@ -188,6 +192,21 @@ impl EventSink {
 
     pub fn state(&self) -> &StateStore {
         &self.state
+    }
+}
+
+/// An event that waits for a place in a full queue. Dropped before it has one, also because
+/// its sender gave up, the event is never recorded.
+struct Place<'a> {
+    sink: &'a EventSink,
+    taken: bool,
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        if !self.taken {
+            self.sink.state.ledger.lose(&self.sink.task_id);
+        }
     }
 }
 

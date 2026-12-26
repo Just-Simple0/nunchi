@@ -137,16 +137,24 @@ fn load(conn: &Connection, id: &str) -> Result<Option<Run>> {
 }
 
 impl Ledger {
-    /// The runs that go on and whose newest task is completed.
+    /// The runs that go on and whose newest task is completed. One that lost an event is only
+    /// ended.
     pub(crate) fn due_runs(&self) -> Result<Vec<String>> {
-        Ok(self
-            .lock()
+        let conn = self.lock();
+        let due = conn
             .prepare_cached(
                 "SELECT id FROM runs WHERE stop IS NULL AND ?1 = (
                     SELECT state FROM tasks WHERE run_id = runs.id ORDER BY run_step DESC LIMIT 1)",
             )?
             .query_map([TaskState::Completed], |row| row.get(0))?
-            .collect::<rusqlite::Result<_>>()?)
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        let mut going = Vec::new();
+        for id in due {
+            if !self.is_lost(&conn, &id)? {
+                going.push(id);
+            }
+        }
+        Ok(going)
     }
 
     /// Who gets the reply after the newest task of a run. [`Ledger::hand_over`] decides anew.

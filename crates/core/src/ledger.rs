@@ -224,21 +224,18 @@ impl Ledger {
         event: &ProviderEvent,
         write: Option<(&str, &str, &str)>,
     ) -> Result<Task> {
-        let mut conn = self.lock();
-        let storing = self.lost.storing();
-        self.lost.event_of(task_id);
-        // Taking the write lock first waits for another connection's write. Only a read that
-        // turned into a write would be refused instead.
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current =
-            load_task(&tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
-        let task = Self::append(&tx, current, event, now_ms())?;
-        if let Some((agent, key, value)) = write {
-            state::put(&tx, agent, key, value)?;
-        }
-        tx.commit()?;
-        storing.stored();
-        Ok(task)
+        let conn = self.lock();
+        // After its end a task's events are only logged.
+        let loses = |conn: &Connection| lost::is_open(conn, task_id).then(|| task_id.to_owned());
+        self.recording(&conn, loses, |tx| {
+            let current =
+                load_task(tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
+            let task = Self::append(tx, current, event, now_ms())?;
+            if let Some((agent, key, value)) = write {
+                state::put(tx, agent, key, value)?;
+            }
+            Ok(task)
+        })
     }
 
     fn append(tx: &Connection, current: Task, event: &ProviderEvent, now: i64) -> Result<Task> {

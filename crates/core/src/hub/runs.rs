@@ -4,29 +4,40 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::{Instant, sleep_until};
+
+use super::outage::Outage;
 use super::{Hub, lock, notify};
 use crate::ledger::Route;
 use crate::room::Room;
 use crate::run::RunStop;
 use crate::{Error, Result};
 
-/// Between two tries to store that a run stopped, when nothing else is recorded meanwhile.
+/// Between two tries of what the ledger refuses.
 const RETRY: Duration = Duration::from_secs(1);
 
 impl Hub {
     /// Passes on every reply that is due, whenever something was recorded, until the hub stops.
-    /// A run that cannot go on, or that lost an event, is ended instead. While that cannot be
-    /// stored, only that is tried again.
+    /// A run that cannot go on is ended instead, like one that lost an event. While that
+    /// cannot be stored, it is tried once in a while, whatever else is recorded.
     pub(crate) async fn run_relays(self: Arc<Self>) {
         let mut changes = self.changed.subscribe();
+        let mut looking = Outage::of("looking for replies to pass on");
+        let mut settling = Outage::of("storing that a run stopped or a task was not sent");
+        let mut settle_at = None;
         loop {
-            let mut again = false;
-            let due = self.ledger.blocking(|ledger| ledger.due_runs()).await;
-            let due = due.unwrap_or_else(|err| {
-                tracing::error!(%err, "could not look for replies to pass on");
-                again = true;
-                Vec::new()
-            });
+            let mut look_at = None;
+            let due = match self.ledger.blocking(|ledger| ledger.due_runs()).await {
+                Ok(due) => {
+                    looking.worked();
+                    due
+                }
+                Err(err) => {
+                    looking.failed(&err);
+                    look_at = Some(Instant::now() + RETRY);
+                    Vec::new()
+                }
+            };
             for id in due {
                 // On its own, so that a panic ends this run and not the others.
                 let (hub, run) = (Arc::clone(&self), id.clone());
@@ -43,18 +54,23 @@ impl Hub {
                 }
                 self.ledger.lose(&id);
             }
-            match self.end_lost_runs().await {
-                Ok(()) => {}
-                Err(Error::ShuttingDown) => return,
-                Err(err) => {
-                    tracing::error!(%err, "could not store that a run stopped; it does not go on");
-                    again = true;
-                }
+            if settle_at.is_none_or(|at| at <= Instant::now()) {
+                settle_at = match self.settle_lost().await {
+                    Ok(()) => {
+                        settling.worked();
+                        None
+                    }
+                    Err(Error::ShuttingDown) => return,
+                    Err(err) => {
+                        settling.failed(&err);
+                        Some(Instant::now() + RETRY)
+                    }
+                };
             }
             let retry = async {
-                match again {
-                    true => tokio::time::sleep(RETRY).await,
-                    false => std::future::pending().await,
+                match settle_at.into_iter().chain(look_at).min() {
+                    Some(at) => sleep_until(at).await,
+                    None => std::future::pending().await,
                 }
             };
             tokio::select! {
@@ -64,19 +80,19 @@ impl Hub {
         }
     }
 
-    async fn end_lost_runs(&self) -> Result<()> {
+    async fn settle_lost(&self) -> Result<()> {
         let admission = self.enter()?;
-        let ended = self
+        let (stored, settled) = self
             .ledger
             .blocking(move |ledger| {
                 let _admission = admission;
-                ledger.end_lost_runs()
+                Ok(ledger.settle_lost())
             })
             .await?;
-        if ended {
+        if stored {
             notify(&self.changed);
         }
-        Ok(())
+        settled
     }
 
     async fn hand_over(&self, run_id: &str) -> Result<()> {

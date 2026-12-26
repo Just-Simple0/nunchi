@@ -1,4 +1,5 @@
 mod block;
+mod outage;
 mod rooms;
 mod runs;
 #[cfg(test)]
@@ -202,11 +203,11 @@ impl Hub {
             .ledger
             .blocking(move |ledger| {
                 let _admission = admission;
-                ledger.record(&id, &ProviderEvent::Failed(reason))
+                ledger.fail_unsent(&id, &reason)
             })
             .await;
         if let Err(err) = failed {
-            tracing::error!(task_id = %task.id, %err, "could not record that a task was not sent");
+            tracing::error!(task_id = %task.id, %err, "could not record that a task was not sent; trying again");
         }
         notify(&self.changed);
     }
@@ -369,6 +370,7 @@ impl Hub {
     }
 
     pub(crate) async fn sweep_inboxes(&self) {
+        let mut sweeping = outage::Outage::of("expiring inbox tasks");
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let Ok(admission) = self.enter() else {
@@ -382,10 +384,14 @@ impl Hub {
                 })
                 .await;
             match result {
-                Ok(true) => notify(&self.changed),
-                Ok(false) => {}
+                Ok(changed) => {
+                    sweeping.worked();
+                    if changed {
+                        notify(&self.changed);
+                    }
+                }
                 Err(err) => {
-                    tracing::error!(%err, "inbox sweep failed");
+                    sweeping.failed(&err);
                     // An event that was not stored ends the run of its task.
                     notify(&self.changed);
                 }
