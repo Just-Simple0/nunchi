@@ -108,6 +108,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_repeated_and_malformed_headers_do_not_hide_a_valid_choice() {
+        let long = [b"x,".repeat(30_000), b"ko".to_vec()].concat();
+        let mut repeated = vec![b"en;q=0.1".to_vec(); 100];
+        repeated.push(b"ko".to_vec());
+        for lines in [
+            vec![long],
+            repeated,
+            vec![vec![0xff, 0xfe], b"ko".to_vec()],
+            vec![b";;;, en;q, ko;q=0.5".to_vec()],
+            vec![b"en;q=0., ko;q=0.1".to_vec()],
+            vec![b"en;q=1.0000, ko;q=0.1".to_vec()],
+        ] {
+            let mut headers = HeaderMap::new();
+            for line in &lines {
+                headers.append(header::ACCEPT_LANGUAGE, line.as_slice().try_into().unwrap());
+            }
+            assert_eq!(Lang::browser(&headers), Lang::Ko, "{:?}", lines.last());
+        }
+    }
+
+    #[test]
     fn first_nonempty_locale_wins() {
         for (values, expected) in [
             (["ko", "C", ""], Lang::Ko),

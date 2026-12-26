@@ -6,18 +6,29 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 use super::harness::{Daemon, HOSTILE, Web, answering, outlast, unanswering};
+use crate::Lang;
 use crate::views::query_value;
 
 async fn logged_in() -> (Daemon, Web) {
+    logged_in_with(Lang::Ko).await
+}
+
+async fn logged_in_with(lang: Lang) -> (Daemon, Web) {
     let daemon = Daemon::start().await;
-    let web = Web::start(daemon.socket()).await;
+    let web = Web::with_language(daemon.socket(), Some(lang), None).await;
     web.log_in().await;
     (daemon, web)
 }
 
 #[tokio::test]
 async fn agent_and_user_text_is_only_ever_text() {
-    let (daemon, web) = logged_in().await;
+    for lang in [Lang::Ko, Lang::En] {
+        only_ever_text(lang).await;
+    }
+}
+
+async fn only_ever_text(lang: Lang) {
+    let (daemon, web) = logged_in_with(lang).await;
     let answered = daemon.ask("helper", HOSTILE).await;
     daemon.record(&answered.id, ProviderEvent::Progress(HOSTILE.into()));
     daemon.record(&answered.id, ProviderEvent::Reply(HOSTILE.into()));
@@ -90,7 +101,13 @@ async fn agent_and_user_text_is_only_ever_text() {
 
 #[tokio::test]
 async fn approval_content_stays_on_the_approvals_page_and_its_task() {
-    let (daemon, web) = logged_in().await;
+    for (lang, nothing_found) in [(Lang::Ko, "결과 0개"), (Lang::En, "0 results")] {
+        approval_content_stays(lang, nothing_found).await;
+    }
+}
+
+async fn approval_content_stays(lang: Lang, nothing_found: &str) {
+    let (daemon, web) = logged_in_with(lang).await;
     let task = daemon.ask("helper", "buy it").await;
     daemon.approval(&task, "key-1", "code 482913 please", "option-771");
     for path in ["/approvals".to_owned(), format!("/task?id={}", task.id)] {
@@ -121,7 +138,7 @@ async fn approval_content_stays_on_the_approvals_page_and_its_task() {
         assert!(!body.contains("code 482913 please"), "{path}");
         assert!(!body.contains("option-771"), "{path}");
     }
-    assert!(web.page("/search?q=482913").await.contains("결과 0개"));
+    assert!(web.page("/search?q=482913").await.contains(nothing_found));
 }
 
 #[tokio::test]
