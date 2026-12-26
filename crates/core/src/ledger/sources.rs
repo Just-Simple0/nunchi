@@ -3,7 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::load_current;
-use crate::model::{Task, TaskRef, TaskState};
+use crate::model::{MAX_PASSED_TO, Task, TaskRef, TaskState};
 use crate::{Error, Result};
 
 /// Only adds: existing tasks stay as they are, without a source.
@@ -47,14 +47,20 @@ pub(super) fn of_task(conn: &Connection, task_id: &str) -> Result<Option<TaskRef
         .optional()?)
 }
 
-/// The tasks that pass on this task's reply, oldest first.
+/// See [`Task::passed_to`].
 pub(super) fn passed_to(conn: &Connection, task_id: &str) -> Result<Vec<TaskRef>> {
-    Ok(conn
+    let mut tasks = conn
         .prepare_cached(
-            "SELECT id, agent FROM tasks WHERE source_task_id = ?1 ORDER BY created_ms, id",
+            "SELECT id, agent FROM tasks WHERE source_task_id = ?1
+             ORDER BY created_ms DESC, id DESC LIMIT ?2",
         )?
-        .query_map([task_id], task_ref)?
-        .collect::<rusqlite::Result<_>>()?)
+        .query_map(
+            params![task_id, const { MAX_PASSED_TO as u32 + 1 }],
+            task_ref,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    tasks.reverse();
+    Ok(tasks)
 }
 
 fn task_ref(row: &Row<'_>) -> rusqlite::Result<TaskRef> {

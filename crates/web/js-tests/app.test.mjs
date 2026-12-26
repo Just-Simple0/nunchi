@@ -129,7 +129,7 @@ class Element {
 }
 
 /** A chat page with the script running in it. */
-function page(lang = "ko", overview = false, { loaded = true, room = false } = {}) {
+function page(lang = "ko", overview = false, { loaded = true, room = false, passing = false } = {}) {
   const button = new Element("button", { type: "submit" });
   const result = new Element("div", { id: "send-result" });
   const prompt = new Element("textarea", { id: "prompt" });
@@ -146,6 +146,13 @@ function page(lang = "ko", overview = false, { loaded = true, room = false } = {
   if (overview) live.setAttribute("data-overview", "");
   const connection = new Element("div", { id: "connection" });
   const body = new Element("body", {}, connection, live, composer);
+  if (passing) {
+    // The page that passes a reply on arrives with its question.
+    body.append(
+      new Element("div", { id: "pass-result" }, new Element("span", { "data-question": "" })),
+      new Element("form", { id: "pass-send" }, new Element("button", { type: "submit" })),
+    );
+  }
 
   const listeners = new Map();
   const frames = [];
@@ -172,7 +179,10 @@ function page(lang = "ko", overview = false, { loaded = true, room = false } = {
     setInterval: (callback) => intervals.push(callback),
     performance: { now: () => clock.now },
     requestAnimationFrame: (run) => frames.push(run),
-    ...(loaded && { htmx: { trigger: (target, name) => triggered.push([target, name]) } }),
+    ...(loaded && { htmx: {
+      trigger: (target, name) => triggered.push([target, name]),
+      process: (target) => triggered.push([target, "processed"]),
+    } }),
     ResizeObserver: class {
       observe() {}
     },
@@ -405,6 +415,45 @@ test("'the daemon is off' reads as the earlier send once it answers again", () =
   assert.doesNotMatch(ui.said(), /아까/, "a poll from before the send says nothing new");
   ui.answer(ui.live, ui.poll(), 200);
   assert.match(ui.said(), /아까 누른 글은 데몬이 꺼져 있어서 못 보냈어/);
+});
+
+test("the results of the others stay when the daemon answers again", () => {
+  const ui = page();
+  const xhr = ui.press(1);
+  const link = new Element("a", { href: "/s/key/task?id=t-1" }, "작업 보기");
+  const off = () => new Element("span", { "data-was-off": "" }, "데몬이 꺼져 있어서 못 보냈어.");
+  ui.result.replaceChildren(new Element("ul", {},
+    new Element("li", {}, "맡겼어. ", link), new Element("li", {}, off()), new Element("li", {}, off())));
+  ui.answer(ui.composer, xhr, 200);
+  ui.answer(ui.live, ui.poll(), 200);
+  assert.equal(ui.result.querySelector("a[href]"), link);
+  assert.match(ui.said(), /맡겼어\. 작업 보기/);
+  assert.equal(ui.said().match(/아까 누른 글은/g).length, 2);
+});
+
+test("passing on, a press counts a second after the question was painted", () => {
+  const ui = page("ko", false, { passing: true });
+  const form = ui.document.getElementById("pass-send");
+  const button = form.querySelector("button");
+  const passed = ui.document.getElementById("pass-result");
+  const submit = (at, value = "send") => {
+    ui.emit("pointerdown", { target: button, timeStamp: at });
+    return !ui.emit("submit", {
+      target: form, submitter: { value }, timeStamp: at + 5_000,
+      preventDefault() {
+        this.prevented = true;
+      },
+    }).prevented;
+  };
+  assert.equal(submit(9_000), false, "made before it was on screen");
+  ui.clock.now = 10_000;
+  ui.paint();
+  assert.equal(submit(10_999), false);
+  assert.match(passed.textContent.replaceAll("\u00a0", " "), /너무 빨랐어/);
+  assert.ok(passed.querySelector("[data-question]"));
+  assert.ok(submit(11_100, "edit"), "going back is no answer");
+  assert.equal(submit(11_500), false, "clicking on starts it over");
+  assert.ok(submit(12_500));
 });
 
 test("an answer overtaken by 'the daemon is off' does not say it is back", () => {
@@ -812,6 +861,30 @@ test("after a partial send only the ones that did not get it stay ticked", () =>
   const all = ticking(["echo", "duet"], ["echo", "duet"]);
   all.told();
   assert.deepEqual(all.now(), ["echo", "duet"]);
+});
+
+test("after a partial send the answer is acknowledged once the boxes are unticked", () => {
+  const ui = ticking(["echo", "duet"], ["echo", "duet"]);
+  const answered = (...marks) => {
+    const ack = new Element("span", { "data-ack": "f" });
+    ui.triggered.length = 0;
+    ui.result.replaceChildren(
+      ...marks.map((agent) => new Element("span", { "data-done": agent })), ack);
+    ui.emit("htmx:afterSwap", { detail: { target: ui.result } });
+    return ack;
+  };
+  const own = () => ui.triggered.splice(0).filter(([, name]) => name === "nunchi-unticked");
+  const ack = answered("echo");
+  assert.deepEqual(ui.now(), ["duet"]);
+  // htmx listens for the event only once it has seen the new element.
+  assert.deepEqual(ui.triggered, [[ack, "processed"], [ack, "nunchi-unticked"]]);
+  ui.triggered.length = 0;
+  ui.emit("htmx:afterSwap", { detail: { target: ui.result } });
+  assert.deepEqual(own(), [], "htmx announces the swap again for the new form id");
+  ui.emit("visibilitychange", {});
+  assert.deepEqual(own(), [[ack, "nunchi-unticked"]], "held back in a hidden tab, it goes now");
+  answered();
+  assert.deepEqual(own(), [], "a full success is acknowledged by htmx itself");
 });
 
 test("the picker is asked for once when a return, a recovery and the timer meet", () => {

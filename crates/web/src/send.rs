@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
 use nunchi_core::model::AskOptions;
 use nunchi_core::relay::clean_note;
+use nunchi_core::room::MAX_AGENTS;
 use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
 
@@ -60,10 +61,10 @@ impl Press {
     /// What counts as the same words. Each preview of a reply has its own code in the text,
     /// so a relayed reply goes by its source and the note as it is sent.
     fn words(&self, forms: &Forms) -> Words {
-        let print = |agents: &[&String]| match &self.relayed {
-            Some(Relayed { source, note }) => {
-                forms.fingerprint((agents, true, source, clean_note(note)))
-            }
+        let relayed = self.relayed.as_ref();
+        let relayed = relayed.map(|relayed| (&relayed.source, clean_note(&relayed.note)));
+        let print = |agents: &[&String]| match &relayed {
+            Some(relayed) => forms.fingerprint((agents, true, relayed)),
             None => forms.fingerprint((agents, false, &self.text)),
         };
         let mut everyone: Vec<&String> = self.agents.iter().collect();
@@ -89,10 +90,33 @@ pub(crate) enum Answer {
     Done { results: Results, repeated: bool },
     /// Certainly nothing went to anyone, so the form may be used again.
     Refused(Results),
-    /// Nothing went: these agents may already have the words. The id sends them anyway.
-    Ask(Vec<String>, Option<String>),
+    /// Nothing went: some agents may already have the words.
+    Ask(Asked),
     /// Too many sends are unconfirmed; nothing went.
     Full,
+}
+
+/// A question on its way to the reader.
+pub(crate) struct Asked {
+    /// The agents that may already have the words.
+    pub about: Vec<String>,
+    press: u64,
+    covers: u64,
+    preview: Option<u64>,
+}
+
+impl Asked {
+    /// The id that sends the words anyway. The time to read the question starts here, so this
+    /// comes last, when the page is otherwise ready.
+    pub fn confirm(&self, app: &App) -> Option<String> {
+        let question = Question {
+            press: self.press,
+            covers: self.covers,
+            about: self.about.clone(),
+            at: Instant::now(),
+        };
+        lock(app).issue_for(Some(question), self.preview).ok()
+    }
 }
 
 /// Sends what was pressed. Whether any agent has to be asked about is settled for all of
@@ -138,16 +162,12 @@ pub(crate) async fn press(app: &Arc<App>, press: Press) -> Answer {
         Ok(Ok((_, results, repeated))) => Answer::Done { results, repeated },
         Ok(Err(Stop::Refused(results))) => Answer::Refused(results),
         Ok(Err(Stop::Full)) => Answer::Full,
-        Ok(Err(Stop::Ask(covers, about))) => {
-            let question = Question {
-                press: pressed,
-                covers,
-                about: about.clone(),
-                at: Instant::now(),
-            };
-            let confirm = lock(app).issue_for(Some(question), preview).ok();
-            Answer::Ask(about, confirm)
-        }
+        Ok(Err(Stop::Ask(covers, about))) => Answer::Ask(Asked {
+            about,
+            press: pressed,
+            covers,
+            preview,
+        }),
         // The tasks may have gone before the failure.
         Err(_) => {
             lock(app).abandon(&press.form);
@@ -242,6 +262,31 @@ pub(crate) fn line_feeds(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
+/// Takes one more receiver off a form, each once, or says in both languages why it cannot.
+pub(crate) fn add_receiver(
+    agents: &mut Vec<String>,
+    agent: String,
+) -> Result<(), (&'static str, &'static str)> {
+    if agent.is_empty() {
+        return Err(NOBODY);
+    }
+    if !agents.contains(&agent) {
+        if agents.len() == MAX_AGENTS {
+            return Err((
+                "안 보냈어. 비서는 한 번에 10개까지 고를 수 있어.",
+                "Not sent. Choose at most 10 assistants at once.",
+            ));
+        }
+        agents.push(agent);
+    }
+    Ok(())
+}
+
+const NOBODY: (&str, &str) = (
+    "안 보냈어. 받을 비서를 골라 줘.",
+    "Not sent. Choose at least one assistant.",
+);
+
 pub(crate) async fn send(
     Extension(lang): Extension<Lang>,
     State(app): State<Arc<App>>,
@@ -249,12 +294,13 @@ pub(crate) async fn send(
 ) -> Response {
     let mut allowed = false;
     let mut input = Press::default();
+    let mut receivers = Ok(());
     for (field, value) in fields {
         match field.as_str() {
             "csrf" => allowed = same(&app.secrets.csrf, &value),
             "form" => input.form = value,
             // One for each box that is ticked.
-            "agent" if !input.agents.contains(&value) => input.agents.push(value),
+            "agent" => receivers = receivers.and(add_receiver(&mut input.agents, value)),
             "prompt" => input.text = line_feeds(&value),
             "room" => input.room = Some(value),
             _ => {}
@@ -264,6 +310,9 @@ pub(crate) async fn send(
         return StatusCode::FORBIDDEN.into_response();
     }
     let turned_down = |ko, en| views::send_failed(views::said(lang, ko, en), None).into_response();
+    if let Err((ko, en)) = receivers {
+        return turned_down(ko, en);
+    }
     if input.text.trim().is_empty() {
         return turned_down("보낼 내용을 적어 줘.", "Enter a task to send.");
     }
@@ -274,9 +323,12 @@ pub(crate) async fn send(
         );
     }
     if input.agents.is_empty() {
+        return turned_down(NOBODY.0, NOBODY.1);
+    }
+    if input.room.is_none() && input.agents.len() > 1 {
         return turned_down(
-            "안 보냈어. 받을 비서를 골라 줘.",
-            "Not sent. Choose at least one assistant.",
+            "안 보냈어. 방 밖에서는 비서 하나에게만 맡길 수 있어.",
+            "Not sent. Outside a room, a task goes to one assistant.",
         );
     }
     let (form, chosen) = (input.form.clone(), input.agents.len());
@@ -294,10 +346,11 @@ pub(crate) async fn send(
         },
         Answer::Used(first) => {
             // Edited after a lost answer: the box keeps the text that was not sent.
+            // After a partial result nothing here takes off who got it, so they stay asked about.
             let went = |sent: &Sent| matches!(sent, Sent::Yes(_));
             let shown = first
                 .as_ref()
-                .is_some_and(|results| results.iter().any(|(_, sent)| went(sent)));
+                .is_some_and(|results| results.iter().all(|(_, sent)| went(sent)));
             let why = not_sent(lang, &app.secrets.base, first.as_ref());
             let answer = views::send_failed(why, fresh().as_deref());
             html! { (answer) @if shown { (views::seen(&app.secrets, &form)) } }.into_response()
@@ -313,8 +366,9 @@ pub(crate) async fn send(
         Answer::Refused(results) => {
             views::none_sent(lang, &app.secrets.base, &results).into_response()
         }
-        Answer::Ask(about, confirm) => {
-            let named = if chosen > 1 { &about[..] } else { &[] };
+        Answer::Ask(asked) => {
+            let named = if chosen > 1 { &asked.about[..] } else { &[] };
+            let confirm = asked.confirm(&app);
             views::question(lang, &app.secrets.base, named, confirm.as_deref()).into_response()
         }
         Answer::Full => views::full(lang, &app.secrets.base).into_response(),

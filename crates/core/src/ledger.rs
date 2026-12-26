@@ -105,6 +105,17 @@ CREATE TABLE routes (
 
 const TASK_COLUMNS: &str = "id, agent, prompt, state, result, error, created_ms, updated_ms";
 
+/// The search for an earlier reply can read all events of a task, so it is made only for the
+/// few rows whose answer depends on it.
+const SELECT_EVENTS: &str = "
+SELECT e.seq, e.task_id, t.agent, e.kind, e.text, e.ts_ms, r.id, r.name, s.id, s.agent,
+    CASE WHEN e.kind = 'reply' AND t.state = 'completed' THEN NOT EXISTS (
+        SELECT 1 FROM events WHERE task_id = e.task_id AND kind = 'reply' AND seq < e.seq)
+    ELSE 0 END
+FROM events e JOIN tasks t ON t.id = e.task_id
+LEFT JOIN rooms r ON r.id = t.room_id
+LEFT JOIN tasks s ON s.id = t.source_task_id WHERE 1 = 1";
+
 /// The trigram tokenizer cannot match queries shorter than three characters.
 const MIN_FTS_CHARS: usize = 3;
 
@@ -327,14 +338,7 @@ impl Ledger {
 
     /// The newest matching events, oldest first.
     pub fn history(&self, query: &HistoryQuery) -> Result<Vec<Event>> {
-        let mut sql = String::from(
-            "SELECT e.seq, e.task_id, t.agent, e.kind, e.text, e.ts_ms, r.id, r.name, s.id, s.agent,
-                e.kind = 'reply' AND t.state = 'completed' AND NOT EXISTS (
-                    SELECT 1 FROM events WHERE task_id = e.task_id AND kind = 'reply' AND seq < e.seq)
-             FROM events e JOIN tasks t ON t.id = e.task_id
-             LEFT JOIN rooms r ON r.id = t.room_id
-             LEFT JOIN tasks s ON s.id = t.source_task_id WHERE 1 = 1",
-        );
+        let mut sql = String::from(SELECT_EVENTS);
         let mut args: Vec<Value> = Vec::new();
         if let Some(agent) = &query.agent {
             sql.push_str(" AND t.agent = ?");

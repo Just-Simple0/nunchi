@@ -118,12 +118,7 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
   if (list) [list.scrollLeft, list.scrollTop] = scrolled;
   scrolled = null;
   if (target.id === "send-result" && target.querySelector("[data-question]")) {
-    // Its second starts once it has been painted. A hidden tab paints nothing until it is
-    // looked at, and a frozen one until it moves again.
-    askedAt = Infinity;
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (target.querySelector("[data-question]")) askedAt = performance.now();
-    }));
+    timeQuestion(target);
     withdraw();
   }
   if (target.id === "send-result") untickDone(target);
@@ -195,13 +190,20 @@ function settleBoxes() {
   document.querySelector("#composer button").disabled = !offered.length || (gone && !ticks.length);
 }
 
-/** Unticks who got the text, or may have, so that pressing again is only for the others. */
+/** Unticks who got the text, or may have, so that pressing again is only for the others. Only
+ *  then is the server told that the answer was seen, and asks no more about them. */
 function untickDone(result) {
   const done = [...result.querySelectorAll("[data-done]")].map((mark) => mark.dataset.done);
-  if (!done.length || !document.getElementById("agents")) return;
+  // One answer is announced more than once; after the first time none of them is ticked.
+  if (!ticks.some((agent) => done.includes(agent))) return;
   ticks = ticks.filter((agent) => !done.includes(agent));
   gone = false;
   settleBoxes();
+  const ack = result.querySelector("[data-ack]");
+  if (!ack) return;
+  // htmx itself gets to new markup only later.
+  htmx.process(ack);
+  htmx.trigger(ack, "nunchi-unticked");
 }
 
 /** Says beside the button what there is to know about the assistants, if anything. */
@@ -317,7 +319,7 @@ let askedAt = -Infinity;
 // When the press now on its way was made, which a busy page only handles later.
 let pressedAt = null;
 
-const onButton = (event) => Boolean(event.target.closest?.("#composer button"));
+const onButton = (event) => Boolean(event.target.closest?.("#composer button, #pass-send button"));
 document.addEventListener("pointerdown", (event) => {
   if (onButton(event)) pressedAt = event.timeStamp;
 }, true);
@@ -327,6 +329,34 @@ document.addEventListener("click", (event) => {
 }, true);
 // A press the browser itself turned down sends nothing.
 document.addEventListener("invalid", () => (pressedAt = null), true);
+
+/** Starts the question's second once it has been painted. A hidden tab paints nothing until it
+ *  is looked at, and a frozen one until it moves again. */
+function timeQuestion(result) {
+  askedAt = Infinity;
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (result.querySelector("[data-question]")) askedAt = performance.now();
+  }));
+}
+
+/** Whether a press came before the question could be read. Clicking on starts the second over. */
+function hasty(pressed) {
+  if (pressed - askedAt >= 1000) return false;
+  if (askedAt !== Infinity) askedAt = Math.max(askedAt, pressed);
+  return true;
+}
+
+// The page that passes a reply on is sent without htmx, and can hold a question from the start.
+const passed = document.getElementById("pass-result");
+if (passed?.querySelector("[data-question]")) timeQuestion(passed);
+document.addEventListener("submit", (event) => {
+  if (event.target.id !== "pass-send") return;
+  const pressed = pressedAt ?? event.timeStamp;
+  pressedAt = null;
+  if (event.submitter?.value === "edit" || !hasty(pressed)) return;
+  event.preventDefault();
+  tooSoon(passed);
+});
 
 document.addEventListener("htmx:beforeRequest", (event) => {
   const { elt: element, xhr } = event.detail;
@@ -342,13 +372,11 @@ document.addEventListener("htmx:beforeRequest", (event) => {
       return;
     }
     // The server holds this rule too; a question that arrived unseen only the page knows of.
-    // Clicking on starts the second over.
     const pressed =
       pressedAt ?? event.detail.requestConfig.triggeringEvent?.timeStamp ?? performance.now();
     pressedAt = null;
-    if (pressed - askedAt < 1000) {
-      if (askedAt !== Infinity) askedAt = Math.max(askedAt, pressed);
-      tooSoon();
+    if (hasty(pressed)) {
+      tooSoon(document.getElementById("send-result"));
       event.preventDefault();
       return;
     }
@@ -391,8 +419,7 @@ function withdraw() {
 }
 
 /** Says under the question that the press was ignored, anew each time. */
-function tooSoon() {
-  const result = document.getElementById("send-result");
+function tooSoon(result) {
   result.querySelector("[data-hasty]")?.remove();
   const text = line(t("너무 빨랐어. 잠깐_뒤에 눌러.", "Too soon. Wait a moment and try again."), "warn-text");
   text.dataset.hasty = "";
@@ -453,12 +480,17 @@ document.addEventListener("htmx:afterRequest", ({ detail }) => {
   } else if (answered) explain();
 });
 
-/** Once the daemon answers again, "it is off" turns into what happened to that send. */
+/** Once the daemon answers again, "it is off" turns into what happened to that send, and what
+ *  stands beside it about other assistants stays. */
 function recall(read) {
-  const old = document.querySelector("#send-result [data-was-off]");
-  if (!old || read < Number(document.getElementById("composer").dataset.answered)) return;
-  complain(t("아까 누른_글은 데몬이 꺼져 있어서 못_보냈어. 지금은 다시_누르면 돼.",
-    "The previous task was not sent because the daemon was off. You can try again now."), "warn-text");
+  const old = document.querySelectorAll("#send-result [data-was-off]");
+  if (!old.length || read < Number(document.getElementById("composer").dataset.answered)) return;
+  for (const said of old) {
+    said.removeAttribute("data-was-off");
+    said.className = "warn-text";
+    said.textContent = bound(t("아까 누른_글은 데몬이 꺼져 있어서 못_보냈어. 지금은 다시_누르면 돼.",
+      "The previous task was not sent because the daemon was off. You can try again now."));
+  }
 }
 
 document.addEventListener("sent", () => {
@@ -475,7 +507,7 @@ document.addEventListener("keydown", (event) => {
   const onControl = (event.key === "Enter" || event.key === " ") && onButton(event);
   if ((onPrompt || onControl) && !event.repeat) pressedAt = event.timeStamp;
   // A held key must not answer the question it has just raised.
-  if (event.key === "Enter" && event.repeat && event.target.closest("#composer button")) {
+  if (event.key === "Enter" && event.repeat && onButton(event)) {
     event.preventDefault();
   }
   if (onPrompt) {
@@ -492,6 +524,9 @@ document.addEventListener("visibilitychange", () => {
   for (const element of document.querySelectorAll("[data-poll], [data-ack]")) {
     htmx.trigger(element, "refresh");
   }
+  // One held back while nobody was looking: `untickDone` has been there already.
+  const ack = document.querySelector("#send-result [data-ack]");
+  if (ack) htmx.trigger(ack, "nunchi-unticked");
   refreshPicker();
 });
 

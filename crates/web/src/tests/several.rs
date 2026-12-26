@@ -76,6 +76,7 @@ async fn one_press_makes_one_task_for_each_and_the_same_form_makes_no_more() {
         assert!(sent, "{body}");
         assert_eq!(body.matches("Sent. ").count(), 2, "{body}");
         assert!(done(body).is_empty());
+        assert!(body.contains(r#"hx-trigger="load, refresh""#), "{body}");
     }
     let repeated = |(body, _): &&(String, bool)| body.contains("data-repeat");
     assert_eq!([&one, &two, &three].into_iter().filter(repeated).count(), 2);
@@ -191,6 +192,9 @@ async fn one_that_cannot_be_sent_to_does_not_hold_back_the_other() {
         assert!(body.contains(off) && body.contains(sent), "{body}");
         assert!(body.contains("suspended"), "why it was refused");
         assert_eq!(done(&body), ["helper"], "only the other stays ticked");
+        // Neither htmx by itself nor an older script says that this was seen.
+        assert!(body.contains(r#"hx-trigger="nunchi-unticked""#), "{body}");
+        assert!(!body.contains(r#"hx-trigger="load"#), "{body}");
         let tasks = daemon.tasks().await;
         assert_eq!((tasks.len(), &*tasks[0].agent), (1, "helper"));
         // It was certainly not sent, so it is not asked about; the other one is.
@@ -247,6 +251,10 @@ async fn an_edited_press_says_what_became_of_the_earlier_one() {
     let (edited, sent) = press(&web, &form, &BOTH, "second").await;
     assert!(!sent && edited.contains("current task was not sent"));
     assert!(edited.contains("suspended") && done(&edited).is_empty());
+    assert!(
+        !edited.contains("data-ack"),
+        "nobody was unticked: {edited}"
+    );
     assert_eq!(daemon.tasks().await.len(), 1);
 }
 
@@ -256,6 +264,45 @@ async fn nothing_goes_with_nobody_chosen() {
     let (body, sent) = press(&web, &issue(&web), &[], "find").await;
     assert!(!sent && body.contains("Choose at least one assistant"));
     assert!(daemon.tasks().await.is_empty());
+}
+
+#[tokio::test]
+async fn one_press_takes_ten_in_a_room_and_one_outside_before_anything_is_asked() {
+    let daemon = Daemon::start().await;
+    let task = daemon.ask("helper", "a task to answer with").await;
+    let reply = serde_json::to_string(&Reply::Task(task)).unwrap();
+    let reply: &'static str = format!("{{\"v\":3,\"body\":{reply}}}\n").leak();
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("d.sock");
+    let requests = Arc::new(Mutex::new(0));
+    let seen = requests.clone();
+    let _asked = unanswering(&socket, move |_| {
+        *seen.lock().unwrap() += 1;
+        Some(reply)
+    });
+    let web = Web::with_language(socket, Some(Lang::En), None).await;
+    web.log_in().await;
+    let ids: Vec<String> = (0..11).map(|n| format!("a{n}")).collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let longest = "가".repeat(crate::send::MAX_PROMPT_CHARS);
+    for (room, agents, said, sent) in [
+        (Some("trip"), &ids[..], "at most 10 assistants", 0),
+        (None, &ids[..2], "to one assistant", 0),
+        (Some("trip"), &["a0", ""], "Choose at least one", 0),
+        (Some("trip"), &ids[..10], "Sent.", 10),
+        (None, &["a0", "a0"], "Sent.", 1),
+    ] {
+        *requests.lock().unwrap() = 0;
+        let id = issue(&web);
+        let mut fields = vec![("form", &*id), ("prompt", &*longest)];
+        fields.extend(room.map(|room| ("room", room)));
+        fields.extend(agents.iter().map(|&agent| ("agent", agent)));
+        let body = post(&web, "/send", &fields).await.text().await.unwrap();
+        assert!(body.contains(said), "{agents:?} {body}");
+        assert_eq!(*requests.lock().unwrap(), sent, "{agents:?}");
+        assert_eq!(lock(&web.app).unseen().0, sent, "{agents:?}");
+        lock(&web.app).acknowledge(&id);
+    }
 }
 
 #[tokio::test]

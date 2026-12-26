@@ -5,7 +5,9 @@ use std::sync::Arc;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use maud::{Html, html};
-use nunchi_core::model::{EventKind, HistoryQuery, TaskQuery, TaskRef, TaskState, TaskSummary};
+use nunchi_core::model::{
+    EventKind, HistoryQuery, MAX_PASSED_TO, TaskQuery, TaskRef, TaskState, TaskSummary,
+};
 use serde::Deserialize;
 
 use super::approvals::{card, partial_approvals};
@@ -237,9 +239,13 @@ async fn detail(lang: Lang, app: &App, id: &str) -> Result<Option<Html>, Unavail
             @if !task.passed_to.is_empty() {
                 dt { (lang.t("답을 넘긴 곳", "Passed on to")) }
                 dd {
-                    @for (index, to) in task.passed_to.iter().enumerate() {
+                    @let older = task.passed_to.len().saturating_sub(MAX_PASSED_TO);
+                    @for (index, to) in task.passed_to[older..].iter().enumerate() {
                         @if index > 0 { ", " }
                         (link(format!("passed-to-{}", to.id), to, &to.agent))
+                    }
+                    @if older > 0 {
+                        " " span class="hint" data-more { (lang.bound("최근 20개만 보여 줘. 더 있어.", "The latest 20 are shown. There are more.")) }
                     }
                 }
             }

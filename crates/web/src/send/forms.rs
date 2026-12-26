@@ -308,7 +308,7 @@ impl Forms {
 
     /// A browser showed the answer to this form. The sends its sender had been asked about
     /// are settled with it; any made since then are not.
-    pub(super) fn acknowledge(&mut self, id: &str) {
+    pub(crate) fn acknowledge(&mut self, id: &str) {
         let (shown, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.unconfirmed)
             .into_iter()
             .partition(|send| send.form == id && !send.unsure);

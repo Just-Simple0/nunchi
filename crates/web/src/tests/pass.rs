@@ -1,12 +1,14 @@
 //! Passing a reply on: what is sent is what was previewed, and only a final reply can be.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use nunchi_core::model::Task;
+use nunchi_core::model::{AskOptions, Task};
 use nunchi_core::provider::ProviderEvent;
 use reqwest::{Response, header};
 
-use super::harness::{Daemon, HOSTILE, Web, freeze, leap, unanswering};
+use super::harness::{Daemon, HOSTILE, Web, freeze, jump, leap, unanswering};
 use super::rooms::{post, start};
 use crate::Lang;
 use crate::send::{MAX_PROMPT_CHARS, lock};
@@ -336,6 +338,102 @@ async fn a_double_submit_sends_once_and_the_same_reply_is_asked_about() {
     let new = form(&preview(&web, &source, &["mailbox"], "other").await);
     let sent = text(submit(&web, &to, &new).await, 200).await;
     assert!(!sent.contains("data-question"));
+}
+
+#[tokio::test]
+async fn the_second_to_read_the_question_starts_when_its_page_is_ready() {
+    let daemon = Daemon::start().await;
+    let source = answered(&daemon, "helper", "the reply").await;
+    let source = daemon.client().status(&source.id).await.unwrap();
+    let line = |kind: &str, data: serde_json::Value| -> &'static str {
+        let body = serde_json::json!({"v": 3, "body": {"type": kind, "data": data}});
+        format!("{body}\n").leak()
+    };
+    let agents = daemon.client().agents().await.unwrap();
+    let agents = line("agents", serde_json::json!(agents));
+    let task = line("task", serde_json::json!(source));
+    let other = line("error", "no".into());
+    let slow = Arc::new(AtomicBool::new(false));
+    let menu = slow.clone();
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("d.sock");
+    let mut asked = unanswering(&socket, move |line| {
+        let request: serde_json::Value = serde_json::from_str(line).unwrap();
+        match request["body"]["op"].as_str().unwrap() {
+            "agents" => Some(agents),
+            "status" | "ask" => Some(task),
+            "routes" if menu.load(Ordering::SeqCst) => None,
+            _ => Some(other),
+        }
+    });
+    let web = Web::with_language(socket, Some(Lang::En), None).await;
+    web.log_in().await;
+    let to = path(&source);
+    let first = form(&preview(&web, &source, &["helper"], "").await);
+    text(submit(&web, &to, &first).await, 200).await;
+    let again = form(&preview(&web, &source, &["helper"], "").await);
+
+    let _still = freeze();
+    slow.store(true, Ordering::SeqCst);
+    let (question, ()) = tokio::join!(submit(&web, &to, &again), async {
+        asked.recv().await.unwrap();
+        // Longer than the menu may take, and well over the second.
+        jump(Duration::from_secs(4));
+    });
+    slow.store(false, Ordering::SeqCst);
+    let question = text(question, 200).await;
+    assert!(question.contains("data-question"));
+    let hasty = text(submit(&web, &to, &form(&question)).await, 200).await;
+    assert!(hasty.contains("data-question"), "{hasty}");
+    jump(Duration::from_secs(1));
+    let sent = text(submit(&web, &to, &form(&hasty)).await, 200).await;
+    assert!(sent.contains("Sent."), "{sent}");
+}
+
+#[tokio::test]
+async fn more_than_ten_or_an_empty_receiver_is_refused_at_every_step() {
+    let (daemon, web) = start(Lang::En).await;
+    let source = answered(&daemon, "helper", "the reply").await;
+    let good = form(&preview(&web, &source, &["mailbox"], "a note").await);
+    let many: Vec<String> = (0..11).map(|n| format!("a{n}")).collect();
+    for (extra, said) in [
+        (&many[..], "at most 10 assistants"),
+        (&[String::new()], "Choose at least one"),
+    ] {
+        for step in ["preview", "send"] {
+            let mut fields = good.clone();
+            fields.extend(extra.iter().map(|id| ("agent".into(), id.clone())));
+            fields.iter_mut().find(|(n, _)| n == "step").unwrap().1 = step.into();
+            let refused = text(submit(&web, &path(&source), &fields).await, 422).await;
+            assert!(refused.contains(said), "{step} {refused}");
+            assert!(refused.contains("a note</textarea>"), "the note stays");
+        }
+    }
+    assert_eq!(daemon.tasks().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_task_page_shows_the_latest_twenty_it_was_passed_on_to() {
+    let (daemon, web) = start(Lang::En).await;
+    let source = answered(&daemon, "helper", "the reply").await;
+    let options = AskOptions {
+        source_task_id: Some(&source.id),
+        ..Default::default()
+    };
+    let mut sent = Vec::new();
+    for count in 1..=22 {
+        let task = daemon.client().ask_with("helper", "x", options).await;
+        sent.push(format!("passed-to-{}", task.unwrap().task.id));
+        if count < 20 {
+            continue;
+        }
+        let page = web.page(&format!("/part/task?id={}", source.id)).await;
+        assert_eq!(page.matches("passed-to-").count(), 20);
+        assert_eq!(page.contains("There are more"), count > 20, "{count}");
+        let (latest, older) = (&sent[count - 20..], &sent[..count - 20]);
+        assert!(latest.iter().all(|id| page.contains(id)), "{count}");
+        assert!(!older.iter().any(|id| page.contains(id)), "{count}");
+    }
 }
 
 #[tokio::test]

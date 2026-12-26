@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use super::super::Ledger;
+use rusqlite::StatementStatus;
+
+use super::super::{Ledger, SELECT_EVENTS};
 use super::*;
 use crate::model::{AskOptions, HistoryQuery, Transport};
 use crate::provider::ProviderEvent;
@@ -137,6 +139,36 @@ fn a_key_belongs_to_one_source() {
     let again = ask(Some(&sources[0].id)).unwrap();
     assert!(again.existing);
     assert_eq!(again.task, first.task);
+}
+
+#[test]
+fn a_task_names_only_the_latest_it_was_passed_on_to() {
+    let ledger = ledger();
+    let source = answered(&ledger, None);
+    let sent: Vec<String> = (0..MAX_PASSED_TO + 5)
+        .map(|_| send(&ledger, None, Some(&source.id)).unwrap().id)
+        .collect();
+    let named = ledger.task(&source.id).unwrap().unwrap().passed_to;
+    let named: Vec<String> = named.into_iter().map(|task| task.id).collect();
+    assert_eq!(named, sent[4..], "and one more, to say there are more");
+}
+
+#[test]
+fn reading_progress_does_not_look_for_earlier_replies() {
+    let ledger = ledger();
+    let task = send(&ledger, None, None).unwrap();
+    for n in 0..2_000 {
+        let progress = ProviderEvent::Progress(n.to_string());
+        ledger.record(&task.id, &progress).unwrap();
+    }
+    let conn = ledger.lock();
+    let sql = format!("{SELECT_EVENTS} ORDER BY e.seq DESC LIMIT 100");
+    let mut stmt = conn.prepare(&sql).unwrap();
+    let read = stmt.query_map([], |_| Ok(())).unwrap().count();
+    assert_eq!(read, 100);
+    // One look through this task's events alone takes more than 2,000 steps.
+    let steps = stmt.get_status(StatementStatus::VmStep);
+    assert!(steps < 100 * 100, "{steps}");
 }
 
 #[test]

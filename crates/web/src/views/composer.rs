@@ -195,7 +195,13 @@ pub(crate) fn sent(
             Some(fresh) => (next_form(fresh)),
             None => (lang.bound(" 다음 일은 새로 고친 뒤에 맡겨.", " Refresh before sending another task.")),
         }
-        @if results.iter().any(|(_, sent)| went(sent)) { (seen(secrets, form)) }
+        @if all {
+            (seen(secrets, form))
+        } @else if results.iter().any(|(_, sent)| went(sent)) {
+            // Only the script that unticks fires this. Without it whoever got the text stays
+            // ticked, and has to stay asked about.
+            (acknowledgement(secrets, form, "nunchi-unticked"))
+        }
     };
     // The box is cleared only when the text went to everyone.
     match all {
@@ -283,10 +289,14 @@ fn not_taken(lang: Lang, err: &Error) -> Html {
 /// Part of an answer that says a task went: once the page has it, htmx tells the server, and
 /// the same words can be handed over again without a question.
 pub(crate) fn seen(secrets: &Secrets, form: &str) -> Html {
+    acknowledgement(secrets, form, "load, refresh")
+}
+
+fn acknowledgement(secrets: &Secrets, form: &str, when: &str) -> Html {
     // Both values are hex.
     let values = format!(r#"{{"csrf":"{}","form":"{form}"}}"#, secrets.csrf);
     html! {
-        span data-ack=(form) hx-post={ (secrets.base) "/ack" } hx-trigger="load, refresh" hx-swap="none"
+        span data-ack=(form) hx-post={ (secrets.base) "/ack" } hx-trigger=(when) hx-swap="none"
             hx-params="csrf,form" hx-vals=(values) {}
     }
 }

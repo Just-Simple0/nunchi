@@ -7,7 +7,8 @@ use crate::text::is_hidden_in_name;
 use crate::{Error, Result};
 
 const MAX_NAME_CHARS: usize = 80;
-const MAX_AGENTS: usize = 10;
+/// Also the most agents one press of the dashboard sends to.
+pub const MAX_AGENTS: usize = 10;
 const MAX_ID_CHARS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -18,7 +18,7 @@ use super::{IdQuery, empty, query_value, rooms, unavailable};
 use crate::auth::{random, same};
 use crate::data::{self, Unavailable};
 use crate::send::{
-    Answer, MAX_PROMPT_CHARS, Press, Relayed, Sent, issue_preview, line_feeds, press,
+    Answer, MAX_PROMPT_CHARS, Press, Relayed, Sent, add_receiver, issue_preview, line_feeds, press,
 };
 use crate::{App, Lang};
 
@@ -99,6 +99,8 @@ struct Draft {
     agents: Vec<String>,
     note: String,
     text: String,
+    /// Why these agents cannot be taken, in both languages.
+    refused: Option<(&'static str, &'static str)>,
 }
 
 impl Draft {
@@ -112,7 +114,10 @@ impl Draft {
                 "step" => draft.step = value,
                 "form" => draft.form = value,
                 "room" => draft.room = Some(value),
-                "agent" if !draft.agents.contains(&value) => draft.agents.push(value),
+                "agent" => {
+                    let taken = add_receiver(&mut draft.agents, value);
+                    draft.refused = draft.refused.or(taken.err());
+                }
                 "note" => draft.note = line_feeds(&value),
                 "text" => draft.text = line_feeds(&value),
                 _ => {}
@@ -144,7 +149,7 @@ pub(crate) async fn act(
         return StatusCode::FORBIDDEN.into_response();
     };
     let mut problem = None;
-    if draft.step == "send" {
+    if draft.step == "send" && draft.refused.is_none() {
         let pressed = Press {
             form: std::mem::take(&mut draft.form),
             agents: draft.agents.clone(),
@@ -307,6 +312,9 @@ async fn preview(
         let why = html! { p class="notice error" role="alert" { (why) } };
         refused(choose(lang, app, source, draft, Some(why)).await)
     };
+    if let Some((ko, en)) = draft.refused {
+        return back(lang.bound(ko, en)).await;
+    }
     if draft.agents.is_empty() {
         return back(lang.bound("받을 비서를 골라 줘.", "Choose at least one assistant.")).await;
     }
@@ -387,7 +395,7 @@ fn exactly(lang: Lang, app: &App, press: &Press, form: &str, author: Option<&str
         }
         h2 { (lang.t("보낼 글", "Text to send")) }
         div id="pass-text" class="text block" { (press.text) }
-        form class="actions pass-send" method="post" action={ (app.secrets.base) "/pass?id=" (query_value(source)) } {
+        form class="actions pass-send" id="pass-send" method="post" action={ (app.secrets.base) "/pass?id=" (query_value(source)) } {
             (hidden(app, &press.agents, note))
             input type="hidden" name="form" value=(form);
             @if let Some(room) = &press.room { input type="hidden" name="room" value=(room); }
@@ -404,8 +412,16 @@ async fn deliver(lang: Lang, app: &Arc<App>, pressed: Press) -> Option<Response>
     let base = &app.secrets.base;
     let mut left = pressed.clone();
     let form = pressed.form.clone();
+    let answer = press(app, pressed).await;
+    if matches!(answer, Answer::Stale | Answer::Used(_)) {
+        return None;
+    }
+    // Before the question gets its id, whose time to read runs from then on.
+    let at = left.room.clone();
+    let at = section(at.as_deref());
+    let menu = tokio::time::timeout(MENU_WITHIN, navigation(lang, app, at)).await;
     let mut confirm = None;
-    let said = match press(app, pressed).await {
+    let said = match answer {
         Answer::Stale | Answer::Used(_) => return None,
         Answer::Done {
             results: went,
@@ -431,18 +447,17 @@ async fn deliver(lang: Lang, app: &Arc<App>, pressed: Press) -> Option<Response>
         }
         Answer::Refused(went) => notice("notice", none_sent(lang, base, &went)),
         Answer::Full => notice("notice", full(lang, base)),
-        Answer::Ask(about, id) => {
-            let Some(id) = id else {
+        Answer::Ask(asked) => {
+            let Some(id) = asked.confirm(app) else {
                 return Some(StatusCode::INTERNAL_SERVER_ERROR.into_response());
             };
             let named = if left.agents.len() > 1 {
-                &about[..]
+                &asked.about[..]
             } else {
                 &[]
             };
-            let asked = question(lang, base, named, None);
             confirm = Some(id);
-            notice("notice warn", asked)
+            notice("notice warn", question(lang, base, named, None))
         }
     };
     let again = match (left.agents.is_empty(), confirm) {
@@ -454,8 +469,6 @@ async fn deliver(lang: Lang, app: &Arc<App>, pressed: Press) -> Option<Response>
         (said)
         @if let Some(form) = &again { (exactly(lang, app, &left, form, None)) }
     };
-    let at = section(left.room.as_deref());
-    let menu = tokio::time::timeout(MENU_WITHIN, navigation(lang, app, at)).await;
     let page = frame(lang, app, at, title(lang), menu.unwrap_or_default(), body);
     Some(page.into_response())
 }

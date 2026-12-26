@@ -70,10 +70,14 @@ pub struct Task {
     /// The task whose reply it passes on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<TaskRef>,
-    /// The tasks that pass on its reply, oldest first.
+    /// The latest tasks that pass on its reply, oldest first: up to [`MAX_PASSED_TO`], and one
+    /// more where there are more.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub passed_to: Vec<TaskRef>,
 }
+
+/// How many of [`Task::passed_to`] are meant to be shown.
+pub const MAX_PASSED_TO: usize = 20;
 
 /// Another task, and the agent it was sent to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
