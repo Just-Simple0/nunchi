@@ -551,6 +551,17 @@ test("when the chosen agent is gone, nothing is chosen or sent until the reader 
   }
 });
 
+test("the page script asks for the picker's refreshes, and only while the page is seen", () => {
+  const ui = picking(["echo"]);
+  const tick = () => ui.intervals.forEach((run) => run());
+  ui.document.hidden = true;
+  tick();
+  assert.deepEqual(ui.triggered, []);
+  ui.document.hidden = false;
+  tick();
+  assert.deepEqual(ui.triggered, [[ui.picker, "refresh"]]);
+});
+
 test("an agent that comes back is not chosen again by itself", () => {
   const ui = picking(["echo", "duet"], "duet");
   ui.refresh();

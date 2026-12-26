@@ -451,6 +451,11 @@ document.addEventListener("visibilitychange", () => {
 });
 
 writeTimes(document);
+// The picker is refreshed from here, so its options never change without the rules above.
+setInterval(() => {
+  const picker = document.getElementById("agent");
+  if (picker && !document.hidden) htmx.trigger(picker, "refresh");
+}, 3_000);
 if (document.querySelector("[data-overview]")) {
   setInterval(() => {
     if (!document.hidden) writeElapsed();

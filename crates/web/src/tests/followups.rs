@@ -85,6 +85,18 @@ async fn with_no_agents_the_form_is_shut_and_says_why() {
     );
 }
 
+/// The rules for a chosen assistant that disappears live in the page script. Without it the
+/// options must stay as they are, so the picker may not ask for new ones by itself.
+#[tokio::test]
+async fn only_the_page_script_refreshes_the_picker() {
+    let daemon = Daemon::start().await;
+    let web = logged_in(daemon.socket()).await;
+    let chat = web.page("/chat").await;
+    let start = chat.find(r#"<select id="agent""#).unwrap();
+    let picker = &chat[start..start + chat[start..].find('>').unwrap()];
+    assert!(picker.contains(r#"hx-trigger="refresh""#), "{picker}");
+}
+
 #[tokio::test]
 async fn a_socket_that_cannot_be_opened_is_not_called_a_refusal() {
     let home = tempfile::tempdir().unwrap();
