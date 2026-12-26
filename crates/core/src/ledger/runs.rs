@@ -149,9 +149,22 @@ impl Ledger {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Who gets the reply after the newest task of a run. [`Ledger::hand_over`] decides anew.
+    pub(crate) fn next_receiver(&self, run_id: &str) -> Result<Option<String>> {
+        let conn = self.lock();
+        let Some(run) = load(&conn, run_id)? else {
+            return Ok(None);
+        };
+        let room_id = "SELECT room_id FROM runs WHERE id = ?1";
+        let room_id: String = conn.query_row(room_id, [run_id], |row| row.get(0))?;
+        let room = rooms::load(&conn, &room_id)?;
+        Ok(room.and_then(|room| room.relay.receiver(run.step + 1).cloned()))
+    }
+
     /// Passes the newest reply of a run on, or ends the run and records why it cannot. Does
     /// nothing when the run has ended or its newest task has no reply yet. An error leaves
-    /// everything as it was. `off` knows the route blocks the ledger does not.
+    /// everything as it was. `routes` has the next receiver unless the daemon does not know
+    /// it, and `off` knows the route blocks the ledger does not.
     pub(crate) fn hand_over(
         &self,
         run_id: &str,
@@ -175,6 +188,17 @@ impl Ledger {
             [run_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
+        let ended = if self.is_lost(&tx, run_id)? {
+            Some(RunStop::Unknown)
+        } else {
+            // `settle` has ended it by now. This holds also if something undid that.
+            (run.step >= run.hand_overs).then_some(RunStop::Done)
+        };
+        if let Some(why) = ended {
+            end(&tx, &room_id, why)?;
+            tx.commit()?;
+            return Ok(None);
+        }
         let step = run.step + 1;
         let passed = Passed {
             note: &request,

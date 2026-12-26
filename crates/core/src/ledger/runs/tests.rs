@@ -468,6 +468,19 @@ fn a_change_of_who_gets_replies_ends_the_run_and_other_changes_do_not() {
 }
 
 #[test]
+fn a_hand_over_holds_the_limit_itself() {
+    let ledger = automatic(&["a", "b"], 1);
+    reply(&ledger, &begin(&ledger), "one");
+    let last = pass(&ledger).unwrap();
+    reply(&ledger, &last, "two");
+    assert_eq!(run(&ledger).stop, Some(RunStop::Done));
+    let clear = "UPDATE runs SET stop = NULL";
+    ledger.lock().execute(clear, []).unwrap();
+    assert_eq!((pass(&ledger), count(&ledger)), (None, 2));
+    assert_eq!(run(&ledger).stop, Some(RunStop::Done));
+}
+
+#[test]
 fn any_change_of_the_rooms_agents_ends_the_run_and_saving_the_same_ones_does_not() {
     let changed = Some(RunStop::Changed);
     for (agents, name, why, automatic_after) in [

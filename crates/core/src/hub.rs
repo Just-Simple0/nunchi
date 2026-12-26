@@ -5,6 +5,7 @@ mod runs;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -178,13 +179,41 @@ impl Hub {
             return Ok(submission);
         }
         notify(&self.changed);
-        self.dispatch(&submission.task)?;
+        self.dispatch(&submission.task).await;
         Ok(submission)
+    }
+
+    /// Hands a stored task to its agent. A task that cannot be handed over fails, instead of
+    /// staying open until the next start.
+    async fn dispatch(&self, task: &Task) {
+        let sent = catch_unwind(AssertUnwindSafe(|| self.start_sending(task)));
+        let reason = match sent {
+            Ok(Ok(())) => return,
+            Ok(Err(err)) => format!("not sent: {err}"),
+            Err(_) => "not sent: agent adapter panicked".to_owned(),
+        };
+        tracing::error!(task_id = %task.id, agent = %task.agent, reason, "could not send a stored task");
+        // Once the hub stops, that marks the task.
+        let Ok(admission) = self.enter() else {
+            return;
+        };
+        let id = task.id.clone();
+        let failed = self
+            .ledger
+            .blocking(move |ledger| {
+                let _admission = admission;
+                ledger.record(&id, &ProviderEvent::Failed(reason))
+            })
+            .await;
+        if let Err(err) = failed {
+            tracing::error!(task_id = %task.id, %err, "could not record that a task was not sent");
+        }
+        notify(&self.changed);
     }
 
     /// Hands a stored task to its agent's adapter in the background, unless the agent picks its
     /// tasks up itself.
-    fn dispatch(&self, task: &Task) -> Result<()> {
+    fn start_sending(&self, task: &Task) -> Result<()> {
         let provider = self.provider(&task.agent)?;
         if provider.inbox().is_some() {
             return Ok(());
@@ -205,7 +234,7 @@ impl Hub {
             task_id: task.id.clone(),
             state: state.clone(),
         };
-        let sink = EventSink::new(sender, state.clone());
+        let sink = EventSink::new(sender, state.clone(), &task.id);
         {
             let mut states = lock(&self.states);
             states.retain(StateStore::may_hold_block);
@@ -329,11 +358,12 @@ impl Hub {
         self.ledger
             .blocking(move |ledger| {
                 let _admission = admission;
-                let (result, updated) = ledger.inbox(&agent, policy, action)?;
-                if updated {
+                let done = ledger.inbox(&agent, policy, action);
+                // An event that was not stored ends the run of its task.
+                if !matches!(done, Ok((_, false))) {
                     notify(&changed);
                 }
-                Ok(result)
+                Ok(done?.0)
             })
             .await
     }
@@ -354,7 +384,11 @@ impl Hub {
             match result {
                 Ok(true) => notify(&self.changed),
                 Ok(false) => {}
-                Err(err) => tracing::error!(%err,"inbox sweep failed"),
+                Err(err) => {
+                    tracing::error!(%err, "inbox sweep failed");
+                    // An event that was not stored ends the run of its task.
+                    notify(&self.changed);
+                }
             }
         }
     }
@@ -530,6 +564,16 @@ struct Recorder {
     state: StateStore,
 }
 
+impl Drop for Recorder {
+    /// Whatever the agent still reports is lost with it.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.ledger.lose(&self.task_id);
+            notify(&self.changed);
+        }
+    }
+}
+
 impl Recorder {
     async fn record(&self, Queued { event, write }: Queued) {
         let (task_id, agent) = (self.task_id.clone(), Arc::clone(&self.state.agent));
@@ -546,12 +590,11 @@ impl Recorder {
                 ledger.record_with_state(&task_id, &event, state)
             })
             .await;
-        match &recorded {
-            Ok(_) => notify(&self.changed),
-            Err(err) => {
-                tracing::error!(task_id = %self.task_id, %err, "could not record agent event")
-            }
+        if let Err(err) = &recorded {
+            tracing::error!(task_id = %self.task_id, %err, "could not record agent event");
         }
+        // Also then: the run of the task has to end.
+        notify(&self.changed);
         if let Some(done) = done {
             // A cancelled adapter no longer listens.
             let _ = done.send(recorded.map(|_| ()));

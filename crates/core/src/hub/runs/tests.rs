@@ -1,7 +1,7 @@
 //! Runs over the socket, with agents that answer only when a test lets them.
 
+use std::collections::BTreeSet;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -9,11 +9,16 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 use super::*;
+use crate::hub::Recorder;
 use crate::inbox::{Action, Answer, Outcome, Policy};
 use crate::ipc::{Client, Server};
 use crate::ledger::Ledger;
-use crate::model::{AskOptions, Capabilities, Delivery, Task, TaskQuery, TaskState, Transport};
-use crate::provider::{EventSink, OutboundTask, Provider, ProviderError, ProviderEvent};
+use crate::model::{
+    ApprovalKind, AskOptions, Capabilities, Delivery, Task, TaskQuery, TaskState, Transport,
+};
+use crate::provider::{
+    ApprovalRequest, EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, QUEUE,
+};
 use crate::relay::Language;
 use crate::room::{NewRoom, RoomChange, RoomQuery};
 use crate::run::{Run, StartRun};
@@ -25,6 +30,9 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// more after it has stored a task and before it sends it.
 type OnLook = Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>;
 
+/// What panics, as `agent.method`.
+type Broken = Arc<Mutex<BTreeSet<&'static str>>>;
+
 /// A task that reached an agent, and the way to answer it.
 type Sent = (String, OutboundTask, EventSink);
 
@@ -32,10 +40,17 @@ struct Agent {
     id: &'static str,
     inbox: bool,
     sent: mpsc::UnboundedSender<Sent>,
-    panics: Arc<AtomicBool>,
+    broken: Broken,
     /// Told whenever an agent is asked what it can do.
     asked: Arc<Notify>,
     on_look: OnLook,
+}
+
+impl Agent {
+    fn check(&self, method: &str) {
+        let broken = lock(&self.broken).contains(&*format!("{}.{method}", self.id));
+        assert!(!broken, "the adapter is broken");
+    }
 }
 
 #[async_trait::async_trait]
@@ -46,10 +61,7 @@ impl Provider for Agent {
 
     fn capabilities(&self) -> Capabilities {
         self.asked.notify_one();
-        assert!(
-            !self.panics.load(Ordering::Relaxed),
-            "the adapter is broken"
-        );
+        self.check("capabilities");
         Capabilities {
             delivery: Delivery::Push,
             transport: Transport::Local,
@@ -60,6 +72,7 @@ impl Provider for Agent {
     }
 
     fn inbox(&self) -> Option<Policy> {
+        self.check("inbox");
         if let Some(look) = &mut *lock(&self.on_look) {
             look();
         }
@@ -84,7 +97,7 @@ struct Daemon {
     hub: Arc<Hub>,
     client: Client,
     sent: mpsc::UnboundedReceiver<Sent>,
-    panics: Arc<AtomicBool>,
+    broken: Broken,
     /// Told whenever an agent is asked what it can do.
     asked: Arc<Notify>,
     on_look: OnLook,
@@ -96,7 +109,7 @@ impl Daemon {
     /// Agents `a` and `b` get their tasks sent, `mailbox` fetches them.
     async fn start(dir: tempfile::TempDir) -> Self {
         let (sender, sent) = mpsc::unbounded_channel();
-        let panics = Arc::new(AtomicBool::new(false));
+        let broken = Broken::default();
         let asked = Arc::new(Notify::new());
         let on_look = OnLook::default();
         let agent = |id, inbox| -> Arc<dyn Provider> {
@@ -104,7 +117,7 @@ impl Daemon {
                 id,
                 inbox,
                 sent: sender.clone(),
-                panics: Arc::clone(&panics),
+                broken: Arc::clone(&broken),
                 asked: Arc::clone(&asked),
                 on_look: Arc::clone(&on_look),
             })
@@ -121,7 +134,7 @@ impl Daemon {
             hub,
             client: Client::new(socket),
             sent,
-            panics,
+            broken,
             asked,
             on_look,
             stop,
@@ -198,6 +211,23 @@ impl Daemon {
         })
         .await
         .unwrap()
+    }
+
+    /// Another connection to the ledger.
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(crate::ledger_path(self.dir.path())).unwrap()
+    }
+
+    /// Sends one request through room `other`, from its start to its end.
+    async fn complete_another_run(&mut self) {
+        self.begin("other", ["a", "b"]).await;
+        for _ in 0..=3 {
+            let (_, task, sink) = self.arrival().await;
+            let task = self.client.status(&task.id).await.unwrap();
+            assert_eq!(task.room.unwrap().id, "other");
+            answer(&sink, "answer");
+        }
+        assert_eq!(self.ended("other").await, RunStop::Done);
     }
 
     async fn count(&self) -> usize {
@@ -376,7 +406,7 @@ async fn a_hand_over_that_breaks_ends_its_run_and_nothing_else() {
         let (_, _, sink) = daemon.arrival().await;
         let db = rusqlite::Connection::open(crate::ledger_path(daemon.dir.path())).unwrap();
         if panics {
-            daemon.panics.store(true, Ordering::Relaxed);
+            lock(&daemon.broken).insert("b.capabilities");
         } else {
             let refuse = "CREATE TRIGGER refuse BEFORE UPDATE OF run_step ON tasks
                           BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
@@ -385,7 +415,7 @@ async fn a_hand_over_that_breaks_ends_its_run_and_nothing_else() {
         answer(&sink, "answer");
         assert_eq!(daemon.ended("r").await, RunStop::Unknown);
         assert_eq!(daemon.count().await, 1);
-        daemon.panics.store(false, Ordering::Relaxed);
+        lock(&daemon.broken).clear();
         db.execute_batch("DROP TRIGGER IF EXISTS refuse").unwrap();
 
         daemon.begin("other", ["b", "a"]).await;
@@ -446,5 +476,182 @@ async fn a_restart_during_a_step_ends_the_run_and_sends_nothing() {
     let next = daemon.client.ask("a", "new").await.unwrap();
     assert_eq!(daemon.arrival().await.1.id, next.id);
     assert_eq!(daemon.count().await, 3);
+    daemon.stop().await;
+}
+
+fn approval(kind: ApprovalKind) -> ProviderEvent {
+    ProviderEvent::Approval(ApprovalRequest {
+        key: "k".into(),
+        kind,
+        question: "pay?".into(),
+        options: Vec::new(),
+    })
+}
+
+fn losable() -> [ProviderEvent; 5] {
+    [
+        approval(ApprovalKind::Card),
+        approval(ApprovalKind::Otp),
+        approval(ApprovalKind::Choice),
+        ProviderEvent::Failed("gave up".into()),
+        ProviderEvent::Progress("working".into()),
+    ]
+}
+
+const NO_EVENT: &str = "CREATE TRIGGER no_event BEFORE INSERT ON events
+    BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+const NO_END: &str = "CREATE TRIGGER no_end BEFORE UPDATE OF stop ON runs WHEN OLD.room_id = 'r'
+    BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+
+/// Reports `event` while no event can be stored, and returns once that has failed.
+async fn lose(db: &rusqlite::Connection, sink: &EventSink, event: ProviderEvent) {
+    db.execute_batch(NO_EVENT).unwrap();
+    let failed = sink.emit_with_state(event, "cursor", "1").await;
+    assert!(matches!(failed, Err(ProviderError::State(_))));
+    db.execute_batch("DROP TRIGGER no_event").unwrap();
+}
+
+#[tokio::test]
+async fn a_run_that_lost_an_event_never_goes_on_and_others_do() {
+    // Whether the stop can be stored before the reply, or only long after it.
+    for late in [false, true] {
+        for event in losable() {
+            let mut daemon = start().await;
+            let first = daemon.begin("r", ["a", "b"]).await;
+            let (_, _, sink) = daemon.arrival().await;
+            let db = daemon.db();
+            if late {
+                db.execute_batch(NO_END).unwrap();
+            }
+            lose(&db, &sink, event.clone()).await;
+            answer(&sink, "answer");
+            let done = daemon.client.wait(&first.id, LIMIT).await.unwrap();
+            assert_eq!(done.result.as_deref(), Some("answer"), "{event:?}");
+            daemon.complete_another_run().await;
+            if late {
+                assert_eq!(daemon.run("r").await.stop, None);
+                db.execute_batch("DROP TRIGGER no_end").unwrap();
+            }
+            assert_eq!(daemon.ended("r").await, RunStop::Unknown, "{event:?}");
+            assert_eq!((daemon.run("r").await.step, daemon.count().await), (0, 5));
+            daemon.stop().await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stop_that_cannot_be_stored_is_tried_again_without_any_news() {
+    let mut daemon = start().await;
+    daemon.begin("r", ["a", "b"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    let db = daemon.db();
+    db.execute_batch(NO_END).unwrap();
+    lose(&db, &sink, ProviderEvent::Progress("x".into())).await;
+    // Forgets that the agents were asked when the task was sent.
+    let _ = timeout(Duration::ZERO, daemon.asked.notified()).await;
+    let reply = ProviderEvent::Reply("answer".into());
+    sink.emit_with_state(reply, "cursor", "1").await.unwrap();
+    // `b` is asked in each try. The reply is the last news: it can be seen by a try that was
+    // going on and by the one it causes, so the third is there without any.
+    for _ in 0..3 {
+        timeout(LIMIT, daemon.asked.notified()).await.unwrap();
+    }
+    db.execute_batch("DROP TRIGGER no_end").unwrap();
+    assert_eq!(daemon.ended("r").await, RunStop::Unknown);
+    assert_eq!(daemon.count().await, 1);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_run_whose_agent_overflows_the_queue_does_not_go_on() {
+    let mut daemon = start().await;
+    let first = daemon.begin("r", ["a", "b"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    // Nothing else runs on this thread meanwhile, so none of them is taken off the queue.
+    for _ in 0..QUEUE {
+        sink.emit(ProviderEvent::Progress("x".into())).unwrap();
+    }
+    assert!(sink.emit(approval(ApprovalKind::Card)).is_err());
+    let reply = ProviderEvent::Reply("answer".into());
+    sink.emit_with_state(reply, "cursor", "1").await.unwrap();
+    let done = daemon.client.status(&first.id).await.unwrap();
+    assert_eq!(done.state, TaskState::Completed);
+    assert_eq!(daemon.ended("r").await, RunStop::Unknown);
+    assert_eq!(daemon.count().await, 1);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_recorder_that_panics_loses_the_run_of_its_task() {
+    let mut daemon = start().await;
+    let first = daemon.begin("r", ["a", "b"]).await;
+    let _sent = daemon.arrival().await;
+    let recorder = Recorder {
+        ledger: Arc::clone(&daemon.hub.ledger),
+        changed: Arc::clone(&daemon.hub.changed),
+        task_id: first.id,
+        state: daemon.hub.state("a", Transport::Local),
+    };
+    let broken = tokio::spawn(async move {
+        let _recorder = recorder;
+        panic!("the recorder is broken");
+    });
+    assert!(broken.await.unwrap_err().is_panic());
+    assert_eq!(daemon.ended("r").await, RunStop::Unknown);
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn a_broken_agent_stops_only_the_runs_that_need_it() {
+    for method in ["mailbox.capabilities", "mailbox.inbox"] {
+        let mut daemon = start().await;
+        daemon.begin("r", ["a", "mailbox"]).await;
+        let (_, _, sink) = daemon.arrival().await;
+        lock(&daemon.broken).insert(method);
+        daemon.complete_another_run().await;
+        let plain = daemon.client.ask("b", "x").await.unwrap();
+        let (_, task, plain_sink) = daemon.arrival().await;
+        assert_eq!(task.id, plain.id);
+        answer(&plain_sink, "answer");
+        let done = daemon.client.wait(&plain.id, LIMIT).await.unwrap();
+        assert_eq!(done.state, TaskState::Completed);
+        answer(&sink, "answer");
+        assert_eq!(daemon.ended("r").await, RunStop::Unknown, "{method}");
+        assert_eq!(daemon.count().await, 6);
+        daemon.stop().await;
+    }
+}
+
+/// Lets the agent that is asked for the `nth` time from now on panic, once.
+fn panic_at(daemon: &Daemon, nth: usize) {
+    let mut asked = 0;
+    *lock(&daemon.on_look) = Some(Box::new(move || {
+        asked += 1;
+        assert!(asked != nth, "the adapter is broken");
+    }));
+}
+
+#[tokio::test]
+async fn a_stored_task_that_cannot_be_sent_fails_and_ends_its_run() {
+    let mut daemon = start().await;
+    daemon.begin("r", ["a", "b"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    // Asked once before the task is stored, and once more to send it.
+    panic_at(&daemon, 2);
+    answer(&sink, "answer");
+    assert_eq!(daemon.ended("r").await, RunStop::Failed);
+    let run = daemon.run("r").await;
+    let task = daemon.client.status(&run.task.id).await.unwrap();
+    assert_eq!((run.step, task.state), (1, TaskState::Failed));
+    assert_eq!(
+        task.error.as_deref(),
+        Some("not sent: agent adapter panicked")
+    );
+    assert_eq!(daemon.count().await, 2);
+
+    panic_at(&daemon, 2);
+    let asked = daemon.client.ask("a", "x").await.unwrap();
+    let failed = daemon.client.wait(&asked.id, LIMIT).await.unwrap();
+    assert_eq!(failed.state, TaskState::Failed);
     daemon.stop().await;
 }

@@ -6,6 +6,7 @@ mod files;
 mod idempotency;
 pub(crate) use idempotency::check as check_idempotency_key;
 mod inbox;
+mod lost;
 #[cfg(test)]
 mod migration_tests;
 pub mod overview;
@@ -131,6 +132,7 @@ pub struct Ledger {
     conn: Mutex<Connection>,
     pickup_limits: BTreeMap<String, u32>,
     pub(crate) markers: Markers,
+    lost: lost::Lost,
     /// Read-locked by every [`Ledger::blocking`] call until it ends.
     calls: Arc<RwLock<()>>,
 }
@@ -148,6 +150,7 @@ impl Ledger {
             conn: Mutex::new(conn),
             pickup_limits: BTreeMap::new(),
             markers: Markers::beside(path),
+            lost: lost::Lost::default(),
             calls: Arc::default(),
         })
     }
@@ -222,6 +225,8 @@ impl Ledger {
         write: Option<(&str, &str, &str)>,
     ) -> Result<Task> {
         let mut conn = self.lock();
+        let storing = self.lost.storing();
+        self.lost.event_of(task_id);
         // Taking the write lock first waits for another connection's write. Only a read that
         // turned into a write would be refused instead.
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -232,6 +237,7 @@ impl Ledger {
             state::put(&tx, agent, key, value)?;
         }
         tx.commit()?;
+        storing.stored();
         Ok(task)
     }
 

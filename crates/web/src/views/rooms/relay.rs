@@ -31,6 +31,11 @@ pub(in crate::views) fn path(relay: &Relay) -> String {
     stops.join(" → ")
 }
 
+/// The whole stored order, where one request takes another way: not to everyone, or round again.
+pub(in crate::views) fn whole_order(relay: &Relay) -> Option<String> {
+    (relay.order.len() != usize::from(relay.hand_overs) + 1).then(|| relay.order.join(" → "))
+}
+
 /// The part of the page that edits a room. `relay` is what its form holds: what is
 /// stored, or what was typed into a refused one.
 pub(super) fn settings(lang: Lang, app: &App, room: &Room, relay: &Relay) -> Html {
@@ -112,7 +117,12 @@ async fn review(
         @if let Some(problem) = problem { (problem) }
         dl class="facts" {
             dt { (lang.t("방", "Room")) } dd { (room.name) }
-            dt { (lang.t("순서", "Order")) } dd id="review-path" { (path(relay)) }
+            @if let Some(order) = whole_order(relay) {
+                dt { (lang.t("전체 순서", "Whole order")) } dd id="review-order" { (order) }
+                dt { (lang.t("한 번 맡기면", "One request")) } dd id="review-path" { (path(relay)) }
+            } @else {
+                dt { (lang.t("순서", "Order")) } dd id="review-path" { (path(relay)) }
+            }
             dt { (lang.t("넘기는 횟수", "Hand-overs")) } dd { (relay.hand_overs) }
         }
         h2 { (lang.t("켜기 전에 확인해", "Before you turn it on")) }

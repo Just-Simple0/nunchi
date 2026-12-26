@@ -1,7 +1,8 @@
 //! Passing replies on where the user left that to the daemon.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::{Hub, lock, notify};
 use crate::ledger::Route;
@@ -9,60 +10,91 @@ use crate::room::Room;
 use crate::run::RunStop;
 use crate::{Error, Result};
 
+/// Between two tries to store that a run stopped, when nothing else is recorded meanwhile.
+const RETRY: Duration = Duration::from_secs(1);
+
 impl Hub {
     /// Passes on every reply that is due, whenever something was recorded, until the hub stops.
+    /// A run that cannot go on, or that lost an event, is ended instead. While that cannot be
+    /// stored, only that is tried again.
     pub(crate) async fn run_relays(self: Arc<Self>) {
         let mut changes = self.changed.subscribe();
-        // Runs that failed to go on and could not be ended yet: they only get ended.
-        let mut unclear = BTreeSet::new();
         loop {
-            match self.ledger.blocking(|ledger| ledger.due_runs()).await {
-                Ok(due) => {
-                    unclear.retain(|id| due.contains(id));
-                    for id in due {
-                        if !unclear.contains(&id) {
-                            // On its own, so that a panic ends this run and not the others.
-                            let (hub, run) = (Arc::clone(&self), id.clone());
-                            let handed = tokio::spawn(async move { hub.hand_over(&run).await });
-                            match handed.await {
-                                Ok(Ok(())) => continue,
-                                Ok(Err(Error::ShuttingDown)) => return,
-                                Ok(Err(err)) => {
-                                    tracing::error!(run = %id, %err, "could not pass a reply on; stopping the run");
-                                }
-                                Err(err) => {
-                                    tracing::error!(run = %id, %err, "passing a reply on failed; stopping the run");
-                                }
-                            }
-                        }
-                        match self.stop_run(id.clone(), RunStop::Unknown).await {
-                            Ok(_) => {}
-                            Err(Error::ShuttingDown) => return,
-                            Err(err) => {
-                                tracing::error!(run = %id, %err, "could not stop the run either");
-                                unclear.insert(id);
-                            }
-                        }
+            let mut again = false;
+            let due = self.ledger.blocking(|ledger| ledger.due_runs()).await;
+            let due = due.unwrap_or_else(|err| {
+                tracing::error!(%err, "could not look for replies to pass on");
+                again = true;
+                Vec::new()
+            });
+            for id in due {
+                // On its own, so that a panic ends this run and not the others.
+                let (hub, run) = (Arc::clone(&self), id.clone());
+                let handed = tokio::spawn(async move { hub.hand_over(&run).await });
+                match handed.await {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(Error::ShuttingDown)) => return,
+                    Ok(Err(err)) => {
+                        tracing::error!(run = %id, %err, "could not pass a reply on; stopping the run");
+                    }
+                    Err(err) => {
+                        tracing::error!(run = %id, %err, "passing a reply on failed; stopping the run");
                     }
                 }
-                Err(err) => tracing::error!(%err, "could not look for replies to pass on"),
+                self.ledger.lose(&id);
             }
-            if changes.changed().await.is_err() {
-                return;
+            match self.end_lost_runs().await {
+                Ok(()) => {}
+                Err(Error::ShuttingDown) => return,
+                Err(err) => {
+                    tracing::error!(%err, "could not store that a run stopped; it does not go on");
+                    again = true;
+                }
+            }
+            let retry = async {
+                match again {
+                    true => tokio::time::sleep(RETRY).await,
+                    false => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                changed = changes.changed() => if changed.is_err() { return },
+                () = retry => {}
             }
         }
     }
 
+    async fn end_lost_runs(&self) -> Result<()> {
+        let admission = self.enter()?;
+        let ended = self
+            .ledger
+            .blocking(move |ledger| {
+                let _admission = admission;
+                ledger.end_lost_runs()
+            })
+            .await?;
+        if ended {
+            notify(&self.changed);
+        }
+        Ok(())
+    }
+
     async fn hand_over(&self, run_id: &str) -> Result<()> {
         let admission = self.enter()?;
-        // Asked before the ledger is locked: no adapter runs in the transaction.
-        let routes: BTreeMap<String, Route> = self
-            .providers
-            .iter()
+        let id = run_id.to_owned();
+        let next = self
+            .ledger
+            .blocking(move |ledger| ledger.next_receiver(&id))
+            .await?;
+        // Asked before the ledger is locked: no adapter runs in the transaction. Nobody else is
+        // asked, so a broken adapter ends only the runs that need it.
+        let routes: BTreeMap<String, Route> = next
+            .and_then(|id| self.providers.get_key_value(&id))
             .map(|(id, provider)| {
                 let route = (provider.capabilities().transport, provider.inbox());
                 (id.clone(), route)
             })
+            .into_iter()
             .collect();
         let blocks = Arc::clone(&self.unrecorded_blocks);
         let id = run_id.to_owned();
@@ -80,7 +112,7 @@ impl Hub {
             .await?;
         notify(&self.changed);
         if let Some(task) = made {
-            self.dispatch(&task)?;
+            self.dispatch(&task).await;
         }
         Ok(())
     }

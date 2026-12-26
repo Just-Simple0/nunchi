@@ -133,19 +133,28 @@ impl From<ProviderEvent> for Queued {
 pub struct EventSink {
     events: mpsc::Sender<Queued>,
     state: StateStore,
+    task_id: Arc<str>,
 }
 
 impl EventSink {
-    pub(crate) fn new(events: mpsc::Sender<Queued>, state: StateStore) -> Self {
-        Self { events, state }
+    pub(crate) fn new(events: mpsc::Sender<Queued>, state: StateStore, task_id: &str) -> Self {
+        Self {
+            events,
+            state,
+            task_id: task_id.into(),
+        }
     }
 
     pub fn emit(&self, event: ProviderEvent) -> Result<(), ProviderError> {
         self.events.try_send(event.into()).map_err(|err| match err {
             TrySendError::Closed(_) => ProviderError::SinkClosed,
-            TrySendError::Full(_) => ProviderError::Failed(format!(
-                "the agent reported events faster than they could be recorded; {QUEUE} are waiting"
-            )),
+            TrySendError::Full(_) => {
+                // Never recorded, so nothing is passed on by itself after it.
+                self.state.ledger.lose(&self.task_id);
+                ProviderError::Failed(format!(
+                    "the agent reported events faster than they could be recorded; {QUEUE} are waiting"
+                ))
+            }
         })
     }
 

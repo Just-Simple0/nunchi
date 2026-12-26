@@ -483,3 +483,105 @@ async fn the_edit_page_says_what_ends_a_run_and_the_same_assistants_do_not() {
     assert_eq!(changed.run.unwrap().stop, Some(RunStop::Changed));
     assert!(changed.relay.automatic, "the order still holds");
 }
+
+#[tokio::test]
+async fn a_stop_with_the_id_of_another_run_changes_nothing_and_says_so() {
+    let (daemon, web) = automatic(Lang::En).await;
+    daemon.room("work", "Work", &BOTH).await;
+    let work = "/room/relay?id=work";
+    let page = post(&web, work, &chosen("review", &BOTH, "3")).await;
+    let id = field(&page.text().await.unwrap(), "form");
+    let mut on = chosen("on", &BOTH, "3");
+    on.push(("form", &id));
+    assert_eq!(post(&web, work, &on).await.status(), 303);
+    let begin = async |room: &str, text: &str| {
+        let page = web.page(&format!("/room?id={room}")).await;
+        assert!(send(&web, &composer(&page, text)).await.contains("Sent."));
+        field(&web.page(&format!("/room/stop?id={room}")).await, "run")
+    };
+    let stop = async |run: &str| {
+        let answer = post(&web, "/room/stop?id=trip", &[("run", run)]).await;
+        (answer.status().as_u16(), answer.text().await.unwrap())
+    };
+    let stop_of = async |id: &str| {
+        let query = RoomQuery {
+            room_id: Some(id.into()),
+            ..Default::default()
+        };
+        let mut page = daemon.client().rooms(query).await.unwrap();
+        page.rooms.remove(0).run.unwrap().stop
+    };
+    let runs = async || (stop_of("trip").await, stop_of("work").await);
+    let first = begin("trip", "one").await;
+    let other = begin("work", "two").await;
+    for wrong in [&*other, "nothing"] {
+        let (status, said) = stop(wrong).await;
+        assert_eq!((status, runs().await), (422, (None, None)), "{wrong}");
+        assert!(said.contains("Nothing was stopped."), "{said}");
+        // The right button is on that page.
+        assert_eq!(field(&said, "run"), first);
+    }
+    let pressed = Some(RunStop::Pressed);
+    assert_eq!(
+        post(&web, "/room/stop?id=trip", &[("run", &first)])
+            .await
+            .status(),
+        303
+    );
+    let (status, said) = stop(&first).await;
+    assert_eq!((status, runs().await), (422, (pressed, None)));
+    assert!(said.contains("already ended or stopped") && said.contains("You stopped it."));
+    // The next one is not stopped with the button of the one before.
+    begin("trip", "three").await;
+    let (status, said) = stop(&first).await;
+    assert_eq!((status, runs().await), (422, (None, None)));
+    assert!(said.contains("Nothing was stopped."), "{said}");
+}
+
+#[tokio::test]
+async fn the_whole_order_is_shown_where_one_request_takes_another_way() {
+    for lang in [Lang::Ko, Lang::En] {
+        let (daemon, web) = start(lang).await;
+        daemon
+            .room("trip", "Busan trip", &[BOTH[0], BOTH[1], HOSTILE])
+            .await;
+        let hostile = maud::html! { (HOSTILE) }.into_string();
+        let three = format!("helper → mailbox → {hostile}");
+        for (order, hand_overs, whole, path) in [
+            (
+                &[BOTH[0], BOTH[1], HOSTILE][..],
+                "1",
+                Some(&*three),
+                "helper → mailbox",
+            ),
+            (
+                &BOTH,
+                "3",
+                Some("helper → mailbox"),
+                "helper → mailbox → helper → mailbox",
+            ),
+            (&BOTH, "1", None, "helper → mailbox"),
+        ] {
+            let page = review(&web, order, hand_overs).await;
+            assert_eq!(confirm(&web, &page, order, hand_overs).await.status(), 303);
+            let room = web.page("/room?id=trip").await;
+            let shown = |id: &str, page: &str| {
+                let (_, rest) = page.split_once(&format!(r#"id="{id}""#))?;
+                let (_, rest) = rest.split_once('>')?;
+                Some(rest.split_once('<').unwrap().0.to_owned())
+            };
+            assert_eq!(shown("review-path", &page).as_deref(), Some(path));
+            assert_eq!(shown("review-order", &page).as_deref(), whole);
+            let (this, all) = match lang {
+                Lang::Ko => ("이번 요청: ", "전체 순서: "),
+                Lang::En => ("This request: ", "Whole order: "),
+            };
+            let this = whole.map_or(path.to_owned(), |_| format!("{this}{path}"));
+            assert_eq!(shown("path", &room), Some(this));
+            assert_eq!(
+                shown("whole-order", &room),
+                whole.map(|whole| format!("{all}{whole}"))
+            );
+        }
+    }
+}

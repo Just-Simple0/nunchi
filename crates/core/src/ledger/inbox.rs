@@ -34,9 +34,11 @@ CREATE TABLE inbox_receipts (
 impl Ledger {
     pub(crate) fn sweep(&self) -> Result<bool> {
         let mut conn = self.lock();
+        let storing = self.lost.storing();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = self.expire(&tx, now_ms())?;
         tx.commit()?;
+        storing.stored();
         Ok(changed)
     }
 
@@ -47,6 +49,10 @@ impl Ledger {
         action: Action,
     ) -> Result<(Outcome, bool)> {
         let mut conn = self.lock();
+        let storing = self.lost.storing();
+        if let Action::Claim(id) | Action::Reply { id, .. } = &action {
+            self.lost.event_of(id);
+        }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = now_ms();
         let expired = self.expire(&tx, now)?;
@@ -59,6 +65,7 @@ impl Ledger {
         .run(agent, action)?;
         let changed = expired || tx.total_changes() != before;
         tx.commit()?;
+        storing.stored();
         Ok((result, changed))
     }
 
@@ -78,6 +85,7 @@ impl Ledger {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut changed = false;
         for (task, claims, max_claims) in due {
+            self.lost.event_of(&task.id);
             let (event, deadline) = match task.state {
                 TaskState::Submitted if claims == 0 => {
                     let reason = "expired: not picked up".into();

@@ -115,7 +115,12 @@ fn relayed(lang: Lang, room: &Room) -> Html {
         input type="hidden" name="hand_overs" value=(relay.hand_overs);
         span class="label" { (lang.t("순서", "Order")) }
         div id="path" {
-            (rooms::relay::path(relay))
+            @if let Some(order) = rooms::relay::whole_order(relay) {
+                (lang.t("이번 요청: ", "This request: ")) (rooms::relay::path(relay))
+                div class="hint" id="whole-order" { (lang.t("전체 순서: ", "Whole order: ")) (order) }
+            } @else {
+                (rooms::relay::path(relay))
+            }
             div class="hint" {
                 @match lang {
                     Lang::Ko => { (bind("보내면 답을 ")) (relay.hand_overs) (bind("번 자동으로 넘겨. 넘기기 전에 묻지 않아.")) },

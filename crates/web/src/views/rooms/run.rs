@@ -16,7 +16,7 @@ use serde::Deserialize;
 use super::forms::{refused, to_room};
 use super::missing_page;
 use crate::auth::same;
-use crate::data;
+use crate::data::{self, Unavailable};
 use crate::send::{Results, Sent};
 use crate::views::composer::check_the_list;
 use crate::views::layout::{Section, shell};
@@ -121,8 +121,8 @@ fn reason(lang: Lang, base: &str, run: &Run, why: RunStop) -> Html {
             lang,
             base,
             lang.bound(
-                "다음 비서에게 넘겼는지 확인하지 못했어. ",
-                "Could not confirm whether the reply was passed on. ",
+                "비서가 알린 일을 기록하지 못했거나, 다음 비서에게 넘겼는지 확인하지 못했어. ",
+                "Something an assistant reported could not be recorded, or it is unclear whether the reply was passed on. ",
             ),
         ),
         RunStop::Archived => html! {
@@ -197,17 +197,44 @@ pub(crate) async fn stop(
     if !same(&app.secrets.csrf, &input.csrf) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let room = match data::room(&app.client, &query.id).await {
+        Ok(Some(room)) => room,
+        Ok(None) => return missing_page(lang, &app).await,
+        Err(why) => return unsure(lang, &app, &query.id, &why).await,
+    };
+    // A run stays in its room and never goes on again, so nothing can change either answer
+    // before the daemon is asked.
+    let why = match &room.run {
+        Some(run) if run.id == input.run && run.stop.is_none() => None,
+        Some(run) if run.id == input.run => Some(lang.bound(
+            "이미 끝났거나 멈춘 자동 넘기기야. 아무것도 바꾸지 않았어.",
+            "This had already ended or stopped. Nothing was changed.",
+        )),
+        _ => Some(lang.bound(
+            "이 방에서 마지막으로 시작한 자동 넘기기가 아니야. 예전 것이거나 다른 방의 것이야. 아무것도 멈추지 않았어.",
+            "This is not the latest automatic passing of this room. It is an earlier one or belongs to another room. Nothing was stopped.",
+        )),
+    };
+    if let Some(why) = why {
+        let what = html! {
+            p class="notice error" role="alert" { (why) }
+            (status(lang, &app, &room))
+        };
+        return refused(stop_shell(lang, &app, &room.id, what).await);
+    }
     match app.client.stop_run(&input.run).await {
         Ok(room) => to_room(&app, &room.id),
-        Err(err) => {
-            let what = html! {
-                p class="notice error" role="alert" { (lang.bound("멈췄는지 확인하지 못했어. 방에서 확인하고 다시 눌러 줘.",
-                    "Could not confirm that it stopped. Check the room and press Stop again.")) }
-                (unavailable(lang, &err.into()))
-            };
-            refused(stop_shell(lang, &app, &query.id, what).await)
-        }
+        Err(err) => unsure(lang, &app, &room.id, &err.into()).await,
     }
+}
+
+async fn unsure(lang: Lang, app: &App, room_id: &str, why: &Unavailable) -> Response {
+    let what = html! {
+        p class="notice error" role="alert" { (lang.bound("멈췄는지 확인하지 못했어. 방에서 확인하고 다시 눌러 줘.",
+            "Could not confirm that it stopped. Check the room and press Stop again.")) }
+        (unavailable(lang, why))
+    };
+    refused(stop_shell(lang, app, room_id, what).await)
 }
 
 #[cfg(test)]
