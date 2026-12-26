@@ -10,4 +10,5 @@ mod now;
 mod pages;
 mod requests;
 mod resend;
+mod rooms;
 mod security;

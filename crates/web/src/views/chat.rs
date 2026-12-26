@@ -1,5 +1,5 @@
-//! The combined chat and the chat with one agent, built from ledger events. Approval events
-//! are never read here: they can hold one-time codes.
+//! The combined chat, the chat with one agent and the chat of one room, built from ledger
+//! events. Approval events are never read here: they can hold one-time codes.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,13 +11,15 @@ use maud::{Html, html};
 use nunchi_core::model::{
     AgentInfo, Delivery, Event, EventKind, HistoryQuery, Route, TaskQuery, TaskSummary,
 };
+use nunchi_core::room::{Room, RoomRef};
 use serde::Deserialize;
 
-use super::composer;
+use super::composer::{self, To};
 use super::layout::{Agents, Section, frame, navigation};
+use super::rooms;
 use super::{
-    bind, empty, failure, fragment, maybe_handled_warning, query_value, recorded, state_badge,
-    time, transport_label, unavailable,
+    IdQuery, bind, empty, failure, fragment, maybe_handled_warning, query_value, recorded,
+    state_badge, time, transport_label, unavailable,
 };
 use crate::data::{self, Unavailable};
 use crate::{App, Lang};
@@ -31,29 +33,43 @@ pub(crate) struct ChatQuery {
     agent: Option<String>,
 }
 
+/// Whose messages a chat shows.
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    All,
+    Agent(&'a str),
+    Room(&'a Room),
+}
+
 struct Chat {
     agents: Agents,
     events: Vec<Event>,
     tasks: Vec<TaskSummary>,
 }
 
-async fn read(app: &App, agent: Option<&str>) -> Result<Chat, Unavailable> {
+async fn read(app: &App, scope: Scope<'_>) -> Result<Chat, Unavailable> {
+    let (agent, room_id) = match scope {
+        Scope::All => (None, None),
+        Scope::Agent(id) => (Some(id.to_owned()), None),
+        Scope::Room(room) => (None, Some(room.id.clone())),
+    };
     let agents = Agents::read(app).await?;
     let events = data::history(
         &app.client,
         HistoryQuery {
-            agent: agent.map(str::to_owned),
-            search: None,
+            agent: agent.clone(),
             limit: EVENTS,
             exclude_kinds: vec![EventKind::Approval, EventKind::ApprovalResolved],
-            task_id: None,
+            room_id: room_id.clone(),
+            ..Default::default()
         },
     )
     .await?;
     let tasks = data::tasks(
         &app.client,
         TaskQuery {
-            agent: agent.map(str::to_owned),
+            agent,
+            room_id,
             limit: 200,
             ..Default::default()
         },
@@ -73,31 +89,104 @@ pub(crate) async fn page(
     Query(query): Query<ChatQuery>,
 ) -> Response {
     let agent = query.agent.as_deref();
-    let base = &app.secrets.base;
     let filter = agent.map_or_else(String::new, |id| format!("?agent={}", query_value(id)));
     let agents = app.client.agents().await.ok();
-    let log = log(lang, &app, agent).await;
-    let section = agent.map_or(Section::Chat, Section::Agent);
-    let navigation = navigation(lang, &app, section).await;
-    // Only now that the daemon has answered everything: a page that keeps asking a silent
-    // daemon must not push out the forms this server still has to recognise.
-    let form = app
-        .forms
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .issue();
-    let Ok(form) = form else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    let log = log(lang, &app, agent.map_or(Scope::All, Scope::Agent)).await;
+    let conversation = Conversation {
+        section: agent.map_or(Section::Chat, Section::Agent),
+        title: agent.unwrap_or(lang.t("전체 채팅", "All chats")),
+        part: format!("/part/chat{filter}"),
+        to: agent.map_or(To::Any, To::Agent),
+        agents,
     };
-    let body = html! {
+    conversation.show(lang, &app, log).await
+}
+
+pub(crate) async fn room_page(
+    Extension(lang): Extension<Lang>,
+    State(app): State<Arc<App>>,
+    Query(query): Query<IdQuery>,
+) -> Response {
+    let found = data::room(&app.client, &query.id).await;
+    let part = format!("/part/room?id={}", query_value(&query.id));
+    let (room, log) = match found {
+        Ok(Some(room)) => {
+            let log = log(lang, &app, Scope::Room(&room)).await;
+            if room.archived_ms.is_some() {
+                return rooms::forms::archived_page(
+                    lang,
+                    &app,
+                    &room,
+                    live(lang, &app, &part, log),
+                )
+                .await;
+            }
+            (Some(room), log)
+        }
+        Ok(None) => return rooms::missing_page(lang, &app).await,
+        Err(why) => (None, Err(why)),
+    };
+    // An unread room has no known agents: the form opens once the daemon answers.
+    let agents = match &room {
+        Some(room) => app
+            .client
+            .agents()
+            .await
+            .ok()
+            .map(|list| rooms::members(list, room)),
+        None => None,
+    };
+    let conversation = Conversation {
+        section: Section::Room(&query.id),
+        title: room
+            .as_ref()
+            .map_or(lang.t("방", "Room"), |room| &room.name),
+        part,
+        to: To::Room(&query.id),
+        agents,
+    };
+    conversation.show(lang, &app, log).await
+}
+
+/// The polled part of a chat.
+fn live(lang: Lang, app: &App, part: &str, log: Result<Html, Unavailable>) -> Html {
+    html! {
         div id="live" class="log" data-poll data-stick data-read[log.is_ok()]
-            hx-get={ (base) "/part/chat" (filter) } hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
+            hx-get={ (app.secrets.base) (part) } hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
             (log.unwrap_or_else(|why| unavailable(lang, &why)))
         }
-        (composer::form(lang, &app.secrets, agent, &form, agents.as_deref()))
-    };
-    let title = agent.unwrap_or(lang.t("전체 채팅", "All chats"));
-    frame(lang, &app, section, title, navigation, body).into_response()
+    }
+}
+
+/// A page with a chat and the form that adds to it.
+struct Conversation<'a> {
+    section: Section<'a>,
+    title: &'a str,
+    /// Where the polled part is read from.
+    part: String,
+    to: To<'a>,
+    agents: Option<Vec<AgentInfo>>,
+}
+
+impl Conversation<'_> {
+    async fn show(self, lang: Lang, app: &App, log: Result<Html, Unavailable>) -> Response {
+        let navigation = navigation(lang, app, self.section).await;
+        // Only now that the daemon has answered everything: a page that keeps asking a silent
+        // daemon must not push out the forms this server still has to recognise.
+        let form = app
+            .forms
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .issue();
+        let Ok(form) = form else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        let body = html! {
+            (live(lang, app, &self.part, log))
+            (composer::form(lang, &app.secrets, self.to, &form, self.agents.as_deref()))
+        };
+        frame(lang, app, self.section, self.title, navigation, body).into_response()
+    }
 }
 
 pub(crate) async fn part(
@@ -105,11 +194,25 @@ pub(crate) async fn part(
     State(app): State<Arc<App>>,
     Query(query): Query<ChatQuery>,
 ) -> Response {
-    fragment(lang, log(lang, &app, query.agent.as_deref()).await)
+    let scope = query.agent.as_deref().map_or(Scope::All, Scope::Agent);
+    fragment(lang, log(lang, &app, scope).await)
 }
 
-async fn log(lang: Lang, app: &App, agent: Option<&str>) -> Result<Html, Unavailable> {
-    let chat = read(app, agent).await?;
+pub(crate) async fn room_part(
+    Extension(lang): Extension<Lang>,
+    State(app): State<Arc<App>>,
+    Query(query): Query<IdQuery>,
+) -> Response {
+    let log = match data::room(&app.client, &query.id).await {
+        Ok(Some(room)) => log(lang, &app, Scope::Room(&room)).await,
+        Ok(None) => Ok(rooms::missing(lang, &app.secrets.base)),
+        Err(why) => Err(why),
+    };
+    fragment(lang, log)
+}
+
+async fn log(lang: Lang, app: &App, scope: Scope<'_>) -> Result<Html, Unavailable> {
+    let chat = read(app, scope).await?;
     let base = &app.secrets.base;
     let tasks: HashMap<&str, &TaskSummary> = chat
         .tasks
@@ -124,14 +227,20 @@ async fn log(lang: Lang, app: &App, agent: Option<&str>) -> Result<Html, Unavail
         .filter(|task| !task.state.is_terminal())
         .collect();
     Ok(html! {
-        @match agent {
-            Some(id) => (status(lang, &chat.agents, id)),
-            None => @for route in chat.agents.routes.iter().filter(|route| route.disabled.is_some()) {
+        @match scope {
+            Scope::Agent(id) => (status(lang, &chat.agents, id)),
+            Scope::All => @for route in chat.agents.routes.iter().filter(|route| route.disabled.is_some()) {
                 (disabled(lang, route))
             },
+            Scope::Room(room) => (room_status(lang, base, &chat.agents, room)),
         }
         @if chat.events.is_empty() {
-            @if chat.agents.routes.iter().any(|r| Some(r.agent.as_str()) == agent && r.disabled.is_some()) {
+            @let closed = match scope {
+                Scope::All => false,
+                Scope::Agent(id) => chat.agents.is_off(id),
+                Scope::Room(room) => room.archived_ms.is_some() || room.agents.iter().all(|id| chat.agents.is_off(id)),
+            };
+            @if closed {
                 (empty(lang.bound("아직 대화가 없어.", "No messages yet."), None))
             } @else {
                 (empty(lang.bound("아직 대화가 없어. 아래에 맡길 일을 적어 봐.", "No messages yet. Enter a task below."), None))
@@ -139,7 +248,7 @@ async fn log(lang: Lang, app: &App, agent: Option<&str>) -> Result<Html, Unavail
         }
         ol class="messages" {
             @for event in &chat.events {
-                (message(lang, base, event, tasks.get(event.task_id.as_str()).copied()))
+                (message(lang, base, scope, event, tasks.get(event.task_id.as_str()).copied()))
             }
         }
         @if !open.is_empty() {
@@ -164,7 +273,18 @@ async fn log(lang: Lang, app: &App, agent: Option<&str>) -> Result<Html, Unavail
     })
 }
 
-fn message(lang: Lang, base: &str, event: &Event, task: Option<&TaskSummary>) -> Html {
+fn message(
+    lang: Lang,
+    base: &str,
+    scope: Scope<'_>,
+    event: &Event,
+    task: Option<&TaskSummary>,
+) -> Html {
+    // A room does not link to itself.
+    let room = event
+        .room
+        .as_ref()
+        .filter(|_| !matches!(scope, Scope::Room(_)));
     let (class, who, text) = match event.kind {
         EventKind::Submitted => (
             "mine",
@@ -205,14 +325,14 @@ fn message(lang: Lang, base: &str, event: &Event, task: Option<&TaskSummary>) ->
         li id={ "event-" (event.seq) } class=(class) {
             @if event.kind == EventKind::Failed {
                 div class="card" {
-                    (meta(lang, base, event, &who, true))
+                    (meta(lang, base, event, &who, room, true))
                     (failure(lang, &event.text))
                 }
                 @if task.is_some_and(|task| task.maybe_handled) {
                     (maybe_handled_warning(lang))
                 }
             } @else {
-                (meta(lang, base, event, &who, text.is_some()))
+                (meta(lang, base, event, &who, room, text.is_some()))
                 @if let Some(text) = text {
                     div class="text" { (text) }
                 }
@@ -221,7 +341,14 @@ fn message(lang: Lang, base: &str, event: &Event, task: Option<&TaskSummary>) ->
     }
 }
 
-fn meta(lang: Lang, base: &str, event: &Event, who: &str, link: bool) -> Html {
+fn meta(
+    lang: Lang,
+    base: &str,
+    event: &Event,
+    who: &str,
+    room: Option<&RoomRef>,
+    link: bool,
+) -> Html {
     html! {
         div class="meta" {
             span class="who" { (who) }
@@ -229,6 +356,11 @@ fn meta(lang: Lang, base: &str, event: &Event, who: &str, link: bool) -> Html {
             @if link {
                 a id={ "event-task-" (event.seq) } href={ (base) "/task?id=" (query_value(&event.task_id)) } {
                     (lang.t("작업 보기", "View task"))
+                }
+                @if let Some(room) = room {
+                    a class="room-link" id={ "event-room-" (event.seq) } href={ (base) "/room?id=" (query_value(&room.id)) } {
+                        (lang.t("방: ", "Room: ")) (room.name)
+                    }
                 }
             }
         }
@@ -270,8 +402,13 @@ fn status(lang: Lang, agents: &Agents, id: &str) -> Html {
                 }
             }
         }
-        @if slow(agent) {
-            p class="notice" {
+        @if slow(agent) { p class="notice" { (slow_reply(lang, agent)) } }
+    }
+}
+
+/// Why this agent's replies may take a while.
+fn slow_reply(lang: Lang, agent: &AgentInfo) -> Html {
+    html! {
                 (lang.bound("이 비서는 자기 일정에 맞춰 확인해서 답이 늦을 수 있어.", "This assistant checks for tasks on its own schedule, so replies may take a while."))
                 @if let Some(check_in) = agent.check_in {
                     @match lang {
@@ -285,6 +422,39 @@ fn status(lang: Lang, agents: &Agents, id: &str) -> Html {
                             " If it reaches its daily limit, checks resume after " (format!("{:02}:00", check_in.quota_reset_hour)) "."
                         },
                     }
+                }
+    }
+}
+
+/// Who is in the room, and what keeps any of them from answering soon or at all.
+fn room_status(lang: Lang, base: &str, agents: &Agents, room: &Room) -> Html {
+    let listed = |id: &String| agents.list.iter().find(|agent| agent.id == *id);
+    let slow_ones: Vec<&AgentInfo> = room
+        .agents
+        .iter()
+        .filter_map(listed)
+        .filter(|a| slow(a))
+        .collect();
+    html! {
+        p class="route" {
+            span { (lang.t("비서: ", "Assistants: ")) (room.agents.join(", ")) }
+            @if room.archived_ms.is_none() {
+                a id="room-edit" href={ (base) "/room/edit?id=" (query_value(&room.id)) } { (lang.t("방 고치기", "Edit room")) }
+            }
+        }
+        @for id in room.agents.iter().filter(|id| listed(id).is_none()) {
+            p class="notice error" {
+                strong { (id) } " · " (lang.bound("지금 데몬에 없는 비서야. 새 일을 맡길 수 없어.", "This assistant is not set up in the daemon now. You can't send it new tasks."))
+            }
+        }
+        @for route in agents.routes.iter().filter(|route| route.disabled.is_some() && room.agents.contains(&route.agent)) {
+            (disabled(lang, route))
+        }
+        // An archived room waits for no new reply.
+        @if room.archived_ms.is_none() && !slow_ones.is_empty() {
+            div class="notice" {
+                @for agent in slow_ones {
+                    p { strong { (agent.id) } " · " (slow_reply(lang, agent)) }
                 }
             }
         }

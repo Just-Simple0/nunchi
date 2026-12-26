@@ -2,19 +2,29 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
-use nunchi_core::Error;
 use nunchi_core::model::AgentInfo;
+use serde::Deserialize;
 
 use crate::auth::Secrets;
+use crate::data::{self, Unavailable};
 use crate::send::Sent;
 use crate::{App, Lang};
 use axum::Extension;
 
-use super::{UNREAD, bind, recorded};
+use super::{UNREAD, bind, query_value, recorded, rooms};
+
+/// Who a composer can send to.
+#[derive(Clone, Copy)]
+pub(super) enum To<'a> {
+    Any,
+    Agent(&'a str),
+    /// The agents of the room with this id.
+    Room(&'a str),
+}
 
 /// The composer under a chat. It sits outside the polled log, so typing is never disturbed.
 /// Without `agents` they could not be read: then nothing can be sent until the page script
@@ -22,25 +32,35 @@ use super::{UNREAD, bind, recorded};
 pub(super) fn form(
     lang: Lang,
     secrets: &Secrets,
-    agent: Option<&str>,
+    to: To<'_>,
     id: &str,
     agents: Option<&[AgentInfo]>,
 ) -> Html {
     let base = &secrets.base;
     // Only the form that picks an agent can have none to pick.
-    let empty = agent.is_none() && agents.is_some_and(<[AgentInfo]>::is_empty);
+    let empty = !matches!(to, To::Agent(_)) && agents.is_some_and(<[AgentInfo]>::is_empty);
+    let part = match to {
+        To::Any | To::Agent(_) => "/part/agents".to_owned(),
+        To::Room(id) => format!("/part/agents?room={}", query_value(id)),
+    };
     html! {
         form id="composer" method="post" action={ (base) "/send" }
             hx-post={ (base) "/send" } hx-target="#send-result" hx-swap="innerHTML"
             hx-sync="this:drop" hx-disinherit="*" {
             input type="hidden" name="csrf" value=(secrets.csrf);
             input type="hidden" name="form" id="form-id" value=(id);
-            @if let Some(id) = agent {
+            @if let To::Room(id) = to {
+                input type="hidden" name="room" value=(id);
+            }
+            @if let To::Agent(id) = to {
                 input type="hidden" name="agent" value=(id);
             } @else {
                 label for="agent" { (lang.t("받을 비서", "Assistant")) }
-                select id="agent" name="agent" required data-poll hx-get={ (base) "/part/agents" }
-                    hx-trigger="every 3s, refresh" hx-swap="innerHTML" {
+                // Only the reader chooses: see `options`. A browser that restores the page
+                // must not choose either, and could go by the place in the list.
+                select id="agent" name="agent" required autocomplete="off" data-poll
+                    hx-get={ (base) (part) } hx-trigger="nunchi-agents" hx-sync="this:drop"
+                    hx-swap="innerHTML" {
                     @match agents {
                         Some(agents) => (options(lang, agents)),
                         None => option value="" disabled selected { (lang.t("비서 목록 없음", "Assistant list unavailable")) },
@@ -50,12 +70,17 @@ pub(super) fn form(
             label for="prompt" { (lang.t("맡길 일", "Task")) }
             textarea id="prompt" name="prompt" rows="2" required placeholder=(lang.t("예: 내일 일정을 알려 줘", "e.g. Show tomorrow's schedule")) {}
             div class="composer-foot" {
-                div id="send-result" role="status" {
-                    @if agents.is_none() {
-                        span class="error-text" { (lang.bound("지금은 못 보내.", "Can't send right now.")) }
-                    } @else if empty {
-                        span class="warn-text" data-no-agents {
+                div class="composer-said" {
+                    // Apart from the answers, which replace each other: it stays until an
+                    // assistant is chosen.
+                    div id="agent-note" class="warn-text" role="status" {
+                        @if empty {
                             (lang.bound("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings."))
+                        }
+                    }
+                    div id="send-result" role="status" {
+                        @if agents.is_none() {
+                            span class="error-text" { (lang.bound("지금은 못 보내.", "Can't send right now.")) }
                         }
                     }
                 }
@@ -67,10 +92,16 @@ pub(super) fn form(
     }
 }
 
+/// The first option chooses nobody. It is what the browser itself falls back to, with any page
+/// script or none, and the picker is `required`, so the form is not sent like that.
 fn options(lang: Lang, agents: &[AgentInfo]) -> Html {
     html! {
-        @if agents.is_empty() {
-            option value="" disabled selected { (lang.t("비서 없음", "No assistants")) }
+        option value="" disabled selected {
+            @if agents.is_empty() {
+                (lang.t("비서 없음", "No assistants"))
+            } @else {
+                (lang.t("비서를 골라", "Choose an assistant"))
+            }
         }
         @for agent in agents {
             option value=(agent.id) { (agent.id) }
@@ -78,15 +109,28 @@ fn options(lang: Lang, agents: &[AgentInfo]) -> Html {
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct AgentsQuery {
+    room: Option<String>,
+}
+
+async fn choices(app: &App, room: Option<&str>) -> Result<Vec<AgentInfo>, Unavailable> {
+    let agents = app.client.agents().await?;
+    let Some(id) = room else { return Ok(agents) };
+    let room = data::room(&app.client, id).await?;
+    Ok(room.map_or_else(Vec::new, |room| rooms::members(agents, &room)))
+}
+
 pub(crate) async fn agents_part(
     Extension(lang): Extension<Lang>,
     State(app): State<Arc<App>>,
+    Query(query): Query<AgentsQuery>,
 ) -> Response {
-    match app.client.agents().await {
+    match choices(&app, query.room.as_deref()).await {
         Ok(agents) => options(lang, &agents).into_response(),
         // 503 tells the page script that the daemon is off, so nothing else may answer it.
         // Either way the options on screen stay; the page's own notice says what is wrong.
-        Err(Error::DaemonUnavailable(_)) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        Err(Unavailable::NotRunning) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         Err(_) => (StatusCode::NO_CONTENT, [(UNREAD, "true")]).into_response(),
     }
 }
@@ -180,6 +224,12 @@ pub(crate) fn full(lang: Lang, base: &str) -> Html {
 
 /// The daemon answered and did not take the task.
 pub(crate) fn send_refused(lang: Lang, reason: &str) -> Html {
+    if let Some(why) = rooms::refusal(lang, reason) {
+        return send_failed(
+            html! { (lang.bound("못 보냈어. ", "Not sent. ")) (why) },
+            None,
+        );
+    }
     html! {
         span class="error-text" { (lang.bound("데몬이 받지 않아서 못 보냈어.", "Not sent. The daemon refused the task.")) }
         (recorded(lang.t("오류 내용 (원문)", "Error (original)"), reason))

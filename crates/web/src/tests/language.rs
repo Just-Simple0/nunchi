@@ -73,6 +73,10 @@ async fn english_pages_and_polled_regions_keep_original_data() {
     let waiting = daemon.ask("helper", "check").await;
     daemon.approval(&waiting, "key", "confirm", "yes");
     let failed = daemon.ask("helper", "other").await;
+    for room in ["trip", "old"] {
+        daemon.room(room, room, &["helper", "mailbox"]).await;
+    }
+    daemon.archive("old").await;
     daemon.record(&failed.id, ProviderEvent::Failed("offline".into()));
     for path in [
         "/chat",
@@ -90,6 +94,15 @@ async fn english_pages_and_polled_regions_keep_original_data() {
         "/part/tasks",
         "/part/approvals",
         "/part/search?q=none",
+        "/room?id=trip",
+        "/room?id=old",
+        "/room?id=missing",
+        "/room/new",
+        "/room/edit?id=trip",
+        "/rooms",
+        "/rooms?archived=true",
+        "/part/room?id=trip",
+        "/part/agents?room=trip",
         &format!("/task?id={}", waiting.id),
         &format!("/part/task?id={}", failed.id),
     ] {

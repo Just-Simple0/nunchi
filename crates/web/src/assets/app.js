@@ -54,6 +54,8 @@ const toBottom = () => scrollTo(0, document.documentElement.scrollHeight);
 // focus and text selection stay where they are.
 const shown = new WeakMap();
 let keep = null;
+// How far a list inside a region was scrolled; the swap makes a new list.
+let scrolled = null;
 
 // A response and what the page drew from the same markup, written the same way.
 function normal(markup) {
@@ -97,30 +99,35 @@ document.addEventListener("htmx:beforeSwap", ({ detail }) => {
   }
   if (!detail.shouldSwap) return;
   // An open select must not be rebuilt under the pointer.
-  const busy = target.tagName === "SELECT" && target.value && document.activeElement === target;
+  const busy = target.id === "agent" && document.activeElement === target && anyAgent(target);
   const next = normal(detail.serverResponse);
   if (busy || shown.get(target) === next) {
     detail.shouldSwap = false;
     return;
   }
   shown.set(target, next);
-  if (target.tagName === "SELECT") keep = { value: target.value };
-  else if (target.hasAttribute("data-stick")) keep = reading(target);
+  const list = target.querySelector("[data-keep-scroll]");
+  scrolled = list && [list.scrollLeft, list.scrollTop];
+  if (target.hasAttribute("data-stick")) keep = reading(target);
 });
 
 document.addEventListener("htmx:afterSwap", ({ detail }) => {
   const target = detail.target;
   writeTimes(document);
+  const list = scrolled && target.querySelector("[data-keep-scroll]");
+  if (list) [list.scrollLeft, list.scrollTop] = scrolled;
+  scrolled = null;
   if (target.id === "send-result" && target.querySelector("[data-question]")) {
     // Its second starts once it has been painted. A hidden tab paints nothing until it is
     // looked at, and a frozen one until it moves again.
     askedAt = Infinity;
-    requestAnimationFrame(() => requestAnimationFrame(() => (askedAt = performance.now())));
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (target.querySelector("[data-question]")) askedAt = performance.now();
+    }));
+    withdraw();
   }
-  if (target.tagName === "SELECT" && keep?.value) {
-    if ([...target.options].some((option) => option.value === keep.value)) {
-      target.value = keep.value;
-    }
+  if (target.id === "agent") {
+    settle(target);
   } else if (target.hasAttribute("data-stick") && keep) {
     if (keep.bottom) toBottom();
     else {
@@ -128,25 +135,63 @@ document.addEventListener("htmx:afterSwap", ({ detail }) => {
       if (item) scrollBy(0, item.getBoundingClientRect().top - keep.top);
     }
   }
-  if (target.id === "agent") gate(target);
   keep = null;
 });
 
-/** Keeps the send button shut while there is no agent to send to. */
-function gate(picker) {
-  const button = picker.form.querySelector("button");
-  if (button.hasAttribute("data-offline")) return;
-  button.disabled = ![...picker.options].some((option) => option.value);
-  const said = document.querySelector("#send-result [data-no-agents]");
-  if (button.disabled && !said) {
-    // Added below what is there: a question must still be read when the agents are back.
-    const text = line(t("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings."), "warn-text");
-    text.dataset.noAgents = "";
-    document.getElementById("send-result").append(text);
-  } else if (!button.disabled && said) {
-    said.remove();
-  }
+// The agent the reader picked on this page. Nothing else chooses one.
+let picked = "";
+// Whether the agent picked last has left the list.
+let gone = false;
+let pickerAsked = -Infinity;
+
+const anyAgent = (picker) => [...picker.options].some((option) => option.value);
+
+/** Asks for the picker's options, but not while the daemon is off: neither on a page drawn
+ *  like that, until `reopen`, nor after a later answer said so, until `heard` hears otherwise.
+ *  The timer, a return to the tab and a recovery that fall together ask once. */
+function refreshPicker() {
+  const picker = document.getElementById("agent");
+  if (!picker || document.hidden || typeof htmx === "undefined") return;
+  if (latest.daemon === "off" || picker.form.querySelector("button[data-offline]")) return;
+  if (performance.now() - pickerAsked < 1000) return;
+  pickerAsked = performance.now();
+  htmx.trigger(picker, "nunchi-agents");
 }
+
+/** Shows the picked agent while it is offered and none otherwise, and says beside the button
+ *  why nothing can be sent. */
+function settle(picker) {
+  if (picked && ![...picker.options].some((option) => option.value === picked)) {
+    picked = "";
+    gone = true;
+  }
+  picker.value = picked;
+  withdraw();
+  const said = !anyAgent(picker)
+    ? t("맡길 비서가 없어. 데몬 설정을 확인해.", "No assistants available. Check the daemon settings.")
+    : gone
+      ? t("고른 비서가 목록에서 빠졌어. 받을 비서를 다시_골라.", "The assistant you chose is no longer available here. Choose one again.")
+      : "";
+  // With nothing picked yet the button stays open: pressing it, the browser points at the picker.
+  picker.form.querySelector("button").disabled = Boolean(said);
+  const note = document.getElementById("agent-note");
+  // The same words are not written again, so they are read out once.
+  if (note.textContent !== bound(said)) note.textContent = bound(said);
+}
+
+document.addEventListener("change", ({ target }) => {
+  if (target.id !== "agent") return;
+  picked = target.value;
+  gone = false;
+  settle(target);
+});
+
+// A browser may restore a choice in spite of `autocomplete`. A page that comes back whole
+// still has the reader's own.
+addEventListener("pageshow", ({ persisted }) => {
+  const picker = document.getElementById("agent");
+  if (picker && !persisted) picker.value = picked;
+});
 
 // In the messages below "_" joins words that must stay on one line, and backticks mark a
 // command.
@@ -210,11 +255,16 @@ function showBanner() {
 /** Takes the outcome of a polled request unless a later one has already answered. */
 function heard(xhr, outcome) {
   if (xhr.sent < latest.sent) return;
+  const wasOff = latest.daemon === "off";
   latest = { sent: xhr.sent, ...outcome };
   showBanner();
+  if (wasOff && outcome.reachable) refreshPicker();
 }
 
 let sentText = null;
+// The agent and the form id of the latest press.
+let sentTo;
+let sentForm = null;
 // When the question beside the button was painted; Infinity until then.
 let askedAt = -Infinity;
 // When the press now on its way was made, which a busy page only handles later.
@@ -237,6 +287,12 @@ document.addEventListener("htmx:beforeRequest", (event) => {
   // Neither a poll nor an acknowledgement goes out while nobody is looking.
   if (element.matches("[data-poll], [data-ack]") && document.hidden) event.preventDefault();
   if (element.id === "composer") {
+    const picker = document.getElementById("agent");
+    if (picker && !picked) {
+      pressedAt = null;
+      event.preventDefault();
+      return;
+    }
     // The server holds this rule too; a question that arrived unseen only the page knows of.
     // Clicking on starts the second over.
     const pressed =
@@ -249,6 +305,8 @@ document.addEventListener("htmx:beforeRequest", (event) => {
       return;
     }
     sentText = element.elements.prompt.value;
+    sentTo = picker?.value;
+    sentForm = document.getElementById("form-id").value;
     document.getElementById("send-result").textContent = t("보내는 중…", "Sending…");
     // Not `disabled`: that would drop the focus. htmx drops a second submit by itself.
     element.querySelector("button").setAttribute("aria-disabled", "true");
@@ -270,6 +328,18 @@ function line(message, className) {
 /** Says beside the button that something went wrong, as the server's own answers do. */
 function complain(message, className = "error-text") {
   document.getElementById("send-result").replaceChildren(line(message, className));
+}
+
+/** Takes back the question once its agent is not the chosen one. The id that would confirm it
+ *  goes with it, so choosing that agent again asks again. */
+function withdraw() {
+  const question = document.querySelector("#send-result [data-question]");
+  if (!question || document.getElementById("agent")?.value === sentTo) return;
+  document.getElementById("form-id").value = sentForm;
+  askedAt = -Infinity;
+  // The question was asked because an earlier press may have sent this text.
+  complain(t("이번에는 안_보냈어. 전에 맡겼을 수_있으니 작업_목록을 확인해.",
+    "Not sent this time. It may have been sent before, so check the task list."), "warn-text");
 }
 
 /** Says under the question that the press was ignored, anew each time. */
@@ -306,8 +376,7 @@ function reopen() {
   button.disabled = false;
   button.removeAttribute("data-offline");
   document.getElementById("send-result").textContent = "";
-  const picker = document.getElementById("agent");
-  if (picker) htmx.trigger(picker, "refresh");
+  refreshPicker();
 }
 
 document.addEventListener("htmx:afterRequest", ({ detail }) => {
@@ -375,12 +444,15 @@ document.addEventListener("visibilitychange", () => {
   for (const element of document.querySelectorAll("[data-poll], [data-ack]")) {
     htmx.trigger(element, "refresh");
   }
+  refreshPicker();
 });
 
 writeTimes(document);
+setInterval(refreshPicker, 3_000);
 if (document.querySelector("[data-overview]")) {
   setInterval(() => {
     if (!document.hidden) writeElapsed();
   }, 15_000);
 }
+document.querySelector("[data-keep-scroll] [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 if (document.querySelector("[data-stick]")) toBottom();

@@ -10,11 +10,12 @@ use nunchi_core::inbox::{Action, Policy};
 use nunchi_core::ipc::{Client, Server};
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{
-    ApprovalKind, Capabilities, Delivery, Task, TaskQuery, TaskSummary, Transport,
+    ApprovalKind, AskOptions, Capabilities, Delivery, Task, TaskQuery, TaskSummary, Transport,
 };
 use nunchi_core::provider::{
     ApprovalRequest, EventSink, OutboundTask, Provider, ProviderError, ProviderEvent,
 };
+use nunchi_core::room::{NewRoom, Room, RoomChange};
 use reqwest::{RequestBuilder, Response, header};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, UnixListener};
@@ -137,6 +138,33 @@ impl Daemon {
 
     pub async fn ask(&self, agent: &str, prompt: &str) -> Task {
         self.client().ask(agent, prompt).await.unwrap()
+    }
+
+    pub async fn room(&self, id: &str, name: &str, agents: &[&str]) -> Room {
+        let new = NewRoom {
+            id: id.into(),
+            name: name.into(),
+            agents: agents.iter().map(|&agent| agent.into()).collect(),
+        };
+        self.client().create_room(new).await.unwrap()
+    }
+
+    pub async fn archive(&self, room_id: &str) {
+        let change = RoomChange {
+            room_id: room_id.into(),
+            archived: Some(true),
+            ..Default::default()
+        };
+        self.client().change_room(change).await.unwrap();
+    }
+
+    pub async fn ask_in(&self, room_id: &str, agent: &str, prompt: &str) -> Task {
+        let options = AskOptions {
+            room_id: Some(room_id),
+            ..Default::default()
+        };
+        let sent = self.client().ask_with(agent, prompt, options).await;
+        sent.unwrap().task
     }
 
     pub async fn tasks(&self) -> Vec<TaskSummary> {
@@ -328,8 +356,13 @@ impl Web {
     }
 
     pub fn post_form(&self, fields: &[(&str, &str)]) -> RequestBuilder {
+        self.post("/send", fields)
+    }
+
+    /// A form post behind the login, as this dashboard's own pages make it.
+    pub fn post(&self, path: &str, fields: &[(&str, &str)]) -> RequestBuilder {
         self.http
-            .post(format!("{}{}/send", self.url, self.app.secrets.base))
+            .post(format!("{}{}{path}", self.url, self.app.secrets.base))
             .header(header::COOKIE, self.cookie())
             .header(header::ORIGIN, &self.url)
             .form(fields)

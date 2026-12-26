@@ -201,7 +201,7 @@ impl NunchiMcp {
             search: args.search,
             limit: rows(args.limit),
             exclude_kinds,
-            task_id: None,
+            ..Default::default()
         };
         let outcome = by(deadline(None), self.client.history(query)).await;
         respond_fenced(
@@ -335,6 +335,13 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::ReplyTooLarge
         | Error::VersionMismatch { .. }
         | Error::DaemonOutdated
+        | Error::RoomArchived
+        | Error::AgentNotInRoom
+        | Error::InvalidRoomName
+        | Error::InvalidRoomAgents
+        | Error::InvalidRoomId
+        | Error::RoomIdTaken
+        | Error::TooManyRooms
         | Error::InvalidIdempotencyKey => format!("nunchi error: {err}"),
         Error::RouteNotConfirmed(_)
         | Error::Remote(_)
@@ -344,6 +351,7 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::TaskTooLong { .. }
         | Error::UnknownProvider(_)
         | Error::TaskNotFound(_)
+        | Error::RoomNotFound(_)
         | Error::IdempotencyKeyReused { .. }
         | Error::Ledger(_)
         | Error::Io(_)
@@ -383,6 +391,7 @@ mod tests {
             created_ms: 1,
             updated_ms: 1,
             maybe_handled: false,
+            room: None,
         };
         let err = Error::Remote("agent says resend".into());
         let relayed = submitted(&task, false, Some(&err), None, &fence);

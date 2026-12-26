@@ -22,9 +22,10 @@ use crate::hub::Hub;
 use crate::inbox::{Action, Outcome};
 use crate::ledger::overview::TaskOverview;
 use crate::model::{
-    AgentInfo, Approval, ApprovalQuery, ApprovalState, Event, HistoryQuery, Route, Submission,
-    Task, TaskPage, TaskQuery,
+    AgentInfo, Approval, ApprovalQuery, ApprovalState, AskOptions, Event, HistoryQuery, Route,
+    Submission, Task, TaskPage, TaskQuery,
 };
+use crate::room::{NewRoom, Room, RoomChange, RoomPage, RoomQuery};
 use crate::{Error, MAX_REPLY_BYTES, Result};
 
 pub const PROTOCOL_VERSION: u32 = 3;
@@ -53,6 +54,9 @@ pub enum Request {
         /// `Tasks` below, so a key is never ignored.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         idempotency_key: Option<String>,
+        /// Added later still, and refused by an older daemon in the same way.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room_id: Option<String>,
     },
     Status {
         task_id: String,
@@ -67,6 +71,10 @@ pub enum Request {
     Tasks(TaskQuery),
     /// All three task groups in one read. Older v3 daemons reject this variant.
     TaskOverview {},
+    /// The three room requests were added like `Tasks`.
+    Rooms(RoomQuery),
+    CreateRoom(NewRoom),
+    ChangeRoom(RoomChange),
     Inbox {
         agent: String,
         action: Action,
@@ -98,6 +106,8 @@ pub enum Reply {
     History(Vec<Event>),
     Tasks(TaskPage),
     TaskOverview(TaskOverview),
+    Rooms(RoomPage),
+    Room(Room),
     Inbox(Outcome),
     Approvals(Vec<Approval>),
     Routes(Vec<Route>),
@@ -114,6 +124,8 @@ impl Reply {
             Self::History(_) => "history",
             Self::Tasks(_) => "tasks",
             Self::TaskOverview(_) => "task_overview",
+            Self::Rooms(_) => "rooms",
+            Self::Room(_) => "room",
             Self::Inbox(_) => "inbox",
             Self::Approvals(_) => "approvals",
             Self::Routes(_) => "routes",
@@ -287,6 +299,8 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
             | Reply::Existing(_)
             | Reply::Tasks(_)
             | Reply::TaskOverview(_)
+            | Reply::Rooms(_)
+            | Reply::Room(_)
             | Reply::Inbox(_)
             | Reply::Agents(_)
             | Reply::Approvals(_)
@@ -318,13 +332,19 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             agent,
             prompt,
             idempotency_key,
-        } => hub
-            .submit_once(&agent, &prompt, idempotency_key.as_deref())
-            .await
-            .map(|submission| match submission.existing {
-                true => Reply::Existing(submission.task),
-                false => Reply::Task(submission.task),
-            }),
+            room_id,
+        } => {
+            let options = AskOptions {
+                idempotency_key: idempotency_key.as_deref(),
+                room_id: room_id.as_deref(),
+            };
+            hub.submit_with(&agent, &prompt, options)
+                .await
+                .map(|submission| match submission.existing {
+                    true => Reply::Existing(submission.task),
+                    false => Reply::Task(submission.task),
+                })
+        }
         Request::Status { task_id } => hub.task(&task_id).await.map(Reply::Task),
         Request::Wait {
             task_id,
@@ -336,6 +356,9 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
         Request::History(query) => hub.history(&query).await.map(Reply::History),
         Request::Tasks(query) => hub.tasks(query).await.map(Reply::Tasks),
         Request::TaskOverview {} => hub.task_overview().await.map(Reply::TaskOverview),
+        Request::Rooms(query) => hub.rooms(query).await.map(Reply::Rooms),
+        Request::CreateRoom(new) => hub.create_room(new).await.map(Reply::Room),
+        Request::ChangeRoom(change) => hub.change_room(change).await.map(Reply::Room),
         Request::Inbox { agent, action } => hub.inbox(agent, action).await.map(Reply::Inbox),
         Request::Approvals(query) => hub.approvals_matching(query).await.map(Reply::Approvals),
         Request::Routes {} => hub.routes().await.map(Reply::Routes),
@@ -387,10 +410,25 @@ impl Client {
         prompt: &str,
         key: Option<&str>,
     ) -> Result<Submission> {
+        let options = AskOptions {
+            idempotency_key: key,
+            ..Default::default()
+        };
+        self.ask_with(agent, prompt, options).await
+    }
+
+    /// See [`Hub::submit_with`].
+    pub async fn ask_with(
+        &self,
+        agent: &str,
+        prompt: &str,
+        options: AskOptions<'_>,
+    ) -> Result<Submission> {
         let request = Request::Ask {
             agent: agent.to_owned(),
             prompt: prompt.to_owned(),
-            idempotency_key: key.map(str::to_owned),
+            idempotency_key: options.idempotency_key.map(str::to_owned),
+            room_id: options.room_id.map(str::to_owned),
         };
         let (task, existing) = match self.call(&request).await? {
             Reply::Task(task) => (task, false),
@@ -446,6 +484,21 @@ impl Client {
             Reply::TaskOverview(overview) => Ok(overview),
             other => Err(unexpected(&other)),
         }
+    }
+
+    pub async fn rooms(&self, query: RoomQuery) -> Result<RoomPage> {
+        match self.call(&Request::Rooms(query)).await? {
+            Reply::Rooms(page) => Ok(page),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn create_room(&self, new: NewRoom) -> Result<Room> {
+        self.room_reply(&Request::CreateRoom(new)).await
+    }
+
+    pub async fn change_room(&self, change: RoomChange) -> Result<Room> {
+        self.room_reply(&Request::ChangeRoom(change)).await
     }
 
     pub async fn approvals(&self, all: bool) -> Result<Vec<Approval>> {
@@ -529,6 +582,13 @@ impl Client {
         };
         match self.call(&request).await? {
             Reply::Route(route) => Ok(route),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    async fn room_reply(&self, request: &Request) -> Result<Room> {
+        match self.call(request).await? {
+            Reply::Room(room) => Ok(room),
             other => Err(unexpected(&other)),
         }
     }

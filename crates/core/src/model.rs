@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::room::RoomRef;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskState {
@@ -62,6 +64,17 @@ pub struct Task {
     /// Comes from the ledger's claim count, never from text an agent wrote.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub maybe_handled: bool,
+    /// The room it was sent from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomRef>,
+}
+
+/// What a request for a task may name beside the agent and the prompt.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AskOptions<'a> {
+    pub idempotency_key: Option<&'a str>,
+    /// The room to send the task from; the agent has to be in it.
+    pub room_id: Option<&'a str>,
 }
 
 /// The answer to a request for a task.
@@ -260,6 +273,9 @@ pub struct Event {
     pub kind: EventKind,
     pub text: String,
     pub ts_ms: i64,
+    /// The room its task was sent from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomRef>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -276,6 +292,9 @@ pub struct HistoryQuery {
     /// Only this task's events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    /// Only events of tasks sent from this room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<String>,
 }
 
 /// Which approvals to list, oldest first.
@@ -305,6 +324,9 @@ pub struct TaskQuery {
     /// The `next` cursor of the previous page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<String>,
+    /// Only tasks sent from this room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_id: Option<String>,
 }
 
 /// A task without its full prompt, result and error, so a page of rows stays small.

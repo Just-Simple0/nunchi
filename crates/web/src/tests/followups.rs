@@ -78,11 +78,45 @@ async fn with_no_agents_the_form_is_shut_and_says_why() {
     without_agents(&socket);
     let web = logged_in(socket).await;
     let chat = web.page("/chat").await;
-    assert!(chat.contains("data-no-agents"), "{chat}");
+    assert!(chat.contains("맡길 비서가"), "{chat}");
     assert!(
         chat.contains(r#"<button type="submit" disabled>"#),
         "{chat}"
     );
+}
+
+/// With any page script or none: the browser falls back to the option that chooses nobody and
+/// refuses to send it, and nothing but the current script asks for new options.
+#[tokio::test]
+async fn the_picker_chooses_nobody_and_only_the_page_script_refreshes_it() {
+    let daemon = Daemon::start().await;
+    daemon.room("duo", "Two", &["mailbox", "helper"]).await;
+    daemon.room("solo", "One", &["helper"]).await;
+    let web = logged_in(daemon.socket()).await;
+    let nobody = r#"<option value="" disabled selected>비서를 골라</option><option value=""#;
+    for (page, part) in [
+        ("/chat", "/part/agents"),
+        ("/room?id=duo", "/part/agents?room=duo"),
+        ("/room?id=solo", "/part/agents?room=solo"),
+    ] {
+        let body = web.page(page).await;
+        let (_, picker) = body.split_once(r#"<select id="agent""#).unwrap();
+        let (attributes, options) = picker.split_once('>').unwrap();
+        for wanted in [
+            " required ",
+            r#"autocomplete="off""#,
+            r#"hx-trigger="nunchi-agents""#,
+        ] {
+            assert!(attributes.contains(wanted), "{page} {attributes}");
+        }
+        for options in [options, &web.page(part).await] {
+            assert!(options.starts_with(nobody), "{page} {options}");
+        }
+        assert_eq!(body.matches(" selected").count(), 1, "{page}");
+    }
+    // The chat with one assistant has nothing to choose.
+    let fixed = web.page("/chat?agent=helper").await;
+    assert!(fixed.contains(r#"<input type="hidden" name="agent" value="helper">"#));
 }
 
 #[tokio::test]

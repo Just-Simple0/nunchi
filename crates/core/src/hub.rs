@@ -1,4 +1,5 @@
 mod block;
+mod rooms;
 #[cfg(test)]
 mod tests;
 
@@ -14,8 +15,8 @@ use crate::inbox::{Action, Outcome};
 use crate::ledger::overview::TaskOverview;
 use crate::ledger::{BlockSignal, Ledger, PendingBlock, check_idempotency_key, now_ms};
 use crate::model::{
-    AgentInfo, Approval, ApprovalQuery, BlockSource, Delivery, Event, HistoryQuery, Route,
-    RouteBlock, Submission, Task, TaskPage, TaskQuery, Transport,
+    AgentInfo, Approval, ApprovalQuery, AskOptions, BlockSource, Delivery, Event, HistoryQuery,
+    Route, RouteBlock, Submission, Task, TaskPage, TaskQuery, Transport,
 };
 use crate::provider::{
     EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, QUEUE, Queued, StateStore,
@@ -27,7 +28,7 @@ pub struct Hub {
     ledger: Arc<Ledger>,
     /// Read-locked by every admitted request until its write is done.
     admitted: Arc<RwLock<()>>,
-    providers: BTreeMap<String, Arc<dyn Provider>>,
+    providers: Arc<BTreeMap<String, Arc<dyn Provider>>>,
     changed: Arc<watch::Sender<u64>>,
     /// Set once, to when the stop has to be over. Nothing is admitted from then on.
     stop: watch::Sender<Option<Instant>>,
@@ -73,7 +74,7 @@ impl Hub {
         Ok(Self {
             ledger: Arc::new(ledger),
             admitted: Arc::default(),
-            providers: by_id,
+            providers: Arc::new(by_id),
             changed: Arc::new(changed),
             stop: watch::Sender::new(None),
             drivers: Mutex::new(JoinSet::new()),
@@ -110,27 +111,49 @@ impl Hub {
         prompt: &str,
         key: Option<&str>,
     ) -> Result<Submission> {
-        key.map(check_idempotency_key).transpose()?;
+        let options = AskOptions {
+            idempotency_key: key,
+            ..Default::default()
+        };
+        self.submit_with(agent, prompt, options).await
+    }
+
+    /// [`Hub::submit_once`] that can also send the task from a room. An unknown or archived
+    /// room and an agent that is not in it are refused before anything is stored or sent, and
+    /// a key belongs to one room as it does to one prompt.
+    pub async fn submit_with(
+        &self,
+        agent: &str,
+        prompt: &str,
+        options: AskOptions<'_>,
+    ) -> Result<Submission> {
+        options
+            .idempotency_key
+            .map(check_idempotency_key)
+            .transpose()?;
         let admission = self.enter()?;
         let provider = self.provider(agent)?;
         let transport = provider.capabilities().transport;
         let inbox = provider.inbox();
         let blocks = Arc::clone(&self.unrecorded_blocks);
         let (id, text) = (agent.to_owned(), prompt.to_owned());
-        let key = key.map(str::to_owned);
+        let key = options.idempotency_key.map(str::to_owned);
+        let room = options.room_id.map(str::to_owned);
         let submission = self
             .ledger
             .blocking(move |ledger| {
                 // Shutdown waits for this guard, so it must live until the insert finishes.
                 let _admission = admission;
+                let options = AskOptions {
+                    idempotency_key: key.as_deref(),
+                    room_id: room.as_deref(),
+                };
                 // Held until the insert finishes, so no block can land after this check.
                 let mut blocks = lock(&blocks);
                 if let Some(pending) = blocks.active.get(&(id.clone(), transport.as_str())) {
                     let reason = pending.reason();
                     blocks.save(ledger, &id, transport, None);
-                    if let Some(key) = &key
-                        && let Some(task) = ledger.keyed_task(&id, key, &text)?
-                    {
+                    if let Some(task) = ledger.keyed_task(&id, &text, options)? {
                         return Ok(Submission {
                             task,
                             existing: true,
@@ -142,7 +165,7 @@ impl Hub {
                         reason,
                     });
                 }
-                ledger.submit_once(&id, (transport, inbox), &text, key.as_deref())
+                ledger.submit_once(&id, (transport, inbox), &text, options)
             })
             .await?;
         if submission.existing {

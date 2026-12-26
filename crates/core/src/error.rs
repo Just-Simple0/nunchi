@@ -37,9 +37,14 @@ pub enum Error {
     /// The key must keep naming one request, so this never falls back to a second task.
     #[error(
         "this idempotency key already belongs to task `{task_id}` of agent `{agent}`, which has \
-         another prompt; this call sent nothing; use a new key for a new task"
+         another {differs}; this call sent nothing; use a new key for a new task"
     )]
-    IdempotencyKeyReused { agent: String, task_id: String },
+    IdempotencyKeyReused {
+        agent: String,
+        task_id: String,
+        /// `prompt` or `room`.
+        differs: &'static str,
+    },
     #[error(
         "invalid idempotency key: use 1 to 128 ASCII letters, digits or punctuation marks, \
          without spaces; nothing was sent"
@@ -47,6 +52,22 @@ pub enum Error {
     InvalidIdempotencyKey,
     #[error("task `{0}` not found")]
     TaskNotFound(String),
+    #[error("room `{0}` not found")]
+    RoomNotFound(String),
+    #[error("this room is archived; restore it first")]
+    RoomArchived,
+    #[error("this agent is not in the room; nothing was sent")]
+    AgentNotInRoom,
+    #[error("invalid room name: use 1 to 80 characters, without line breaks or control characters")]
+    InvalidRoomName,
+    #[error("invalid room agents: choose 1 to 10 different agents")]
+    InvalidRoomAgents,
+    #[error("invalid room id: use 1 to 64 ASCII letters, digits or hyphens")]
+    InvalidRoomId,
+    #[error("this room id already belongs to a room with another name or other agents")]
+    RoomIdTaken,
+    #[error("there are already 200 open rooms; archive one first")]
+    TooManyRooms,
     #[error("nunchi daemon is not running at {0} (start it with `nunchi daemon`)")]
     DaemonUnavailable(String),
     #[error("ledger: {0}")]

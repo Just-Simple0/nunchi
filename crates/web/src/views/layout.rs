@@ -7,6 +7,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Html, html};
 use nunchi_core::model::{AgentInfo, Route};
+use nunchi_core::room::RoomQuery;
 use serde::Deserialize;
 
 use super::{UNREAD, bind, command, query_value};
@@ -21,6 +22,10 @@ const HTMX_CONFIG: &str = r#"{"allowEval":false,"allowScriptTags":false,"include
 pub(super) enum Section<'a> {
     Chat,
     Agent(&'a str),
+    /// The room with this id.
+    Room(&'a str),
+    Rooms,
+    NewRoom,
     Tasks,
     Approvals,
     Search,
@@ -37,6 +42,12 @@ impl Agents {
             list: app.client.agents().await?,
             routes: app.client.routes().await?,
         })
+    }
+
+    pub fn is_off(&self, id: &str) -> bool {
+        self.routes
+            .iter()
+            .any(|route| route.agent == id && route.disabled.is_some())
     }
 }
 
@@ -85,6 +96,12 @@ pub(super) fn frame(
             "agent",
             format!("{base}/part/nav?at=agent&agent={}", query_value(id)),
         ),
+        Section::Room(id) => (
+            "room",
+            format!("{base}/part/nav?at=room&room={}", query_value(id)),
+        ),
+        Section::Rooms => ("rooms", format!("{base}/part/nav?at=rooms")),
+        Section::NewRoom => ("new-room", format!("{base}/part/nav?at=new-room")),
         Section::Tasks => ("tasks", format!("{base}/part/nav?at=tasks")),
         Section::Approvals => ("approvals", format!("{base}/part/nav?at=approvals")),
         Section::Search => ("search", format!("{base}/part/nav?at=search")),
@@ -116,8 +133,13 @@ async fn nav(lang: Lang, app: &App, section: Section<'_>) -> (Html, Option<&'sta
     let base = &app.secrets.base;
     let agents = Agents::read(app).await;
     let waiting = data::approvals(&app.client, false, None).await;
+    let rooms = data::rooms(&app.client, RoomQuery::default()).await;
     let current = |here: bool| here.then_some("page");
-    let failed = agents.as_ref().err().or(waiting.as_ref().err());
+    let failed = agents
+        .as_ref()
+        .err()
+        .or(waiting.as_ref().err())
+        .or(rooms.as_ref().err());
     let unread = failed.map(|why| match why {
         Unavailable::NotRunning => "off",
         _ => "true",
@@ -143,6 +165,27 @@ async fn nav(lang: Lang, app: &App, section: Section<'_>) -> (Html, Option<&'sta
             } }
             li { a id="nav-search" href={ (base) "/search" } aria-current=[current(section == Section::Search)] { (lang.t("검색", "Search")) } }
         }
+        p class="nav-label" { (lang.t("방", "Rooms")) }
+        div class="nav-rooms" {
+            ul {
+                li { a id="nav-new-room" href={ (base) "/room/new" } aria-current=[current(section == Section::NewRoom)] { (lang.t("새 방", "New room")) } }
+                li { a id="nav-rooms" href={ (base) "/rooms" } aria-current=[current(section == Section::Rooms)] { (lang.t("모든 방", "All rooms")) } }
+            }
+            @match &rooms {
+                // Many rooms scroll here instead of pushing the rest of the menu away.
+                Ok(rooms) => @if !rooms.rooms.is_empty() {
+                    ul class="scroll" data-keep-scroll {
+                        @for room in &rooms.rooms {
+                            li { a id={ "nav-room-" (room.id) } href={ (base) "/room?id=" (query_value(&room.id)) }
+                                aria-current=[current(section == Section::Room(&room.id))] {
+                                span class="name" { (room.name) }
+                            } }
+                        }
+                    }
+                },
+                Err(_) => p class="nav-note" { (lang.bound("방 목록을 못 읽었어", "Room list unavailable")) },
+            }
+        }
         p class="nav-label" { (lang.t("비서", "Assistants")) }
         @match &agents {
             Ok(agents) => ul {
@@ -150,7 +193,7 @@ async fn nav(lang: Lang, app: &App, section: Section<'_>) -> (Html, Option<&'sta
                     li { a id={ "nav-agent-" (query_value(&agent.id)) } href={ (base) "/chat?agent=" (query_value(&agent.id)) }
                         aria-current=[current(section == Section::Agent(&agent.id))] {
                         span class="name" { (agent.id) }
-                        @if agents.routes.iter().any(|r| r.agent == agent.id && r.disabled.is_some()) {
+                        @if agents.is_off(&agent.id) {
                             span class="badge failed" { (lang.t("꺼짐", "Off")) }
                         }
                     } }
@@ -167,6 +210,7 @@ async fn nav(lang: Lang, app: &App, section: Section<'_>) -> (Html, Option<&'sta
 pub(crate) struct NavQuery {
     at: String,
     agent: Option<String>,
+    room: Option<String>,
 }
 
 pub(crate) async fn nav_part(
@@ -174,11 +218,14 @@ pub(crate) async fn nav_part(
     State(app): State<Arc<App>>,
     Query(query): Query<NavQuery>,
 ) -> Response {
-    let section = match (query.at.as_str(), query.agent.as_deref()) {
-        ("agent", Some(agent)) => Section::Agent(agent),
-        ("tasks", _) => Section::Tasks,
-        ("approvals", _) => Section::Approvals,
-        ("search", _) => Section::Search,
+    let section = match query.at.as_str() {
+        "agent" => query.agent.as_deref().map_or(Section::Chat, Section::Agent),
+        "room" => query.room.as_deref().map_or(Section::Rooms, Section::Room),
+        "rooms" => Section::Rooms,
+        "new-room" => Section::NewRoom,
+        "tasks" => Section::Tasks,
+        "approvals" => Section::Approvals,
+        "search" => Section::Search,
         _ => Section::Chat,
     };
     match nav(lang, &app, section).await {
