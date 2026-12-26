@@ -87,6 +87,9 @@ async fn a_request_an_older_daemon_does_not_know_asks_for_a_restart() {
         "unknown field `room_id`, expected one of `agent`, `prompt`, `idempotency_key`",
         "unknown field `source_task_id`, expected one of `agent`, `prompt`, `idempotency_key`, `room_id`",
         "unknown variant `create_room`, expected one of `agents`, `ask`",
+        "unknown field `run`, expected one of `agent`, `prompt`, `idempotency_key`, `room_id`, `source_task_id`",
+        "unknown field `automatic`, expected one of `room_id`, `name`, `agents`, `archived`",
+        "unknown variant `stop_run`, expected one of `agents`, `ask`",
     ] {
         let data = format!("malformed request: {refusal}");
         let error = agents_error(serde_json::json!({"type": "error", "data": data})).await;
@@ -167,5 +170,23 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\",\"source_task_id\":\"t\"}}\n",
             "{\"v\":3,\"body\":{\"op\":\"tasks\",\"agent\":null,\"limit\":20}}\n",
         ]
+    );
+}
+
+/// What builds without automatic hand-overs write and read stays as it was.
+#[test]
+fn a_room_that_passes_replies_on_by_hand_looks_as_it_did_before() {
+    let old = r#"{"id":"r","name":"trip","agents":["a"],"created_ms":1,"archived_ms":null}"#;
+    let room: nunchi_core::room::Room = serde_json::from_str(old).unwrap();
+    assert!(!room.relay.automatic && room.run.is_none());
+    assert_eq!(serde_json::to_string(&room).unwrap(), old);
+    let renamed = RoomChange {
+        room_id: "r".into(),
+        name: Some("x".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        serde_json::to_string(&renamed).unwrap(),
+        r#"{"room_id":"r","name":"x"}"#
     );
 }

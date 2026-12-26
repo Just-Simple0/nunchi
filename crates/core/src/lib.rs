@@ -11,6 +11,7 @@ pub mod model;
 pub mod provider;
 pub mod relay;
 pub mod room;
+pub mod run;
 pub mod text;
 
 use std::fs::Permissions;

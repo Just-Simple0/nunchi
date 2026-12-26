@@ -1,5 +1,6 @@
 mod block;
 mod rooms;
+mod runs;
 #[cfg(test)]
 mod tests;
 
@@ -141,6 +142,7 @@ impl Hub {
         let key = options.idempotency_key.map(str::to_owned);
         let room = options.room_id.map(str::to_owned);
         let source = options.source_task_id.map(str::to_owned);
+        let run = options.run.cloned();
         let submission = self
             .ledger
             .blocking(move |ledger| {
@@ -150,6 +152,7 @@ impl Hub {
                     idempotency_key: key.as_deref(),
                     room_id: room.as_deref(),
                     source_task_id: source.as_deref(),
+                    run: run.as_ref(),
                 };
                 // Held until the insert finishes, so no block can land after this check.
                 let mut blocks = lock(&blocks);
@@ -175,21 +178,27 @@ impl Hub {
             return Ok(submission);
         }
         notify(&self.changed);
-        if inbox.is_some() {
-            return Ok(submission);
-        }
+        self.dispatch(&submission.task)?;
+        Ok(submission)
+    }
 
+    /// Hands a stored task to its agent's adapter in the background, unless the agent picks its
+    /// tasks up itself.
+    fn dispatch(&self, task: &Task) -> Result<()> {
+        let provider = self.provider(&task.agent)?;
+        if provider.inbox().is_some() {
+            return Ok(());
+        }
         // A blocked insert can finish while shutdown is waiting for admission.
         let Ok(_dispatch) = self.enter() else {
-            return Ok(submission);
+            return Ok(());
         };
-        let task = &submission.task;
         let (sender, events) = mpsc::channel(QUEUE);
         let outbound = OutboundTask {
             id: task.id.clone(),
             prompt: task.prompt.clone(),
         };
-        let state = self.state(agent, transport);
+        let state = self.state(&task.agent, provider.capabilities().transport);
         let recorder = Recorder {
             ledger: self.ledger.clone(),
             changed: self.changed.clone(),
@@ -217,7 +226,7 @@ impl Hub {
             outcome
         });
         drivers.spawn(drive(recorder, worker, events));
-        Ok(submission)
+        Ok(())
     }
 
     /// Gives up at `deadline` if the ledger or an adapter does not finish. An adapter that holds the

@@ -234,7 +234,10 @@ async fn detail(lang: Lang, app: &App, id: &str) -> Result<Option<Html>, Unavail
             }
             @if let Some(source) = &task.source {
                 dt { (lang.t("출처", "From")) }
-                dd { (link("task-source".to_owned(), source, &pass::reply_of(lang, &source.agent))) }
+                dd {
+                    (link("task-source".to_owned(), source, &pass::reply_of(lang, &source.agent)))
+                    @if events.iter().any(|event| event.automatic) { (lang.t(" (자동으로 넘김)", " (passed on automatically)")) }
+                }
             }
             @if !task.passed_to.is_empty() {
                 dt { (lang.t("답을 넘긴 곳", "Passed on to")) }

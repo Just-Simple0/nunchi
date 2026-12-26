@@ -18,6 +18,8 @@ use crate::data::{self, Unavailable};
 use crate::{App, Lang};
 
 pub(super) mod forms;
+pub(super) mod relay;
+pub(super) mod run;
 
 /// The agents a room can send to now, in the room's order.
 pub(super) fn members(agents: Vec<AgentInfo>, room: &Room) -> Vec<AgentInfo> {
@@ -63,6 +65,21 @@ pub(super) fn refusal(lang: Lang, message: &str) -> Option<String> {
             Error::AgentNotInRoom,
             "이 비서는 이 방에 없어.",
             "This assistant is not in the room.",
+        ),
+        (
+            Error::InvalidRelay,
+            "이 방의 서로 다른 비서를 둘 이상 고르고, 넘기는 횟수는 1번에서 10번으로 정해 줘.",
+            "Choose at least two different assistants of this room, and 1 to 10 hand-overs.",
+        ),
+        (
+            Error::RunNotAsShown,
+            "이 방의 넘기는 방식이 이 화면과 달라. 새로 고쳐서 순서와 횟수를 확인해 줘.",
+            "This room no longer passes replies on the way this page shows. Refresh and check the order and the number.",
+        ),
+        (
+            Error::RunActive,
+            "이 방에서 자동으로 넘기는 중이야. 끝나거나 멈춘 뒤에 보낼 수 있어.",
+            "Replies are being passed on automatically in this room. You can send after it ends or you stop it.",
         ),
     ]
     .into_iter()
@@ -116,6 +133,7 @@ async fn list(lang: Lang, app: &App, query: &ListQuery) -> Result<Html, Unavaila
                 li {
                     a id={ "room-" (room.id) } href={ (base) "/room?id=" (query_value(&room.id)) } {
                         span class="name" { (room.name) }
+                        @if room.relay.automatic { span class="hint" { (lang.t("자동으로 넘기기", "Automatic")) } }
                         span class="hint" { (room.agents.join(", ")) }
                     }
                 }

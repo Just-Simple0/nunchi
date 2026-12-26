@@ -344,6 +344,9 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::InvalidRoomId
         | Error::RoomIdTaken
         | Error::TooManyRooms
+        | Error::InvalidRelay
+        | Error::RunNotAsShown
+        | Error::RunActive
         | Error::InvalidIdempotencyKey => format!("nunchi error: {err}"),
         Error::RouteNotConfirmed(_)
         | Error::Remote(_)
@@ -355,6 +358,7 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::TaskNotFound(_)
         | Error::RoomNotFound(_)
         | Error::SourceNotFound(_)
+        | Error::RunNotFound(_)
         | Error::IdempotencyKeyReused { .. }
         | Error::Ledger(_)
         | Error::Io(_)

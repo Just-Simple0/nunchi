@@ -10,9 +10,10 @@ use maud::{Html, html};
 use nunchi_core::Error;
 use nunchi_core::model::AgentInfo;
 use nunchi_core::room::{NewRoom, Room, RoomChange};
+use nunchi_core::run::Relay;
 use serde::Deserialize;
 
-use super::{missing_page, refusal};
+use super::{missing_page, refusal, relay};
 use crate::auth::{random, same};
 use crate::data::{self, Unavailable};
 use crate::views::layout::{Section, shell};
@@ -20,7 +21,7 @@ use crate::views::{IdQuery, query_value, recorded, unavailable};
 use crate::{App, Lang};
 
 /// Why a room was not saved.
-fn not_saved(lang: Lang, err: Error) -> Html {
+pub(super) fn not_saved(lang: Lang, err: Error) -> Html {
     let original = lang.t("오류 내용 (원문)", "Error (original)");
     if let Error::Remote(message) = &err {
         return html! {
@@ -57,6 +58,14 @@ struct Draft {
 }
 
 impl Draft {
+    fn of(room: Room) -> Self {
+        Self {
+            id: room.id,
+            name: room.name,
+            agents: room.agents,
+        }
+    }
+
     /// The posted fields, unless the session token is wrong. An agent is posted once for
     /// each box that is ticked.
     fn posted(app: &App, fields: Vec<(String, String)>) -> Option<Self> {
@@ -195,7 +204,25 @@ pub(crate) async fn create(
     }
 }
 
-async fn edit_form(lang: Lang, app: &App, draft: &Draft, problem: Option<Html>) -> Html {
+/// The page that edits this room, with how it passes replies on as it was typed.
+pub(super) async fn edit_again(
+    lang: Lang,
+    app: &App,
+    room: Room,
+    typed: &Relay,
+    problem: Option<Html>,
+) -> Html {
+    let settings = relay::settings(lang, app, &room, Some(typed));
+    edit_form(lang, app, &Draft::of(room), problem, settings).await
+}
+
+async fn edit_form(
+    lang: Lang,
+    app: &App,
+    draft: &Draft,
+    problem: Option<Html>,
+    settings: Html,
+) -> Html {
     let base = &app.secrets.base;
     let id = query_value(&draft.id);
     // While they cannot be read, the ones already in the room still show.
@@ -210,6 +237,7 @@ async fn edit_form(lang: Lang, app: &App, draft: &Draft, problem: Option<Html>) 
                 a class="more" href={ (base) "/room?id=" (id) } { (lang.t("취소", "Cancel")) }
             }
         }
+        (settings)
         h2 { (lang.t("방 보관", "Archive room")) }
         p { (lang.bound("보관하면 새 일을 맡길 수 없고 메뉴에서 빠져. 대화는 그대로 남고, 언제든 되돌릴 수 있어.",
             "An archived room takes no new tasks and leaves the menu. Its conversation stays, and you can restore it at any time.")) }
@@ -248,12 +276,10 @@ pub(crate) async fn edit_page(
         // Restoring comes first, and the room's own page offers that.
         Ok(Some(room)) if room.archived_ms.is_some() => to_room(&app, &room.id),
         Ok(Some(room)) => {
-            let draft = Draft {
-                id: room.id,
-                name: room.name,
-                agents: room.agents,
-            };
-            edit_form(lang, &app, &draft, None).await.into_response()
+            let settings = relay::settings(lang, &app, &room, None);
+            edit_form(lang, &app, &Draft::of(room), None, settings)
+                .await
+                .into_response()
         }
         Ok(None) => missing_page(lang, &app).await,
         Err(why) => {
@@ -285,13 +311,18 @@ pub(crate) async fn edit(
         room_id: draft.id.clone(),
         name: Some(draft.name.clone()),
         agents: Some(draft.agents.clone()),
-        archived: None,
+        ..Default::default()
     };
     match app.client.change_room(change).await {
         Ok(room) => to_room(&app, &room.id),
         Err(err) => {
             let problem = Some(not_saved(lang, err));
-            refused(edit_form(lang, &app, &draft, problem).await)
+            // Left out while the room cannot be read.
+            let settings = match data::room(&app.client, &draft.id).await {
+                Ok(Some(room)) => relay::settings(lang, &app, &room, None),
+                _ => html! {},
+            };
+            refused(edit_form(lang, &app, &draft, problem, settings).await)
         }
     }
 }
@@ -329,11 +360,11 @@ pub(crate) async fn archive(
     }
 }
 
-fn to_room(app: &App, id: &str) -> Response {
+pub(super) fn to_room(app: &App, id: &str) -> Response {
     Redirect::to(&format!("{}/room?id={}", app.secrets.base, query_value(id))).into_response()
 }
 
-fn refused(page: Html) -> Response {
+pub(super) fn refused(page: Html) -> Response {
     (StatusCode::UNPROCESSABLE_ENTITY, page).into_response()
 }
 

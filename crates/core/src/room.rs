@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::run::{Relay, Run};
 use crate::text::is_hidden_in_name;
 use crate::{Error, Result};
 
@@ -20,6 +21,11 @@ pub struct Room {
     pub created_ms: i64,
     /// Set while the room is archived: it can be read, and takes no new tasks.
     pub archived_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Relay::is_default")]
+    pub relay: Relay,
+    /// The latest run. Only read where one room is asked for, not in a list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<Run>,
 }
 
 /// The room a task was sent from.
@@ -39,7 +45,7 @@ pub struct NewRoom {
 }
 
 /// What to change about a room; an unset field stays as it is.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoomChange {
     pub room_id: String,
@@ -49,6 +55,13 @@ pub struct RoomChange {
     pub agents: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived: Option<bool>,
+    /// This and the next two were added later: an older daemon refuses a request that has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand_overs: Option<u8>,
 }
 
 /// Which rooms to list, newest first. A page holds every open room there can be.

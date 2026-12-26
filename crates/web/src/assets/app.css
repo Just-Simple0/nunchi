@@ -296,6 +296,15 @@ button[data-offline] { cursor: not-allowed; }
 .choice span { min-width: 0; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s4); }
 .actions .more { margin-top: 0; }
+.relay-form { margin-top: var(--s4); }
+.turns { display: grid; gap: var(--s2); }
+.turns li { display: grid; grid-template-columns: 3rem minmax(0, 1fr); align-items: center; gap: var(--s2); }
+.relay-form .field { display: grid; gap: var(--s1); }
+.room-form select { max-width: 20rem; }
+.run { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s4); margin-top: var(--s4); }
+.run p { flex: 1 1 18rem; margin: 0; }
+.run a { display: inline-flex; align-items: center; min-height: 1.5rem; }
+#path .hint { margin-top: var(--s1); }
 /* Stays in reach however long the text above it is. */
 .pass-send { position: sticky; bottom: 0; margin-top: var(--s4); padding: var(--s3) 0; border-top: 1px solid var(--line); background: var(--bg); }
 .pass-on { display: inline-flex; align-items: center; min-height: 1.5rem; }
@@ -419,7 +428,7 @@ body.login { display: flex; flex-direction: column; }
   .nav-rooms + .nav-label + ul { margin-top: var(--s1); padding-top: var(--s1); border-top: 1px solid var(--line); }
   main { flex: 1; padding: var(--s4) var(--s4) 0; min-height: 0; }
   .messages li { max-width: 92%; }
-  .meta a, .route a { min-height: var(--control); }
+  .meta a, .route a, .run > a { min-height: var(--control); }
   .facts { align-items: baseline; }
   .pass-on { min-height: var(--control); }
   /* Room for the padding of the links, which would make a short list scroll. */

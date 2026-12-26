@@ -74,6 +74,19 @@ pub enum Error {
     RoomIdTaken,
     #[error("there are already 200 open rooms; archive one first")]
     TooManyRooms,
+    #[error(
+        "invalid way to pass replies on: use 1 to 10 hand-overs and different agents of the room, \
+         at least 2 for the automatic mode"
+    )]
+    InvalidRelay,
+    #[error("the room does not pass replies on the way this request says; nothing was sent")]
+    RunNotAsShown,
+    #[error(
+        "replies are being passed on automatically in this room; stop that first; nothing was sent"
+    )]
+    RunActive,
+    #[error("run `{0}` not found")]
+    RunNotFound(String),
     #[error("nunchi daemon is not running at {0} (start it with `nunchi daemon`)")]
     DaemonUnavailable(String),
     #[error("ledger: {0}")]

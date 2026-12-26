@@ -179,6 +179,7 @@ async fn nav(lang: Lang, app: &App, section: Section<'_>) -> (Html, Option<&'sta
                             li { a id={ "nav-room-" (room.id) } href={ (base) "/room?id=" (query_value(&room.id)) }
                                 aria-current=[current(section == Section::Room(&room.id))] {
                                 span class="name" { (room.name) }
+                                @if room.relay.automatic { span class="badge" { (lang.t("자동", "Auto")) } }
                             } }
                         }
                     }

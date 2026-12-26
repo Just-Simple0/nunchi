@@ -8,8 +8,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use maud::{Html, html};
 use nunchi_core::model::AskOptions;
-use nunchi_core::relay::clean_note;
+use nunchi_core::relay::{Language, MAX_CHARS, clean_note};
 use nunchi_core::room::MAX_AGENTS;
+use nunchi_core::run::StartRun;
 use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
 
@@ -25,7 +26,7 @@ use forms::{Answered, Question, Stop, Words};
 pub(crate) use forms::{Forms, Results, Sent};
 
 /// Longest prompt the form takes, in characters.
-pub(crate) const MAX_PROMPT_CHARS: usize = 100_000;
+pub(crate) const MAX_PROMPT_CHARS: usize = MAX_CHARS;
 /// Room for `MAX_PROMPT_CHARS` of percent-encoded Korean plus the other fields.
 pub(crate) const MAX_FORM_BYTES: usize = 1 << 20;
 /// How long each of several sends may take before the others are answered for without it.
@@ -50,6 +51,8 @@ pub(crate) struct Press {
     pub room: Option<String>,
     pub text: String,
     pub relayed: Option<Relayed>,
+    /// How the page said that the replies are passed on.
+    pub run: Option<StartRun>,
 }
 
 impl Press {
@@ -239,6 +242,7 @@ async fn hand_over(app: Arc<App>, press: Arc<Press>, index: usize, number: u64) 
         idempotency_key: Some(&key),
         room_id: press.room.as_deref(),
         source_task_id: press.relayed.as_ref().map(|relayed| &*relayed.source),
+        run: press.run.as_ref(),
     };
     match app.client.ask_with(agent, &press.text, options).await {
         Ok(submission) => {
@@ -295,6 +299,11 @@ pub(crate) async fn send(
     let mut allowed = false;
     let mut input = Press::default();
     let mut receivers = Ok(());
+    let mut run = StartRun {
+        order: Vec::new(),
+        hand_overs: 0,
+        language: Language::from(lang),
+    };
     for (field, value) in fields {
         match field.as_str() {
             "csrf" => allowed = same(&app.secrets.csrf, &value),
@@ -303,6 +312,8 @@ pub(crate) async fn send(
             "agent" => receivers = receivers.and(add_receiver(&mut input.agents, value)),
             "prompt" => input.text = line_feeds(&value),
             "room" => input.room = Some(value),
+            "path" => run.order.push(value),
+            "hand_overs" => run.hand_overs = value.parse().unwrap_or(0),
             _ => {}
         }
     }
@@ -331,7 +342,10 @@ pub(crate) async fn send(
             "Not sent. Outside a room, a task goes to one assistant.",
         );
     }
+    // Only the form of an automatic room has these.
+    input.run = (!run.order.is_empty()).then_some(run);
     let (form, chosen) = (input.form.clone(), input.agents.len());
+    let room = input.room.clone();
     let answer = press(&app, input).await;
     // The task may be sent: failing to issue the next id must not read as "not sent".
     let fresh = || lock(&app).issue().ok();
@@ -359,7 +373,12 @@ pub(crate) async fn send(
             repeated,
         ),
         Answer::Refused(results) => {
-            views::none_sent(lang, &app.secrets.base, &results).into_response()
+            let base = &app.secrets.base;
+            html! {
+                (views::none_sent(lang, base, &results))
+                (views::offer_stop(lang, base, room.as_deref(), &results))
+            }
+            .into_response()
         }
         Answer::Ask(asked) => {
             let named = if chosen > 1 { &asked.about[..] } else { &[] };

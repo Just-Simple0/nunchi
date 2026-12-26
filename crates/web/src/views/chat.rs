@@ -142,7 +142,10 @@ pub(crate) async fn room_page(
             .as_ref()
             .map_or(lang.t("방", "Room"), |room| &room.name),
         part,
-        to: To::Room(&query.id),
+        to: match &room {
+            Some(room) if room.relay.automatic => To::Relay(room),
+            _ => To::Room(&query.id),
+        },
         agents,
     };
     conversation.show(lang, &app, log).await
@@ -270,6 +273,8 @@ async fn log(lang: Lang, app: &App, scope: Scope<'_>) -> Result<Html, Unavailabl
                 }
             }
         }
+        // Last, where the reader is: beside the newest messages and the composer.
+        @if let Scope::Room(room) = scope { (rooms::run::status(lang, app, room)) }
     })
 }
 
@@ -288,7 +293,14 @@ fn message(
     let (class, who, text) = match event.kind {
         EventKind::Submitted => (
             "mine",
-            format!("{} → {}", lang.t("나", "Me"), event.agent),
+            match event.automatic {
+                true => format!(
+                    "{} → {}",
+                    lang.t("자동으로 넘김", "Passed on automatically"),
+                    event.agent
+                ),
+                false => format!("{} → {}", lang.t("나", "Me"), event.agent),
+            },
             Some(&event.text),
         ),
         EventKind::Reply => ("theirs", event.agent.clone(), Some(&event.text)),
@@ -447,6 +459,7 @@ fn room_status(lang: Lang, base: &str, agents: &Agents, room: &Room) -> Html {
         .collect();
     html! {
         p class="route" {
+            @if room.relay.automatic { span class="badge" { (lang.t("자동으로 넘기기", "Automatic")) } }
             span { (lang.t("비서: ", "Assistants: ")) (room.agents.join(", ")) }
             @if room.archived_ms.is_none() {
                 a id="room-edit" href={ (base) "/room/edit?id=" (query_value(&room.id)) } { (lang.t("방 고치기", "Edit room")) }

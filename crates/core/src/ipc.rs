@@ -26,6 +26,7 @@ use crate::model::{
     Submission, Task, TaskPage, TaskQuery,
 };
 use crate::room::{NewRoom, Room, RoomChange, RoomPage, RoomQuery};
+use crate::run::{RunStop, StartRun};
 use crate::{Error, MAX_REPLY_BYTES, Result};
 
 pub const PROTOCOL_VERSION: u32 = 3;
@@ -60,6 +61,9 @@ pub enum Request {
         /// Added after `room_id`, likewise.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_task_id: Option<String>,
+        /// Added after `source_task_id`, likewise. Only the dashboard sends it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<StartRun>,
     },
     Status {
         task_id: String,
@@ -78,6 +82,10 @@ pub enum Request {
     Rooms(RoomQuery),
     CreateRoom(NewRoom),
     ChangeRoom(RoomChange),
+    /// Added like the room requests. Only the dashboard sends it.
+    StopRun {
+        run_id: String,
+    },
     Inbox {
         agent: String,
         action: Action,
@@ -205,6 +213,9 @@ impl Server {
     pub async fn run(self, hub: Arc<Hub>, shutdown: impl Future<Output = ()>) -> Result<()> {
         tokio::pin!(shutdown);
         let mut handlers = JoinSet::new();
+        let relays = Arc::clone(&hub);
+        // On its own, so that nothing that goes wrong there ends the daemon.
+        handlers.spawn(relays.run_relays());
         let sweep = hub.sweep_inboxes();
         tokio::pin!(sweep);
         loop {
@@ -337,11 +348,13 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             idempotency_key,
             room_id,
             source_task_id,
+            run,
         } => {
             let options = AskOptions {
                 idempotency_key: idempotency_key.as_deref(),
                 room_id: room_id.as_deref(),
                 source_task_id: source_task_id.as_deref(),
+                run: run.as_ref(),
             };
             hub.submit_with(&agent, &prompt, options)
                 .await
@@ -364,6 +377,10 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
         Request::Rooms(query) => hub.rooms(query).await.map(Reply::Rooms),
         Request::CreateRoom(new) => hub.create_room(new).await.map(Reply::Room),
         Request::ChangeRoom(change) => hub.change_room(change).await.map(Reply::Room),
+        Request::StopRun { run_id } => hub
+            .stop_run(run_id, RunStop::Pressed)
+            .await
+            .map(Reply::Room),
         Request::Inbox { agent, action } => hub.inbox(agent, action).await.map(Reply::Inbox),
         Request::Approvals(query) => hub.approvals_matching(query).await.map(Reply::Approvals),
         Request::Routes {} => hub.routes().await.map(Reply::Routes),
@@ -435,6 +452,7 @@ impl Client {
             idempotency_key: options.idempotency_key.map(str::to_owned),
             room_id: options.room_id.map(str::to_owned),
             source_task_id: options.source_task_id.map(str::to_owned),
+            run: options.run.cloned(),
         };
         let (task, existing) = match self.call(&request).await? {
             Reply::Task(task) => (task, false),
@@ -505,6 +523,12 @@ impl Client {
 
     pub async fn change_room(&self, change: RoomChange) -> Result<Room> {
         self.room_reply(&Request::ChangeRoom(change)).await
+    }
+
+    /// The room of the run, once no further task of the run can be made.
+    pub async fn stop_run(&self, run_id: &str) -> Result<Room> {
+        let run_id = run_id.to_owned();
+        self.room_reply(&Request::StopRun { run_id }).await
     }
 
     pub async fn approvals(&self, all: bool) -> Result<Vec<Approval>> {

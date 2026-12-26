@@ -2,11 +2,12 @@
 
 use rusqlite::{Connection, OptionalExtension, Params, TransactionBehavior, params};
 
-use super::{Ledger, now_ms};
+use super::{Ledger, now_ms, runs};
 use crate::model::Task;
 use crate::room::{
     NewRoom, Room, RoomChange, RoomPage, RoomQuery, RoomRef, check_agents, check_id, clean_name,
 };
+use crate::run::{Relay, RunStop};
 use crate::{Error, Result};
 
 /// Only adds: existing tasks stay as they are, outside any room.
@@ -57,6 +58,8 @@ impl Ledger {
             agents: new.agents.clone(),
             created_ms: now_ms(),
             archived_ms: None,
+            relay: Relay::default(),
+            run: None,
         };
         tx.execute(
             "INSERT INTO rooms (id, name, created_ms) VALUES (?1, ?2, ?3)",
@@ -68,6 +71,8 @@ impl Ledger {
     }
 
     /// Only an agent that joins has to be registered: one that is gone may stay in its room.
+    /// A room that loses an agent of its order goes back to passing replies on by hand. Any
+    /// change to how it passes them on, and archiving it, ends its run.
     pub(crate) fn change_room(
         &self,
         change: &RoomChange,
@@ -84,7 +89,14 @@ impl Ledger {
                 room.archived_ms = None;
             }
             (None, Some(_)) => return Err(Error::RoomArchived),
-            (Some(true), Some(_)) if change.name.is_some() || change.agents.is_some() => {
+            (Some(true), Some(_))
+                if *change
+                    != (RoomChange {
+                        room_id: change.room_id.clone(),
+                        archived: change.archived,
+                        ..Default::default()
+                    }) =>
+            {
                 return Err(Error::RoomArchived);
             }
             (Some(true), Some(_)) | (Some(false) | None, None) => {}
@@ -94,15 +106,40 @@ impl Ledger {
         }
         if let Some(agents) = &change.agents {
             check_agents(agents)?;
-            check_registered(agents, &room.agents, registered)?;
+            check_registered(agents, &room.agents, &registered)?;
             room.agents.clone_from(agents);
+        }
+        let before = room.relay.clone();
+        change_relay(&mut room, change);
+        if room.relay != before {
+            room.relay.check(&room.agents)?;
+            if room.relay.automatic {
+                check_registered(&room.relay.order, &[], &registered)?;
+            }
+        }
+        if change.archived == Some(true) {
+            runs::end(&tx, &room.id, RunStop::Archived)?;
+        } else if before.automatic && change.automatic == Some(false) {
+            runs::end(&tx, &room.id, RunStop::Switched)?;
+        } else if room.relay != before {
+            runs::end(&tx, &room.id, RunStop::Changed)?;
+        }
+        if change.agents.is_some() || room.relay.order != before.order {
             tx.execute("DELETE FROM room_agents WHERE room_id = ?1", [&room.id])?;
             put_agents(&tx, &room)?;
         }
         tx.execute(
-            "UPDATE rooms SET name = ?2, archived_ms = ?3 WHERE id = ?1",
-            params![room.id, room.name, room.archived_ms],
+            "UPDATE rooms SET name = ?2, archived_ms = ?3, automatic = ?4, hand_overs = ?5
+             WHERE id = ?1",
+            params![
+                room.id,
+                room.name,
+                room.archived_ms,
+                room.relay.automatic,
+                room.relay.hand_overs
+            ],
         )?;
+        room.run = runs::latest(&tx, &room.id)?;
         tx.commit()?;
         Ok(room)
     }
@@ -110,7 +147,7 @@ impl Ledger {
     pub(crate) fn rooms(&self, query: &RoomQuery) -> Result<RoomPage> {
         let conn = self.lock();
         if let Some(id) = &query.room_id {
-            let rooms = load(&conn, id)?.into_iter().collect();
+            let rooms = load_with_run(&conn, id)?.into_iter().collect();
             return Ok(RoomPage { rooms, next: None });
         }
         let mut rooms = match &query.before {
@@ -123,6 +160,25 @@ impl Ledger {
         rooms.truncate(size);
         let next = rooms.last().filter(|_| more).map(|room| room.id.clone());
         Ok(RoomPage { rooms, next })
+    }
+}
+
+/// What the change makes of how the room passes replies on, whose agents are already changed.
+fn change_relay(room: &mut Room, change: &RoomChange) {
+    let relay = &mut room.relay;
+    let known = relay.order.len();
+    relay.order.retain(|agent| room.agents.contains(agent));
+    if relay.order.len() < known {
+        relay.automatic = false;
+    }
+    if let Some(order) = &change.order {
+        relay.order.clone_from(order);
+    }
+    if let Some(hand_overs) = change.hand_overs {
+        relay.hand_overs = hand_overs;
+    }
+    if let Some(automatic) = change.automatic {
+        relay.automatic = automatic;
     }
 }
 
@@ -140,7 +196,7 @@ fn listed(older: &str) -> String {
 /// Reads the rooms and their agents at once; no room is without one.
 fn rooms_sql(wanted: &str) -> String {
     format!(
-        "SELECT r.id, r.name, r.created_ms, r.archived_ms, a.agent
+        "SELECT r.id, r.name, r.created_ms, r.archived_ms, a.agent, r.automatic, r.hand_overs, a.turn
          FROM (SELECT * FROM rooms WHERE {wanted}) AS r
          JOIN room_agents AS a ON a.room_id = r.id
          ORDER BY r.created_ms DESC, r.id DESC, a.position"
@@ -150,32 +206,58 @@ fn rooms_sql(wanted: &str) -> String {
 fn select(conn: &Connection, wanted: &str, args: impl Params) -> Result<Vec<Room>> {
     let mut stmt = conn.prepare_cached(&rooms_sql(wanted))?;
     let mut rows = stmt.query(args)?;
-    let mut rooms: Vec<Room> = Vec::new();
+    let mut rooms: Vec<(Room, Vec<(u32, String)>)> = Vec::new();
     while let Some(row) = rows.next()? {
         let (id, agent): (String, String) = (row.get(0)?, row.get(4)?);
-        match rooms.last_mut() {
-            Some(room) if room.id == id => room.agents.push(agent),
-            _ => rooms.push(Room {
+        if rooms.last().is_none_or(|(room, _)| room.id != id) {
+            let room = Room {
                 id,
                 name: row.get(1)?,
-                agents: vec![agent],
+                agents: Vec::new(),
                 created_ms: row.get(2)?,
                 archived_ms: row.get(3)?,
-            }),
+                relay: Relay {
+                    automatic: row.get(5)?,
+                    order: Vec::new(),
+                    hand_overs: row.get(6)?,
+                },
+                run: None,
+            };
+            rooms.push((room, Vec::new()));
+        }
+        if let Some((room, turns)) = rooms.last_mut() {
+            if let Some(turn) = row.get(7)? {
+                turns.push((turn, agent.clone()));
+            }
+            room.agents.push(agent);
         }
     }
-    Ok(rooms)
+    let in_order = |(mut room, mut turns): (Room, Vec<(u32, String)>)| {
+        turns.sort_unstable();
+        room.relay.order = turns.into_iter().map(|(_, agent)| agent).collect();
+        room
+    };
+    Ok(rooms.into_iter().map(in_order).collect())
 }
 
-fn load(conn: &Connection, id: &str) -> Result<Option<Room>> {
+pub(super) fn load(conn: &Connection, id: &str) -> Result<Option<Room>> {
     Ok(select(conn, "id = ?1", [id])?.pop())
+}
+
+pub(super) fn load_with_run(conn: &Connection, id: &str) -> Result<Option<Room>> {
+    let mut room = load(conn, id)?;
+    if let Some(room) = &mut room {
+        room.run = runs::latest(conn, id)?;
+    }
+    Ok(room)
 }
 
 fn put_agents(conn: &Connection, room: &Room) -> Result<()> {
     for (position, agent) in (0u32..).zip(&room.agents) {
+        let turn = (0u32..).zip(&room.relay.order).find(|(_, id)| *id == agent);
         conn.execute(
-            "INSERT INTO room_agents (room_id, agent, position) VALUES (?1, ?2, ?3)",
-            params![room.id, agent, position],
+            "INSERT INTO room_agents (room_id, agent, position, turn) VALUES (?1, ?2, ?3, ?4)",
+            params![room.id, agent, position, turn.map(|(turn, _)| turn)],
         )?;
     }
     Ok(())
