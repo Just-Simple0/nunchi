@@ -425,6 +425,45 @@ uninstall 0
 [ "$(mode "$CASE/home/dotfiles/zshrc")" = 640 ] || broken "permissions changed"
 passed
 
+begin "leaves a chain of links past the system limit alone"
+pack
+echo 'export KEEP=precious' >"$CASE/home/f0"
+cp "$CASE/home/f0" "$CASE/want"
+i=0
+while [ "$i" -lt 64 ] && [ -e "$CASE/home/f$i" ]; do
+  ln -s "f$i" "$CASE/home/f$((i + 1))"
+  i=$((i + 1))
+done
+mv "$CASE/home/f$i" "$rc"
+[ -L "$rc" ] && [ ! -e "$rc" ] || broken "bad fixture"
+run 0
+says "고치지 못했어"
+says "export PATH="
+[ -x "$dir/nunchi" ] || broken "not installed"
+same "$CASE/want" "$CASE/home/f0"
+uninstall 0
+says "읽지 못해서"
+same "$CASE/want" "$CASE/home/f0"
+[ -L "$rc" ] || broken "not a symlink any more"
+passed
+
+begin "creates nothing behind a startup link that leads nowhere"
+pack
+ln -s gone "$rc"
+ln -s gone "$CASE/home/.bash_profile"
+echo '# mine' >"$CASE/home/.profile"
+for shell in /bin/zsh /bin/bash; do
+  run 0 SHELL=$shell
+  says "고치지 못했어"
+  says "export PATH="
+done
+uninstall 0
+says "읽지 못해서"
+[ -L "$rc" ] && [ -L "$CASE/home/.bash_profile" ] || broken "not a symlink any more"
+absent "$CASE/home/gone"
+[ "$(cat "$CASE/home/.profile")" = '# mine' ] || broken "wrote a file bash would stop reading"
+passed
+
 begin "installs although the startup file cannot be written"
 pack
 echo '# mine' >"$rc"
@@ -564,6 +603,17 @@ rm "$dir/$nl"
 chmod 000 "$CASE/home/.local"
 uninstall 1
 chmod 700 "$CASE/home/.local"
+same "$CASE/want" "$rc"
+passed
+
+begin "does not uninstall from a folder link that leads nowhere"
+pack
+run 0 NUNCHI_INSTALL_DIR="$CASE/home/bin"
+cp "$rc" "$CASE/want"
+mv "$CASE/home/bin" "$CASE/away"
+ln -s "$CASE/gone" "$CASE/home/bin"
+uninstall 1 NUNCHI_INSTALL_DIR="$CASE/home/bin"
+says "안을 볼 수 없어"
 same "$CASE/want" "$rc"
 passed
 

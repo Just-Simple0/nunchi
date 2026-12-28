@@ -82,7 +82,8 @@ startup_file() {
     */bash)
       # bash reads only the first of these, so a new .bash_profile would hide a .profile.
       for found in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
-        [ ! -e "$found" ] || break
+        # A link that leads nowhere counts: bash reads it again once its target is back.
+        [ ! -e "$found" ] && [ ! -L "$found" ] || break
         found=
       done
       printf '%s\n' "${found:-$HOME/.bash_profile}"
@@ -91,8 +92,8 @@ startup_file() {
 }
 
 # Prints where the nunchi block of file $1 is: "none", "damaged" (not exactly one block of
-# the three lines this script writes, naming one folder), or the number of its first line, then "same" when it
-# holds $line and "other" when it names another folder.
+# the three lines this script writes, naming one folder), or the number of its first line,
+# then "same" when it holds $line and "other" when it names another folder.
 find_block() {
   LINE=$line LC_ALL=C awk '
     $0 == "# >>> nunchi >>>" { begins++; from = NR }
@@ -119,13 +120,11 @@ splice() {
 }
 
 # Puts the content of file $2 into startup file $1 with one rename, so a failure leaves the
-# old file whole. A symlink stays a symlink and the permissions are kept.
+# old file whole. A symlink stays a symlink and the permissions are kept. $1 must be a file
+# the system can open, or not exist at all: it has then already bounded any chain of links.
 save() {
   real=$1
-  hops=0
   while [ -L "$real" ]; do
-    hops=$((hops + 1))
-    [ "$hops" -le 40 ] || return 1
     # $( ) drops trailing line breaks, which would name another file: keep them with a dot
     # and give up on a target that has any line break.
     link=$(readlink -n "$real" && printf .) || return 1
@@ -137,7 +136,7 @@ save() {
       *) real=${real%/*}/$link ;;
     esac
   done
-  [ ! -e "$real" ] || { [ -f "$real" ] && [ -w "$real" ]; } || return 1
+  [ ! -e "$real" ] || [ -w "$real" ] || return 1
   staged=$(mktemp "$real.nunchi.XXXXXX" 2>/dev/null) || return 1
   if ! { { [ ! -e "$real" ] || cp -p "$real" "$staged"; } && cat "$2" >"$staged" && mv -f "$staged" "$real"; }; then
     rm -f "$staged"
@@ -150,7 +149,8 @@ save() {
 # Returns 2 when the block there is damaged.
 write_block() {
   at=none
-  if [ -e "$1" ]; then
+  # -e is false for a link the system cannot resolve, which is not the same as no file.
+  if [ -e "$1" ] || [ -L "$1" ]; then
     [ -f "$1" ] && at=$(find_block "$1") || return 1
   fi
   block=$(printf '# >>> nunchi >>>\n%s\n# <<< nunchi <<<' "$line")
@@ -219,7 +219,7 @@ set_up_path() {
 # Takes this folder's block out of startup file $1. $2 is not empty when other programs
 # share the folder.
 remove_block() {
-  [ -e "$1" ] || return 0
+  [ -e "$1" ] || [ -L "$1" ] || return 0
   if ! { [ -f "$1" ] && at=$(find_block "$1"); }; then
     msg "$1 을 읽지 못해서 확인하지 못했어." "Could not read $1, so it was not checked."
     return 0
@@ -268,7 +268,7 @@ uninstall() {
   searchable "$agents" && { { [ ! -e "$agents" ] && [ ! -L "$agents" ]; } || ls "$agents/" >/dev/null 2>&1; } ||
     fail "$agents 를 읽을 수 없어서 자동 실행이 설치돼 있는지 확인하지 못했어. 권한을 고친 뒤 다시 삭제해." \
       "Cannot read $agents, so automatic startup could not be checked. Fix its permissions, then uninstall again."
-  searchable "$dir" || fail "$dir 안을 볼 수 없어. 권한을 고친 뒤 다시 삭제해." \
+  searchable "$dir" && { [ -e "$dir" ] || [ ! -L "$dir" ]; } || fail "$dir 안을 볼 수 없어. 권한을 고친 뒤 다시 삭제해." \
     "Cannot look into $dir. Fix the permissions, then uninstall again."
   # `nunchi service` names its LaunchAgents dev.nunchi.*, with .home-* added for another home.
   for plist in "$agents/dev.nunchi."*.plist; do
