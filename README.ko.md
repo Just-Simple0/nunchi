@@ -21,7 +21,7 @@ nunchi는 독립 프로젝트야. 이 비서들을 만든 곳과 제휴하지 �
 
 ## 설치
 ### 설치 스크립트
-macOS 11 이상을 대상으로 빌드한 파일을 [릴리스](https://github.com/Just-Simple0/nunchi/releases)에서 받아 `~/.local/bin/nunchi`에 넣어. 릴리스 페이지에 공개된 버전이 없으면 받을 파일도 없으니 아래의 직접 빌드를 써.
+macOS 11 이상을 대상으로 빌드한 파일을 [릴리스](https://github.com/Just-Simple0/nunchi/releases)에서 받아 `~/.local/bin/nunchi`에 넣어. 릴리스 페이지에 공개된 버전이 없으면 받을 파일도 없으니 아래의 직접 빌드를 써. 설치 스크립트는 터미널 언어에 따라 한국어나 영어로 안내해. 기본은 영어야.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
@@ -50,10 +50,11 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 **업데이트:** 0.2.0은 데몬을 처음 켤 때 기록 데이터베이스를 올려서, 그 뒤에는 v0.1.0으로 열 수 없어. 먼저 백업해:
 
 ```bash
-sqlite3 ~/.nunchi/ledger.db ".backup '$HOME/.nunchi/ledger-v0.1.0.db'"
+home="${NUNCHI_HOME:-$HOME/.nunchi}"
+sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'"
 ```
 
-데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나. 공식 Pickle과 Duet inbox에 있는 작업은 예외야. 그다음 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
+이 명령이 오류를 내면 멈추고 업데이트하지 마. 데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나. 공식 Pickle과 Duet inbox에 있는 작업은 예외야. 그다음 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
 
 **삭제:** 자동 실행을 쓴다면 공개 주소를 닫고 `nunchi service uninstall`부터 실행해(`NUNCHI_HOME`을 정해 썼다면 같은 값으로). 그다음 아래 명령을 실행해.
 
@@ -168,7 +169,7 @@ nunchi web
 - **방:** 주제별로 작업을 묶고 방마다 비서를 골라. 방은 nunchi 안에만 있고, 비서 앱의 대화는 나뉘지 않아.
 - **함께 맡기기:** 방에서 비서를 여럿 체크하면 비서마다 작업이 하나씩 생겨.
 - **넘기기:** 끝난 답을 다른 비서에게 넘겨. 보낼 글을 그대로 미리 본 뒤 보내.
-- **자동으로 넘기기:** 방에서 네가 정한 순서대로 답을 알아서 넘겨. 기본은 꺼져 있고, 넘기는 횟수는 기본 3번, 최대 10번이야.
+- **자동으로 넘기기:** 방에서 네가 정한 순서대로 답을 알아서 넘겨. 기본은 꺼져 있고, 맡긴 일 하나에 답을 넘기는 횟수는 기본 3번, 최대 10번이야.
 
 방과 답 넘기기는 대시보드에서만 돼. CLI와 MCP에는 없어.
 

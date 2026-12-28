@@ -50,10 +50,11 @@ Attestation doesn't prove the code is safe. It only proves where and from which 
 **Updating:** 0.2.0 upgrades the history database the first time the daemon starts, and v0.1.0 can't open it after that. Back it up first:
 
 ```bash
-sqlite3 ~/.nunchi/ledger.db ".backup '$HOME/.nunchi/ledger-v0.1.0.db'"
+home="${NUNCHI_HOME:-$HOME/.nunchi}"
+sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'"
 ```
 
-Restarting the daemon fails tasks in progress, except those in the official Pickle and Duet inboxes. Then run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
+If this command reports an error, stop and do not update. Restarting the daemon fails tasks in progress, except those in the official Pickle and Duet inboxes. Then run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
 
 **Removing:** If you use auto-start, close any public URLs first and run `nunchi service uninstall` (with the same `NUNCHI_HOME` if you set one). Then run:
 
