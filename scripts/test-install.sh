@@ -4,9 +4,11 @@ set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 all=$(mktemp -d)
-trap 'chmod -R u+w "$all"; rm -rf "$all"' EXIT
+trap 'chmod -R u+rwx "$all"; rm -rf "$all"' EXIT
 name=nunchi-aarch64-apple-darwin
 count=0
+nl='
+'
 
 mkdir "$all/bin"
 cat >"$all/bin/curl" <<'EOF'
@@ -47,6 +49,8 @@ begin() {
   dir=$CASE/home/.local/bin
   binary "$CASE/pack/$name/nunchi" "nunchi 9.9.9"
   locale=LANG=ko_KR.UTF-8
+  args=
+  rc=$CASE/home/.zshrc
 }
 
 # binary <path> <--version output>
@@ -74,10 +78,10 @@ broken() {
 }
 
 # installer_sh [VAR=value ...]: sh with the case's home and only the locale the case chose,
-# never the developer's.
+# never the developer's, nor their shell or ZDOTDIR.
 installer_sh() {
-  env -u NUNCHI_VERSION -u NUNCHI_INSTALL_DIR -u LC_ALL -u LC_MESSAGES -u LANG HOME="$CASE/home" TMPDIR="$CASE/tmp" \
-    PATH="$all/bin:/usr/bin:/bin" $locale "$@" /bin/sh
+  env -u NUNCHI_VERSION -u NUNCHI_INSTALL_DIR -u NUNCHI_NO_MODIFY_PATH -u ZDOTDIR -u LC_ALL -u LC_MESSAGES -u LANG \
+    HOME="$CASE/home" SHELL=/bin/zsh TMPDIR="$CASE/tmp" PATH="$all/bin:/usr/bin:/bin" $locale "$@" /bin/sh -s -- $args
 }
 
 # run <expected exit code> [VAR=value ...]: the script comes from stdin, as in curl | sh.
@@ -88,8 +92,22 @@ run() {
   installer_sh "$@" <"$installer" >"$CASE/log" 2>&1 || got=$?
   [ "$got" = "$want" ] || broken "exit $got, expected $want"
   [ -z "$(ls -A "$CASE/tmp")" ] || broken "temporary files left behind"
-  [ -z "$(find "$CASE/home" -name '.nunchi.*')" ] || broken "staged file left behind"
+  [ -z "$(find "$CASE/home" \( -name '*.nunchi.*' -o -name '.nunchi.*' \) ! -name '*.plist')" ] || broken "staged file left behind"
 }
+
+# uninstall <expected exit code> [VAR=value ...], which must not use the network.
+uninstall() {
+  rm -f "$CASE/urls"
+  args=--uninstall
+  run "$@"
+  args=
+  offline
+}
+
+# block <folder>: what the installer writes for a folder without quotes in its name.
+block() { printf "# >>> nunchi >>>\nexport PATH='%s':\"\$PATH\"\n# <<< nunchi <<<\n" "$1"; }
+same() { cmp -s "$1" "$2" || broken "$2 is not as expected"; }
+mode() { /usr/bin/stat -f %Lp "$1"; }
 
 says() { grep -qF -- "$1" "$CASE/log" || broken "does not say: $1"; }
 # Stricter than "no Hangul": the English output of these cases is plain ASCII.
@@ -104,10 +122,13 @@ begin "installs the latest release and changes nothing else"
 pack
 run 0
 [ "$("$dir/nunchi")" = "nunchi 9.9.9" ] || broken "not installed"
-[ "$(find "$CASE/home" -type f)" = "$dir/nunchi" ] || broken "wrote other files"
+[ "$(find "$CASE/home" -type f | sort)" = "$dir/nunchi
+$rc" ] || broken "wrote other files"
+block "$dir" >"$CASE/want"
+same "$CASE/want" "$rc"
 fetched "latest/download/$name.tar.gz"
 says "nunchi 9.9.9"
-says "export PATH='$dir':\"\$PATH\""
+says "$rc 에 PATH를 설정했어"
 says "service install"
 passed
 
@@ -157,6 +178,7 @@ run 0 NUNCHI_VERSION=v9.9.9 NUNCHI_INSTALL_DIR="$dir" PATH="$all/bin:$dir:/usr/b
 [ "$("$dir/nunchi")" = "nunchi 9.9.9" ] || broken "not replaced"
 fetched "download/v9.9.9/$name.tar.gz"
 ! grep -q 'export PATH' "$CASE/log" || broken "PATH hint without need"
+absent "$rc"
 passed
 
 begin "picks Apple Silicon under Rosetta"
@@ -325,12 +347,376 @@ run 0
 [ "$(cat "$CASE/home/target")" = old ] || broken "wrote through the symlink"
 passed
 
-begin "prints a PATH line that is safe to paste"
+begin "writes and prints a PATH line that is safe for an odd folder"
 pack
-odd="$CASE/home/a\$HOME\`id\`\"b'c"
-run 0 NUNCHI_INSTALL_DIR="$odd"
+odd="$CASE/home/a\$HOME\`id\`\"b'c d"
+run 0 NUNCHI_INSTALL_DIR="$odd" NUNCHI_NO_MODIFY_PATH=1
 line=$(grep 'export PATH=' "$CASE/log")
 [ "$(PATH=/usr/bin:/bin /bin/sh -c "$line; command -v nunchi")" = "$odd/nunchi" ] || broken "the line names another directory"
+run 0 NUNCHI_INSTALL_DIR="$odd"
+[ "$(PATH=/usr/bin:/bin /bin/sh -c '. "$1"; command -v nunchi' sh "$rc")" = "$odd/nunchi" ] || broken "the block names another directory"
+uninstall 0 NUNCHI_INSTALL_DIR="$odd"
+[ ! -s "$rc" ] || broken "the block stayed"
+passed
+
+begin "changes no shell file when asked not to, or for another shell"
+pack
+for setting in NUNCHI_NO_MODIFY_PATH=1 SHELL=/usr/local/bin/fish SHELL=; do
+  run 0 "$setting"
+  says "export PATH='$dir':\"\$PATH\""
+  [ "$(find "$CASE/home" -type f)" = "$dir/nunchi" ] || broken "wrote a shell file with $setting"
+done
+passed
+
+begin "reinstalls without a second block and follows a new folder"
+pack
+printf 'alias a=b' >"$rc"
+run 0
+run 0
+{ echo 'alias a=b'; block "$dir"; } >"$CASE/want"
+same "$CASE/want" "$rc"
+printf 'alias c=d' >>"$rc"
+run 0 NUNCHI_INSTALL_DIR="$CASE/home/bin/"
+{ echo 'alias a=b'; block "$CASE/home/bin"; printf 'alias c=d'; } >"$CASE/want"
+same "$CASE/want" "$rc"
+uninstall 0 NUNCHI_INSTALL_DIR="$CASE/home/bin"
+printf 'alias a=b\nalias c=d' >"$CASE/want"
+same "$CASE/want" "$rc"
+passed
+
+begin "uses ZDOTDIR for zsh"
+pack
+mkdir "$CASE/home/z"
+run 0 ZDOTDIR="$CASE/home/z"
+block "$dir" >"$CASE/want"
+same "$CASE/want" "$CASE/home/z/.zshrc"
+absent "$rc"
+uninstall 0 ZDOTDIR="$CASE/home/z"
+[ ! -s "$CASE/home/z/.zshrc" ] || broken "the block stayed"
+passed
+
+begin "picks the file bash reads, and finds it again from another shell"
+pack
+for files in ".bash_profile:" ".profile:.profile" ".bash_login:.bash_login .profile" ".bash_profile:.bash_profile .bash_login .profile"; do
+  rm -f "$CASE/home/.bash_profile" "$CASE/home/.bash_login" "$CASE/home/.profile"
+  for file in ${files#*:}; do echo '# mine' >"$CASE/home/$file"; done
+  run 0 SHELL=/bin/bash
+  [ "$(cd "$CASE/home" && grep -l '>>> nunchi' .bash_profile .bash_login .profile 2>/dev/null)" = "${files%:*}" ] ||
+    broken "wrong file for: $files"
+  uninstall 0
+  ! grep -qs nunchi "$CASE/home/.bash_profile" "$CASE/home/.bash_login" "$CASE/home/.profile" || broken "the block stayed"
+  for file in ${files#*:}; do [ "$(cat "$CASE/home/$file")" = '# mine' ] || broken "$file changed"; done
+done
+passed
+
+begin "keeps a symlinked startup file and its permissions"
+pack
+mkdir "$CASE/home/dotfiles"
+echo '# mine' >"$CASE/home/dotfiles/zshrc"
+chmod 640 "$CASE/home/dotfiles/zshrc"
+ln -s dotfiles/zshrc "$rc"
+run 0
+[ -L "$rc" ] || broken "not a symlink any more"
+grep -qF "$dir" "$CASE/home/dotfiles/zshrc" || broken "did not write through the link"
+[ "$(mode "$CASE/home/dotfiles/zshrc")" = 640 ] || broken "permissions changed"
+uninstall 0
+[ -L "$rc" ] || broken "not a symlink any more"
+[ "$(cat "$rc")" = '# mine' ] || broken "the file changed"
+[ "$(mode "$CASE/home/dotfiles/zshrc")" = 640 ] || broken "permissions changed"
+passed
+
+begin "leaves a chain of links past the system limit alone"
+pack
+echo 'export KEEP=precious' >"$CASE/home/f0"
+cp "$CASE/home/f0" "$CASE/want"
+i=0
+while [ "$i" -lt 64 ] && [ -e "$CASE/home/f$i" ]; do
+  ln -s "f$i" "$CASE/home/f$((i + 1))"
+  i=$((i + 1))
+done
+mv "$CASE/home/f$i" "$rc"
+[ -L "$rc" ] && [ ! -e "$rc" ] || broken "bad fixture"
+run 0
+says "고치지 못했어"
+says "export PATH="
+[ -x "$dir/nunchi" ] || broken "not installed"
+same "$CASE/want" "$CASE/home/f0"
+uninstall 0
+says "읽지 못해서"
+same "$CASE/want" "$CASE/home/f0"
+[ -L "$rc" ] || broken "not a symlink any more"
+passed
+
+begin "creates nothing behind a startup link that leads nowhere"
+pack
+ln -s gone "$rc"
+ln -s gone "$CASE/home/.bash_profile"
+echo '# mine' >"$CASE/home/.profile"
+for shell in /bin/zsh /bin/bash; do
+  run 0 SHELL=$shell
+  says "고치지 못했어"
+  says "export PATH="
+done
+uninstall 0
+says "읽지 못해서"
+[ -L "$rc" ] && [ -L "$CASE/home/.bash_profile" ] || broken "not a symlink any more"
+absent "$CASE/home/gone"
+[ "$(cat "$CASE/home/.profile")" = '# mine' ] || broken "wrote a file bash would stop reading"
+passed
+
+begin "installs although the startup file cannot be written"
+pack
+echo '# mine' >"$rc"
+chmod 400 "$rc"
+run 0
+says "고치지 못했어"
+says "export PATH="
+[ "$("$dir/nunchi")" = "nunchi 9.9.9" ] || broken "not installed"
+[ "$(cat "$rc")" = '# mine' ] || broken "the file changed"
+chmod 600 "$rc"
+run 0
+cp "$rc" "$CASE/want"
+chmod 400 "$rc"
+uninstall 0
+says "고치지 못했어"
+same "$CASE/want" "$rc"
+passed
+
+begin "leaves the startup file whole when replacing it fails"
+pack
+printf '# mine' >"$rc"
+cp "$rc" "$CASE/want"
+mkdir "$CASE/fake"
+cat >"$CASE/fake/mv" <<'EOF'
+#!/bin/sh
+case "$*" in *.zshrc*) exit 1 ;; esac
+exec /bin/mv "$@"
+EOF
+chmod +x "$CASE/fake/mv"
+run 0 PATH="$CASE/fake:$all/bin:/usr/bin:/bin"
+says "고치지 못했어"
+same "$CASE/want" "$rc"
+passed
+
+begin "leaves a damaged or edited block alone"
+pack
+start='# >>> nunchi >>>'
+stop='# <<< nunchi <<<'
+line="export PATH='$dir':\"\$PATH\""
+for content in "$start
+$line" "$line
+$stop" "$stop
+$line
+$start" "$start
+$line
+$stop
+$start
+$line
+$stop" "$start
+$line
+alias mine=1
+$stop"; do
+  printf '%s\n' "$content" >"$rc"
+  cp "$rc" "$CASE/want"
+  run 0
+  says "손상됐거나"
+  says "export PATH="
+  same "$CASE/want" "$rc"
+  uninstall 0
+  says "손상됐거나"
+  same "$CASE/want" "$rc"
+  absent "$dir/nunchi"
+done
+passed
+
+begin "leaves a block whose export line was edited alone"
+pack
+line="export PATH='$dir':\"\$PATH\""
+for edited in "$line:/opt/custom/bin" "$line # mine" "export PATH='/a':'/b':\"\$PATH\"" "export PATH='/a:/b':\"\$PATH\""; do
+  printf '# >>> nunchi >>>\n%s\n# <<< nunchi <<<\n' "$edited" >"$rc"
+  cp "$rc" "$CASE/want"
+  run 0
+  says "손상됐거나"
+  same "$CASE/want" "$rc"
+  uninstall 0
+  says "손상됐거나"
+  same "$CASE/want" "$rc"
+done
+passed
+
+begin "does not follow a symlink to a name with a line break"
+pack
+echo '# neighbor' >"$CASE/home/dot"
+echo '# target' >"$CASE/home/dot$nl"
+ln -s "dot$nl" "$rc"
+for content in '# target' "$(echo '# target'; block "$dir")"; do
+  printf '%s\n' "$content" >"$CASE/home/dot$nl"
+  cp "$CASE/home/dot$nl" "$CASE/want"
+  run 0
+  same "$CASE/want" "$CASE/home/dot$nl"
+  uninstall 0
+  same "$CASE/want" "$CASE/home/dot$nl"
+  [ "$(cat "$CASE/home/dot")" = '# neighbor' ] || broken "overwrote a neighbor"
+  [ -L "$rc" ] || broken "not a symlink any more"
+done
+passed
+
+begin "does not uninstall when it cannot look for automatic startup"
+pack
+run 0
+cp "$rc" "$CASE/want"
+agents=$CASE/home/Library/LaunchAgents
+mkdir -p "$agents"
+touch "$agents/dev.nunchi.daemon.plist"
+for locked in "100 $agents" "400 $agents" "000 $CASE/home/Library"; do
+  chmod ${locked%% *} "${locked#* }"
+  uninstall 1
+  chmod 700 "${locked#* }"
+  says "확인하지 못했어"
+  [ -x "$dir/nunchi" ] || broken "removed nunchi"
+  same "$CASE/want" "$rc"
+done
+passed
+
+begin "keeps a folder with a colon off PATH"
+pack
+odd="$CASE/home/bin:tools"
+for setting in NUNCHI_NO_MODIFY_PATH= NUNCHI_NO_MODIFY_PATH=1 "PATH=$all/bin:$odd:/usr/bin:/bin"; do
+  run 0 NUNCHI_INSTALL_DIR="$odd" "$setting"
+  says "PATH에 넣을 수 없어"
+  says "'$odd/nunchi'"
+  ! grep -q 'export PATH' "$CASE/log" || broken "offers a line that cannot work"
+  absent "$rc"
+  [ "$("$odd/nunchi")" = "nunchi 9.9.9" ] || broken "not installed"
+done
+passed
+
+begin "sees a file named only a line break, and does not guess about a hidden folder"
+pack
+run 0
+cp "$rc" "$CASE/want"
+touch "$dir/$nl"
+uninstall 0
+says "다른 파일이 있어서"
+same "$CASE/want" "$rc"
+rm "$dir/$nl"
+chmod 000 "$CASE/home/.local"
+uninstall 1
+chmod 700 "$CASE/home/.local"
+same "$CASE/want" "$rc"
+passed
+
+begin "does not uninstall from a folder link that leads nowhere"
+pack
+run 0 NUNCHI_INSTALL_DIR="$CASE/home/bin"
+cp "$rc" "$CASE/want"
+mv "$CASE/home/bin" "$CASE/away"
+ln -s "$CASE/gone" "$CASE/home/bin"
+uninstall 1 NUNCHI_INSTALL_DIR="$CASE/home/bin"
+says "안을 볼 수 없어"
+same "$CASE/want" "$rc"
+passed
+
+begin "does not take a folder that ends in a line break for another one"
+pack
+run 0 NUNCHI_INSTALL_DIR="$CASE/home/bin"
+cp "$rc" "$CASE/want"
+uninstall 0 NUNCHI_INSTALL_DIR="$CASE/home/bin$nl"
+same "$CASE/want" "$rc"
+passed
+
+begin "uninstalls, also when the binary is already gone"
+pack
+printf '# before\n' >"$rc"
+run 0
+printf '\n# after' >>"$rc"
+uninstall 0
+absent "$dir/nunchi"
+[ -d "$dir" ] || broken "removed the folder"
+printf '# before\n\n# after' >"$CASE/want"
+same "$CASE/want" "$rc"
+says "~/.nunchi"
+says "Keychain"
+run 0
+rm "$dir/nunchi"
+uninstall 0
+says "이미 없어"
+! grep -q nunchi "$rc" || broken "the block stayed"
+uninstall 0 LANG=en_US.UTF-8
+ascii
+passed
+
+begin "keeps a block that names another folder"
+pack
+run 0 NUNCHI_INSTALL_DIR="$CASE/home/bin"
+cp "$rc" "$CASE/want"
+uninstall 0
+says "다른 폴더"
+same "$CASE/want" "$rc"
+[ -x "$CASE/home/bin/nunchi" ] || broken "removed another installation"
+passed
+
+begin "keeps PATH for a folder that other programs share"
+pack
+run 0
+touch "$dir/.other"
+cp "$rc" "$CASE/want"
+uninstall 0
+says "다른 파일이 있어서"
+says "# <<< nunchi <<<"
+absent "$dir/nunchi"
+same "$CASE/want" "$rc"
+passed
+
+begin "removes only the link when nunchi is a symlink, and refuses a folder"
+pack
+run 0
+cp "$rc" "$CASE/want"
+rm "$dir/nunchi"
+mkdir "$dir/nunchi"
+uninstall 1
+says "폴더라서"
+same "$CASE/want" "$rc"
+rmdir "$dir/nunchi"
+echo keep >"$CASE/home/target"
+ln -s "$CASE/home/target" "$dir/nunchi"
+uninstall 0
+absent "$dir/nunchi"
+[ "$(cat "$CASE/home/target")" = keep ] || broken "touched the link target"
+passed
+
+begin "does not uninstall while automatic startup is installed"
+pack
+run 0
+cp "$rc" "$CASE/want"
+mkdir -p "$CASE/home/Library/LaunchAgents"
+for label in dev.nunchi.daemon dev.nunchi.inbox.pickle dev.nunchi.bridge.dots.home-0123456789ab; do
+  touch "$CASE/home/Library/LaunchAgents/$label.plist"
+  uninstall 1
+  says "service uninstall"
+  says "공개 주소를 먼저 닫고"
+  [ -x "$dir/nunchi" ] || broken "removed nunchi"
+  same "$CASE/want" "$rc"
+  rm "$CASE/home/Library/LaunchAgents/$label.plist"
+done
+touch "$CASE/home/Library/LaunchAgents/dev.other.plist"
+uninstall 0
+passed
+
+begin "changes nothing on an unknown argument or a relative folder"
+pack
+run 0
+cp "$rc" "$CASE/want"
+rm "$CASE/urls"
+for bad in --remove "--uninstall now" "now --uninstall"; do
+  args=$bad
+  run 1
+  says "모르는 인자야"
+done
+uninstall 1 NUNCHI_INSTALL_DIR=bin
+offline
+[ -x "$dir/nunchi" ] || broken "removed nunchi"
+same "$CASE/want" "$rc"
 passed
 
 begin "refuses an absolute path in the archive"

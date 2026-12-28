@@ -27,7 +27,7 @@ macOS 11 以降向けにビルドされたバイナリを [Releases](https://git
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
 ```
 
-管理者権限は不要で、シェル設定や `~/.nunchi` も変更しません。バージョンや配置先を指定する場合は `sh` の前に環境変数を置きます。
+管理者権限は不要で、`~/.nunchi` は変更しません。インストール先が `PATH` にない場合は、シェルの起動ファイル（zsh は `~/.zshrc`、bash は `~/.bash_profile`、`~/.bash_login`、`~/.profile` のいずれか）に `# >>> nunchi >>>` で囲んだブロックを追加するので、新しいターミナルを開いてください。その他のシェルでは、追加する行を表示するだけです。シェルのファイルを変更させたくない場合は `NUNCHI_NO_MODIFY_PATH=1` を指定します。環境変数は `sh` の前に置きます。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
@@ -49,7 +49,13 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 **アップデート:** インストールコマンドをもう一度実行します。導入済みのバージョンが最新リリースより新しい場合は上書きせず通知します。あえてダウングレードするときは `NUNCHI_VERSION` を指定してください。ただし古いバージョンは新しいバージョンが書き込んだ履歴を開けないことがあります。更新後はターミナルで起動していたデーモン、サーバー、MCP クライアントを再起動してください。launchd の自動起動を使っている場合は、利用中の公式経路アシスタントをすべて並べて `nunchi service install <アシスタント一覧>` を再実行すると、新しいバージョンに切り替わります。
 
-**アンインストール:** 自動起動を使っている場合は、先に公開 URL を閉じてから `nunchi service uninstall` を実行します。その後 `rm ~/.local/bin/nunchi` でバイナリを削除してください。設定と履歴（`~/.nunchi`）および Keychain の認証情報は残ります。
+**アンインストール:** 自動起動を使っている場合は、先に公開 URL を閉じてから `nunchi service uninstall` を実行します（`NUNCHI_HOME` を指定していた場合は同じ値で）。その後、次を実行します。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh -s -- --uninstall
+```
+
+バイナリと、スクリプトが追加した `PATH` のブロックを削除します。インストール先に他のファイルがある場合はブロックを残し、手動で削除する方法を表示します。別のフォルダーにインストールした場合は、`sh` の前に `NUNCHI_INSTALL_DIR` でそのフォルダーを指定してください。設定と履歴（`~/.nunchi`）および Keychain の認証情報は残ります。
 
 ### ソースからビルド
 Rust 1.89 以降が必要です。Apple Silicon Mac で動作確認しています。

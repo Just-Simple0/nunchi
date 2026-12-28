@@ -96,10 +96,10 @@ echo "audit exit $?"
    ```
    압축 파일에는 `nunchi`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `LICENSES-CRATES.txt`, `LICENSES-RUST-STD.html`이 있어야 해.
 5. 초안의 `TODO: release notes`를 실제 내용으로 바꾸고, GitHub에서 "Publish release"를 눌러. 최신 버전으로 표시해야 설치 스크립트가 받아 가. `0.2.0-rc.1` 같은 시험판은 pre-release로 표시되고, `NUNCHI_VERSION`을 적은 사람만 받아.
-6. 공개한 뒤 실제 주소로 설치해 봐. 쓰던 파일을 건드리지 않게 임시 폴더에 넣어.
+6. 공개한 뒤 실제 주소로 설치해 봐. 쓰던 파일을 건드리지 않게 임시 폴더에 넣고, 셸 시작 파일도 고치지 않게 해.
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_INSTALL_DIR="$(mktemp -d)" sh
+   curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_INSTALL_DIR="$(mktemp -d)" NUNCHI_NO_MODIFY_PATH=1 sh
    ```
 
 - **중간에 실패했을 때:** 같은 태그의 릴리스나 초안이 있으면 덮어쓰지 않고 멈춰. 초안만 있으면 GitHub에서 그 초안을 지우고 실패한 작업을 다시 실행해. 이미 공개했다면 고치지 말고 새 버전을 내.

@@ -27,7 +27,7 @@ nunchi 是独立项目，与这些助手的开发方没有关联，也未获得�
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
 ```
 
-脚本不需要管理员权限，也不会修改你的 shell 配置或 `~/.nunchi`。如需指定版本或安装目录，放在 `sh` 前面即可。
+脚本不需要管理员权限，也不会修改 `~/.nunchi`。如果安装目录不在 `PATH` 中，脚本会在 shell 启动文件（zsh 为 `~/.zshrc`；bash 为 `~/.bash_profile`、`~/.bash_login` 或 `~/.profile`）中添加一个以 `# >>> nunchi >>>` 标记的代码块，之后请打开新的终端。其他 shell 只会显示需要添加的那一行。如果不希望脚本修改 shell 文件，请设置 `NUNCHI_NO_MODIFY_PATH=1`。这些选项放在 `sh` 前面。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
@@ -49,7 +49,13 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 **更新：** 重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
 
-**卸载：** 如果开启了自动启动，先关闭公网地址再运行 `nunchi service uninstall`，然后执行 `rm ~/.local/bin/nunchi`。配置、历史记录（`~/.nunchi`）和 Keychain 中的登录信息会保留。
+**卸载：** 如果开启了自动启动，先关闭公网地址再运行 `nunchi service uninstall`（如果指定过 `NUNCHI_HOME`，请使用相同的值）。然后执行：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh -s -- --uninstall
+```
+
+该命令会删除二进制文件和脚本添加的 `PATH` 代码块。如果安装目录中还有其他文件，代码块会保留，脚本会说明如何手动删除。如果安装到了其他目录，请在 `sh` 前用 `NUNCHI_INSTALL_DIR` 指定该目录。配置、历史记录（`~/.nunchi`）和 Keychain 中的登录信息会保留。
 
 ### 从源码编译
 需要 Rust 1.89 或更高版本。已在 Apple Silicon Mac 上验证。

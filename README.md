@@ -27,7 +27,7 @@ Downloads a binary built for macOS 11 or later from [Releases](https://github.co
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
 ```
 
-The script doesn't ask for root privileges and doesn't touch your shell config or `~/.nunchi`. Set a version or directory before `sh` if you want to override the defaults.
+The script doesn't ask for root privileges or touch `~/.nunchi`. If the install directory isn't on your `PATH`, it adds it in a block marked `# >>> nunchi >>>` to your shell's startup file (`~/.zshrc` for zsh; `~/.bash_profile`, `~/.bash_login`, or `~/.profile` for bash), so open a new terminal afterwards. For other shells it prints the line to add. To keep it from editing shell files, set `NUNCHI_NO_MODIFY_PATH=1`. Set options before `sh` to override the defaults.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
@@ -49,7 +49,13 @@ Attestation doesn't prove the code is safe. It only proves where and from which 
 
 **Updating:** Run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
 
-**Removing:** If you use auto-start, close any public URLs first and run `nunchi service uninstall`. Then delete the binary with `rm ~/.local/bin/nunchi`. Your config and history (`~/.nunchi`) and Keychain entries remain untouched.
+**Removing:** If you use auto-start, close any public URLs first and run `nunchi service uninstall` (with the same `NUNCHI_HOME` if you set one). Then run:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh -s -- --uninstall
+```
+
+This removes the binary and the `PATH` block the script added. If other files share the install directory, the block stays and the script tells you how to delete it. If you installed to a custom directory, set `NUNCHI_INSTALL_DIR` to it before `sh`. Your config and history (`~/.nunchi`) and Keychain entries remain untouched.
 
 ### Build from source
 Requires Rust 1.89 or later. Verified on Apple Silicon Macs.
