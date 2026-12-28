@@ -27,10 +27,10 @@ macOS 11 이상을 대상으로 빌드한 파일을 [릴리스](https://github.c
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
 ```
 
-관리자 권한을 쓰지 않고 `~/.nunchi`도 건드리지 않아. 설치 폴더가 `PATH`에 없으면 셸 시작 파일(zsh는 `~/.zshrc`, bash는 `~/.bash_profile`, `~/.bash_login`, `~/.profile` 중 하나)에 `# >>> nunchi >>>` 표시가 붙은 블록을 넣으니 터미널을 새로 열어. 다른 셸이면 넣을 줄만 알려 줘. 셸 파일을 고치지 않게 하려면 `NUNCHI_NO_MODIFY_PATH=1`을 써. 버전, 폴더 같은 값은 `sh` 앞에 적어.
+관리자 권한을 쓰지 않고 `~/.nunchi`도 건드리지 않아. 설치 폴더가 `PATH`에 없으면 셸 시작 파일(zsh는 `ZDOTDIR`을 export했으면 그 안의 `.zshrc`, 아니면 `~/.zshrc`, bash는 `~/.bash_profile`, `~/.bash_login`, `~/.profile` 중 하나)에 `# >>> nunchi >>>` 표시가 붙은 블록을 넣으니 터미널을 새로 열어. 다른 셸이면 넣을 줄만 알려 줘. 셸 파일을 고치지 않게 하려면 `NUNCHI_NO_MODIFY_PATH=1`을 써. 버전, 폴더 같은 값은 `sh` 앞에 적어.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.2.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 **확인되는 것과 안 되는 것:** 스크립트는 받은 파일의 SHA-256이 릴리스의 `SHA256SUMS`와 다르면 설치하지 않아. 전송 중에 깨진 파일은 걸러 내지만, 체크섬도 같은 릴리스에서 받으니 누가 릴리스를 통째로 바꿔치기하면 막지 못해. 설치 스크립트 자체도 확인해 주지 않아. curl로 받은 파일에는 macOS의 격리(quarantine) 표시가 붙지 않아서, macOS가 처음 실행할 때 하는 검사도 거치지 않아. 그래서 체크섬과 아래의 출처 증명이 중요해.
@@ -42,12 +42,18 @@ gh auth login   # 처음 한 번만
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.0   # 받은 버전으로 바꿔
+  --source-ref refs/tags/v0.2.0   # 받은 버전으로 바꿔
 ```
 
 이 확인도 코드가 안전하다는 뜻은 아니야. 어디서 어떤 커밋으로 빌드했는지만 알려 줘.
 
-**업데이트:** 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
+**업데이트:** 0.2.0은 데몬을 처음 켤 때 기록 데이터베이스를 올려서, 그 뒤에는 v0.1.0으로 열 수 없어. 먼저 백업해:
+
+```bash
+sqlite3 ~/.nunchi/ledger.db ".backup '$HOME/.nunchi/ledger-v0.1.0.db'"
+```
+
+데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나. 공식 Pickle과 Duet inbox에 있는 작업은 예외야. 그다음 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
 
 **삭제:** 자동 실행을 쓴다면 공개 주소를 닫고 `nunchi service uninstall`부터 실행해(`NUNCHI_HOME`을 정해 썼다면 같은 값으로). 그다음 아래 명령을 실행해.
 
@@ -154,7 +160,19 @@ nunchi web
 ```
 
 한 번만 쓸 수 있는 로그인 주소가 나와. 이 Mac의 브라우저로 열어. 채팅, 작업 목록, 승인함, 검색이 있어. 자세한 건 [web.md](docs/web.md)를 봐.
-v0.1.0에서는 한국어로만 보여. 다음 버전부터는 브라우저 언어 설정에 따라 한국어 또는 영어로 보여. 직접 고르려면 `nunchi web --lang ko`나 `nunchi web --lang en`을 써.
+화면은 브라우저 언어를 따라 한국어나 영어로 보여. 직접 고르려면 `nunchi web --lang ko`나 `nunchi web --lang en`을 써.
+
+0.2.0에서 새로 들어간 것:
+
+- **지금:** ‘작업’ 메뉴를 열면 ‘내 확인 필요’, ‘진행 중’, ‘최근 끝남’을 한 화면에서 보여 줘.
+- **방:** 주제별로 작업을 묶고 방마다 비서를 골라. 방은 nunchi 안에만 있고, 비서 앱의 대화는 나뉘지 않아.
+- **함께 맡기기:** 방에서 비서를 여럿 체크하면 비서마다 작업이 하나씩 생겨.
+- **넘기기:** 끝난 답을 다른 비서에게 넘겨. 보낼 글을 그대로 미리 본 뒤 보내.
+- **자동으로 넘기기:** 방에서 네가 정한 순서대로 답을 알아서 넘겨. 기본은 꺼져 있고, 넘기는 횟수는 기본 3번, 최대 10번이야.
+
+방과 답 넘기기는 대시보드에서만 돼. CLI와 MCP에는 없어.
+
+**자동으로 넘기기의 위험:** 네가 읽지 않은 답이 다음 비서의 회사로 가고, 답에 숨은 지시를 다음 비서가 따를 수 있어. nunchi가 다른 비서의 글이라고 표시해서 위험을 줄이지만 없애지는 못해.
 
 ## 로그인할 때 자동으로 켜기
 데몬과 공식 경로 서버를 macOS LaunchAgent로 등록해. 먼저 각 문서대로 비서를 준비하고 `config.toml`을 만들어. 터미널에서 켠 데몬과 서버는 꺼. 이름은 공식 경로를 쓰는 비서만 적어. Muse는 데몬 안에서 돌아서 적지 않아.

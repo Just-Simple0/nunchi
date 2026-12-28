@@ -27,10 +27,10 @@ nunchi 是独立项目，与这些助手的开发方没有关联，也未获得�
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
 ```
 
-脚本不需要管理员权限，也不会修改 `~/.nunchi`。如果安装目录不在 `PATH` 中，脚本会在 shell 启动文件（zsh 为 `~/.zshrc`；bash 为 `~/.bash_profile`、`~/.bash_login` 或 `~/.profile`）中添加一个以 `# >>> nunchi >>>` 标记的代码块，之后请打开新的终端。其他 shell 只会显示需要添加的那一行。如果不希望脚本修改 shell 文件，请设置 `NUNCHI_NO_MODIFY_PATH=1`。这些选项放在 `sh` 前面。
+脚本不需要管理员权限，也不会修改 `~/.nunchi`。如果安装目录不在 `PATH` 中，脚本会在 shell 启动文件（zsh：如果已导出 `ZDOTDIR` 变量，则为其中的 `.zshrc`，否则为 `~/.zshrc`；bash 为 `~/.bash_profile`、`~/.bash_login` 或 `~/.profile`）中添加一个以 `# >>> nunchi >>>` 标记的代码块，之后请打开新的终端。其他 shell 只会显示需要添加的那一行。如果不希望脚本修改 shell 文件，请设置 `NUNCHI_NO_MODIFY_PATH=1`。这些选项放在 `sh` 前面。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.2.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 **校验范围与局限：** 如果下载文件的 SHA-256 与同一发布中的 `SHA256SUMS` 不一致，脚本会拒绝安装。这能拦住传输损坏，但如果整个发布连同校验文件一起被篡改，脚本无法察觉，也不会校验安装脚本本身。通过 `curl` 下载的文件不会带有 macOS 的隔离（quarantine）标记，首次运行时系统不会做额外检查，因此校验和与下方的构建来源证明很重要。
@@ -42,12 +42,18 @@ gh auth login   # 仅首次需要
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.0   # 替换为实际下载的版本
+  --source-ref refs/tags/v0.2.0   # 替换为实际下载的版本
 ```
 
 这项验证不代表代码绝对安全，只说明二进制文件是在哪里、由哪个提交构建出来的。
 
-**更新：** 重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
+**更新：** 0.2.0 会在守护进程首次启动时升级历史数据库，之后 v0.1.0 将无法再打开它。请先备份：
+
+```bash
+sqlite3 ~/.nunchi/ledger.db ".backup '$HOME/.nunchi/ledger-v0.1.0.db'"
+```
+
+重启守护进程会使进行中的任务失败，官方 Pickle 和 Duet inbox 中的任务除外。然后重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
 
 **卸载：** 如果开启了自动启动，先关闭公网地址再运行 `nunchi service uninstall`（如果指定过 `NUNCHI_HOME`，请使用相同的值）。然后执行：
 
@@ -153,7 +159,19 @@ claude mcp add --scope user nunchi -- /path/to/nunchi mcp
 nunchi web
 ```
 
-命令会输出一个一次性登录地址，在这台 Mac 的浏览器中打开即可。控制台提供聊天、任务列表、审批箱和搜索功能。详见 [web.md](docs/web.md)。v0.1.0 的界面仅支持韩语。从下一版本起，界面会根据浏览器的语言偏好显示韩语或英语。也可以用 `nunchi web --lang ko` 或 `nunchi web --lang en` 指定语言。
+命令会输出一个一次性登录地址，在这台 Mac 的浏览器中打开即可。控制台提供聊天、任务列表、审批箱和搜索功能。详见 [web.md](docs/web.md)。界面会根据浏览器语言显示韩语或英语，也可以用 `nunchi web --lang ko` 或 `nunchi web --lang en` 指定。
+
+0.2.0 新增（引号内为英文界面上的标签）：
+
+- **进度视图（“Now”）：** 打开“Tasks”即可看到“Needs attention”“In progress”和“Recently finished”。
+- **房间（“Rooms”）：** 按主题归类任务，并为每个房间选择助手。房间只存在于 nunchi 中，不会拆分助手自身应用里的对话。
+- **同时派给多个助手：** 在房间里勾选多个助手，每个助手各得到一个任务。
+- **转交回复（“Pass on”）：** 先预览将要发送的确切文字，再把已完成的回复交给另一个助手。
+- **自动转交（“Automatic mode”）：** 房间按你设定的顺序自动把回复传下去。默认关闭，每次请求默认转交 3 次，最多 10 次。
+
+房间和回复转交只在网页控制台中提供，CLI 和 MCP 没有这些功能。
+
+**自动转交的风险：** 你还没读过的回复会发送给下一个助手所属的公司，下一个助手可能会照做回复中隐藏的指令。nunchi 会标明这是他人的文字，这能降低风险，但无法消除。
 
 ## 登录时自动启动
 将守护进程和官方通道服务注册为 macOS LaunchAgent。请先按各文档准备好助手并写好 `config.toml`，再停掉终端里手动运行的守护进程与服务。命令中只写使用官方通道的助手名称；Muse 运行在守护进程内部，不需要列出。

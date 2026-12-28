@@ -27,10 +27,10 @@ Downloads a binary built for macOS 11 or later from [Releases](https://github.co
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
 ```
 
-The script doesn't ask for root privileges or touch `~/.nunchi`. If the install directory isn't on your `PATH`, it adds it in a block marked `# >>> nunchi >>>` to your shell's startup file (`~/.zshrc` for zsh; `~/.bash_profile`, `~/.bash_login`, or `~/.profile` for bash), so open a new terminal afterwards. For other shells it prints the line to add. To keep it from editing shell files, set `NUNCHI_NO_MODIFY_PATH=1`. Set options before `sh` to override the defaults.
+The script doesn't ask for root privileges or touch `~/.nunchi`. If the install directory isn't on your `PATH`, it adds it in a block marked `# >>> nunchi >>>` to your shell's startup file (for zsh, `.zshrc` in `ZDOTDIR` if that variable is exported, otherwise `~/.zshrc`; `~/.bash_profile`, `~/.bash_login`, or `~/.profile` for bash), so open a new terminal afterwards. For other shells it prints the line to add. To keep it from editing shell files, set `NUNCHI_NO_MODIFY_PATH=1`. Set options before `sh` to override the defaults.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.2.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 **What this checks and what it doesn't:** The script aborts if the downloaded archive's SHA-256 doesn't match `SHA256SUMS` from the same release. That catches corrupted downloads, not a compromised release where both files were swapped, and it doesn't verify the install script itself. Files fetched with `curl` don't get macOS's quarantine flag, so macOS skips its first-run check. That makes the checksum and the provenance check below worth doing.
@@ -42,12 +42,18 @@ gh auth login   # first time only
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.0   # replace with the downloaded version
+  --source-ref refs/tags/v0.2.0   # replace with the downloaded version
 ```
 
 Attestation doesn't prove the code is safe. It only proves where and from which commit the binary was built.
 
-**Updating:** Run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
+**Updating:** 0.2.0 upgrades the history database the first time the daemon starts, and v0.1.0 can't open it after that. Back it up first:
+
+```bash
+sqlite3 ~/.nunchi/ledger.db ".backup '$HOME/.nunchi/ledger-v0.1.0.db'"
+```
+
+Restarting the daemon fails tasks in progress, except those in the official Pickle and Duet inboxes. Then run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
 
 **Removing:** If you use auto-start, close any public URLs first and run `nunchi service uninstall` (with the same `NUNCHI_HOME` if you set one). Then run:
 
@@ -153,7 +159,19 @@ Run this in a terminal while the daemon is up:
 nunchi web
 ```
 
-It prints a one-time login URL to open in your Mac's browser. The dashboard includes chat, a task list, an approvals inbox, and search. See [web.md](docs/web.md) for details. In v0.1.0 the dashboard is Korean only. Starting with the next version, it follows your browser's language preferences (Korean or English). Use `nunchi web --lang ko` or `nunchi web --lang en` to choose one.
+It prints a one-time login URL to open in your Mac's browser. The dashboard includes chat, a task list, an approvals inbox, and search. See [web.md](docs/web.md) for details. It follows your browser's language (Korean or English); use `nunchi web --lang ko` or `nunchi web --lang en` to choose.
+
+New in 0.2.0:
+
+- **Now:** the Tasks menu opens on a progress view: Needs attention, In progress, and Recently finished.
+- **Rooms:** group tasks by topic and pick the assistants in each room. Rooms exist only in nunchi; they don't split the conversation in the assistant's own app.
+- **Ask several at once:** tick assistants in a room, and each one gets its own task.
+- **Pass on:** hand a finished reply to another assistant after previewing the exact text.
+- **Automatic mode:** a room can pass each reply on by itself, in an order you set. It is off by default, with 3 hand-overs per request by default and 10 at most.
+
+Rooms and handing replies over are dashboard-only, not in the CLI or MCP.
+
+**Risk of automatic mode:** replies you haven't read are sent to the next assistant's company, and that assistant may follow instructions hidden in them. nunchi labels the reply as someone else's text, which lowers the risk but doesn't remove it.
 
 ## Start at login
 Register the daemon and official-route servers as macOS LaunchAgents. Prepare each assistant and write `config.toml` first, then stop any daemon or servers running in a terminal. List only the assistants using official routes; Muse runs inside the daemon so leave it out.

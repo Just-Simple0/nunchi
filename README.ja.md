@@ -27,10 +27,10 @@ macOS 11 以降向けにビルドされたバイナリを [Releases](https://git
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
 ```
 
-管理者権限は不要で、`~/.nunchi` は変更しません。インストール先が `PATH` にない場合は、シェルの起動ファイル（zsh は `~/.zshrc`、bash は `~/.bash_profile`、`~/.bash_login`、`~/.profile` のいずれか）に `# >>> nunchi >>>` で囲んだブロックを追加するので、新しいターミナルを開いてください。その他のシェルでは、追加する行を表示するだけです。シェルのファイルを変更させたくない場合は `NUNCHI_NO_MODIFY_PATH=1` を指定します。環境変数は `sh` の前に置きます。
+管理者権限は不要で、`~/.nunchi` は変更しません。インストール先が `PATH` にない場合は、シェルの起動ファイル（zsh は `ZDOTDIR` が export されていればその中の `.zshrc`、なければ `~/.zshrc`、bash は `~/.bash_profile`、`~/.bash_login`、`~/.profile` のいずれか）に `# >>> nunchi >>>` で囲んだブロックを追加するので、新しいターミナルを開いてください。その他のシェルでは、追加する行を表示するだけです。シェルのファイルを変更させたくない場合は `NUNCHI_NO_MODIFY_PATH=1` を指定します。環境変数は `sh` の前に置きます。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.2.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 **検証される点とされない点:** スクリプトは取得したアーカイブの SHA-256 が同じリリースの `SHA256SUMS` と一致しない場合、インストールを中止します。転送中の破損は防げますが、チェックサムごとリリース全体が差し替えられた場合は検知できず、インストールスクリプト自体も検証しません。`curl` で取得したファイルには macOS の隔離（quarantine）属性が付かないため、初回起動時のシステム検査も行われません。そのためチェックサムと下の来歴確認が重要です。
@@ -42,12 +42,18 @@ gh auth login   # 初回のみ
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.0   # 取得したバージョンに変更
+  --source-ref refs/tags/v0.2.0   # 取得したバージョンに変更
 ```
 
 この確認はコードの安全性を保証するものではありません。どこでどのコミットからビルドされたかを示すだけです。
 
-**アップデート:** インストールコマンドをもう一度実行します。導入済みのバージョンが最新リリースより新しい場合は上書きせず通知します。あえてダウングレードするときは `NUNCHI_VERSION` を指定してください。ただし古いバージョンは新しいバージョンが書き込んだ履歴を開けないことがあります。更新後はターミナルで起動していたデーモン、サーバー、MCP クライアントを再起動してください。launchd の自動起動を使っている場合は、利用中の公式経路アシスタントをすべて並べて `nunchi service install <アシスタント一覧>` を再実行すると、新しいバージョンに切り替わります。
+**アップデート:** 0.2.0 は、デーモンを最初に起動したときに履歴データベースをアップグレードします。その後は v0.1.0 で開けなくなるため、先にバックアップしてください。
+
+```bash
+sqlite3 ~/.nunchi/ledger.db ".backup '$HOME/.nunchi/ledger-v0.1.0.db'"
+```
+
+デーモンを再起動すると実行中のタスクは失敗になります。ただし公式の Pickle と Duet の inbox にあるタスクは除きます。そのあとインストールコマンドをもう一度実行します。導入済みのバージョンが最新リリースより新しい場合は上書きせず通知します。あえてダウングレードするときは `NUNCHI_VERSION` を指定してください。ただし古いバージョンは新しいバージョンが書き込んだ履歴を開けないことがあります。更新後はターミナルで起動していたデーモン、サーバー、MCP クライアントを再起動してください。launchd の自動起動を使っている場合は、利用中の公式経路アシスタントをすべて並べて `nunchi service install <アシスタント一覧>` を再実行すると、新しいバージョンに切り替わります。
 
 **アンインストール:** 自動起動を使っている場合は、先に公開 URL を閉じてから `nunchi service uninstall` を実行します（`NUNCHI_HOME` を指定していた場合は同じ値で）。その後、次を実行します。
 
@@ -153,7 +159,19 @@ JSON 設定を使うクライアントには次のように記述します。
 nunchi web
 ```
 
-1 回限りのログイン URL が表示されるので、この Mac のブラウザで開いてください。チャット、タスク一覧、承認ボックス、検索が使えます。詳しくは [web.md](docs/web.md) を参照してください。v0.1.0 の画面表示は韓国語のみです。次のバージョンからはブラウザの言語設定に応じて韓国語または英語で表示されます。`nunchi web --lang ko` または `nunchi web --lang en` で言語を指定できます。
+1 回限りのログイン URL が表示されるので、この Mac のブラウザで開いてください。チャット、タスク一覧、承認ボックス、検索が使えます。詳しくは [web.md](docs/web.md) を参照してください。画面表示はブラウザの言語に応じて韓国語か英語になります。`nunchi web --lang ko` または `nunchi web --lang en` で指定できます。
+
+0.2.0 で追加された機能（かぎ括弧内は英語表示の画面ラベル）:
+
+- **進行状況（「Now」）:** 「Tasks」を開くと「Needs attention」「In progress」「Recently finished」が表示されます。
+- **ルーム（「Rooms」）:** トピックごとにタスクをまとめ、ルームごとにアシスタントを選びます。ルームは nunchi の中だけのもので、アシスタント側のアプリの会話は分かれません。
+- **複数に同時に依頼:** ルームで複数のアシスタントにチェックを入れると、それぞれに 1 件ずつタスクが作られます。
+- **返信の引き渡し（「Pass on」）:** 完了した返信を、送る文面をそのまま確認してから別のアシスタントに渡します。
+- **自動引き渡し（「Automatic mode」）:** 指定した順番で、ルームが返信を自動で次に渡します。初期状態はオフで、1 回の依頼あたりの引き渡しは初期値 3 回、最大 10 回です。
+
+ルームと返信の引き渡しはダッシュボード専用で、CLI や MCP では使えません。
+
+**自動引き渡しのリスク:** まだ読んでいない返信が次のアシスタントの会社に送られ、返信に隠された指示に次のアシスタントが従う可能性があります。nunchi は他者の文章であることを明記してリスクを下げますが、なくすことはできません。
 
 ## ログイン時に自動起動する
 デーモンと公式経路サーバーを macOS LaunchAgent として登録します。先に各ガイドに沿ってアシスタントを準備し `config.toml` を作成してから、ターミナルで起動していたデーモンとサーバーを止めてください。引数には公式経路を使うアシスタント名だけを並べます。Muse はデーモン内で動くため不要です。

@@ -27,10 +27,10 @@ Descarga un binario compilado para macOS 11 o superior desde [Releases](https://
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
 ```
 
-No pide permisos de administrador ni modifica `~/.nunchi`. Si la carpeta de instalación no está en tu `PATH`, la añade en un bloque marcado con `# >>> nunchi >>>` en el archivo de inicio de tu shell (`~/.zshrc` en zsh; `~/.bash_profile`, `~/.bash_login` o `~/.profile` en bash); después abre una terminal nueva. En otros shells solo muestra la línea que debes añadir. Para que no edite archivos del shell, usa `NUNCHI_NO_MODIFY_PATH=1`. Indica las opciones antes de `sh`.
+No pide permisos de administrador ni modifica `~/.nunchi`. Si la carpeta de instalación no está en tu `PATH`, la añade en un bloque marcado con `# >>> nunchi >>>` en el archivo de inicio de tu shell (en zsh, `.zshrc` dentro de `ZDOTDIR` si esa variable está exportada y, si no, `~/.zshrc`; `~/.bash_profile`, `~/.bash_login` o `~/.profile` en bash); después abre una terminal nueva. En otros shells solo muestra la línea que debes añadir. Para que no edite archivos del shell, usa `NUNCHI_NO_MODIFY_PATH=1`. Indica las opciones antes de `sh`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.2.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 **Qué verifica y qué no:** El script cancela la instalación si el SHA-256 del archivo descargado no coincide con `SHA256SUMS` de la misma publicación. Eso detecta archivos dañados en tránsito, pero no una publicación comprometida en la que se hayan reemplazado ambos archivos, y tampoco verifica el propio script de instalación. Los archivos bajados con `curl` no llevan la marca de cuarentena de macOS, así que el sistema omite su comprobación inicial. Por eso importan la suma de verificación y la comprobación de procedencia que se explica a continuación.
@@ -42,12 +42,18 @@ gh auth login   # solo la primera vez
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.1.0   # cambia por la versión descargada
+  --source-ref refs/tags/v0.2.0   # cambia por la versión descargada
 ```
 
 Esta verificación no garantiza que el código sea seguro. Solo confirma dónde y desde qué commit se compiló el binario.
 
-**Actualizar:** Ejecuta de nuevo el comando de instalación. Si tu versión instalada es más reciente que la última publicación, el script no la reemplaza y te avisa. Para bajar de versión de todos modos, define `NUNCHI_VERSION`. Ten en cuenta que una versión anterior puede no abrir el historial escrito por una más nueva. Tras actualizar, reinicia cualquier demonio, servidor o cliente MCP iniciado en terminal. Si usas inicio automático con launchd, vuelve a ejecutar `nunchi service install <asistentes>` con todos los asistentes que usan una ruta oficial para cambiar al nuevo binario.
+**Actualizar:** 0.2.0 actualiza la base de datos del historial la primera vez que arranca el daemon, y a partir de entonces v0.1.0 ya no puede abrirla. Haz antes una copia de seguridad:
+
+```bash
+sqlite3 ~/.nunchi/ledger.db ".backup '$HOME/.nunchi/ledger-v0.1.0.db'"
+```
+
+Reiniciar el daemon hace fallar las tareas en curso, excepto las que están en los inboxes oficiales de Pickle y Duet. Después, ejecuta de nuevo el comando de instalación. Si tu versión instalada es más reciente que la última publicación, el script no la reemplaza y te avisa. Para bajar de versión de todos modos, define `NUNCHI_VERSION`. Ten en cuenta que una versión anterior puede no abrir el historial escrito por una más nueva. Tras actualizar, reinicia cualquier demonio, servidor o cliente MCP iniciado en terminal. Si usas inicio automático con launchd, vuelve a ejecutar `nunchi service install <asistentes>` con todos los asistentes que usan una ruta oficial para cambiar al nuevo binario.
 
 **Desinstalar:** Si usas inicio automático, cierra primero las URLs públicas y ejecuta `nunchi service uninstall` (con el mismo `NUNCHI_HOME` si definiste uno). Después ejecuta:
 
@@ -153,7 +159,19 @@ Ejecútalo en una terminal mientras el demonio está activo:
 nunchi web
 ```
 
-Muestra una URL de inicio de sesión de un solo uso para abrir en el navegador de tu Mac. Incluye chat, lista de tareas, bandeja de aprobaciones y búsqueda. Consulta [web.md](docs/web.md) para más detalles. En v0.1.0, el panel solo está disponible en coreano. A partir de la próxima versión, se mostrará en coreano o en inglés según las preferencias de idioma del navegador. Puedes elegir el idioma con `nunchi web --lang ko` o `nunchi web --lang en`.
+Muestra una URL de inicio de sesión de un solo uso para abrir en el navegador de tu Mac. Incluye chat, lista de tareas, bandeja de aprobaciones y búsqueda. Consulta [web.md](docs/web.md) para más detalles. Se muestra en coreano o en inglés según el idioma del navegador; puedes elegirlo con `nunchi web --lang ko` o `nunchi web --lang en`.
+
+Novedades de 0.2.0 (entre comillas, las etiquetas de la interfaz en inglés):
+
+- **Vista de progreso ("Now"):** al abrir "Tasks" verás "Needs attention", "In progress" y "Recently finished".
+- **Salas ("Rooms"):** agrupan tareas por tema, y eliges los asistentes de cada sala. Las salas solo existen en nunchi; no dividen la conversación en la app del propio asistente.
+- **Preguntar a varios a la vez:** marca varios asistentes en una sala y cada uno recibe su propia tarea.
+- **Pasar una respuesta ("Pass on"):** entrega una respuesta terminada a otro asistente después de ver el texto exacto que se enviará.
+- **Modo automático ("Automatic mode"):** una sala puede pasar cada respuesta sola, en el orden que definas. Está desactivado por defecto, con 3 traspasos por petición de forma predeterminada y 10 como máximo.
+
+Las salas y el traspaso de respuestas solo están en el panel, no en la CLI ni en MCP.
+
+**Riesgo del modo automático:** las respuestas que no has leído se envían a la empresa del siguiente asistente, y este puede seguir instrucciones ocultas en ellas. nunchi marca la respuesta como texto ajeno, lo que reduce el riesgo pero no lo elimina.
 
 ## Inicio automático al iniciar sesión
 Registra el demonio y los servidores de rutas oficiales como LaunchAgents de macOS. Prepara primero cada asistente y crea `config.toml`; luego detén cualquier demonio o servidor abierto en terminal. Incluye solo los asistentes con ruta oficial; Muse corre dentro del demonio y no hace falta listarlo.
