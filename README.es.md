@@ -27,7 +27,7 @@ Descarga un binario compilado para macOS 11 o superior desde [Releases](https://
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
 ```
 
-No pide permisos de administrador ni modifica tu configuración de shell ni `~/.nunchi`. Para elegir versión o carpeta, indícalo antes de `sh`.
+No pide permisos de administrador ni modifica `~/.nunchi`. Si la carpeta de instalación no está en tu `PATH`, la añade en un bloque marcado con `# >>> nunchi >>>` en el archivo de inicio de tu shell (`~/.zshrc` en zsh; `~/.bash_profile`, `~/.bash_login` o `~/.profile` en bash); después abre una terminal nueva. En otros shells solo muestra la línea que debes añadir. Para que no edite archivos del shell, usa `NUNCHI_NO_MODIFY_PATH=1`. Indica las opciones antes de `sh`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
@@ -49,7 +49,13 @@ Esta verificación no garantiza que el código sea seguro. Solo confirma dónde 
 
 **Actualizar:** Ejecuta de nuevo el comando de instalación. Si tu versión instalada es más reciente que la última publicación, el script no la reemplaza y te avisa. Para bajar de versión de todos modos, define `NUNCHI_VERSION`. Ten en cuenta que una versión anterior puede no abrir el historial escrito por una más nueva. Tras actualizar, reinicia cualquier demonio, servidor o cliente MCP iniciado en terminal. Si usas inicio automático con launchd, vuelve a ejecutar `nunchi service install <asistentes>` con todos los asistentes que usan una ruta oficial para cambiar al nuevo binario.
 
-**Desinstalar:** Si usas inicio automático, cierra primero las URLs públicas y ejecuta `nunchi service uninstall`. Después borra el binario con `rm ~/.local/bin/nunchi`. Tu configuración, el historial (`~/.nunchi`) y las credenciales en Keychain se conservan.
+**Desinstalar:** Si usas inicio automático, cierra primero las URLs públicas y ejecuta `nunchi service uninstall` (con el mismo `NUNCHI_HOME` si definiste uno). Después ejecuta:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh -s -- --uninstall
+```
+
+Esto borra el binario y el bloque de `PATH` que añadió el script. Si hay otros archivos en la carpeta de instalación, el bloque se conserva y el script explica cómo borrarlo. Si instalaste en otra carpeta, indícala con `NUNCHI_INSTALL_DIR` antes de `sh`. Tu configuración, el historial (`~/.nunchi`) y las credenciales en Keychain se conservan.
 
 ### Compilar desde el código fuente
 Requiere Rust 1.89 o superior. Probado en Mac con Apple Silicon.

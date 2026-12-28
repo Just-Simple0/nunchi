@@ -27,7 +27,7 @@ macOS 11 이상을 대상으로 빌드한 파일을 [릴리스](https://github.c
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh
 ```
 
-관리자 권한을 쓰지 않고, 셸 설정이나 `~/.nunchi`도 건드리지 않아. 버전이나 폴더를 고르려면 `sh` 앞에 적어.
+관리자 권한을 쓰지 않고 `~/.nunchi`도 건드리지 않아. 설치 폴더가 `PATH`에 없으면 셸 시작 파일(zsh는 `~/.zshrc`, bash는 `~/.bash_profile`, `~/.bash_login`, `~/.profile` 중 하나)에 `# >>> nunchi >>>` 표시가 붙은 블록을 넣으니 터미널을 새로 열어. 다른 셸이면 넣을 줄만 알려 줘. 셸 파일을 고치지 않게 하려면 `NUNCHI_NO_MODIFY_PATH=1`을 써. 버전, 폴더 같은 값은 `sh` 앞에 적어.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.1.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
@@ -49,7 +49,13 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 **업데이트:** 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
 
-**삭제:** 자동 실행을 쓴다면 공개 주소를 닫고 `nunchi service uninstall`부터 실행해. 그다음 `rm ~/.local/bin/nunchi`로 지워. 설정과 기록(`~/.nunchi`), Keychain의 로그인 값은 그대로 남아.
+**삭제:** 자동 실행을 쓴다면 공개 주소를 닫고 `nunchi service uninstall`부터 실행해(`NUNCHI_HOME`을 정해 썼다면 같은 값으로). 그다음 아래 명령을 실행해.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh -s -- --uninstall
+```
+
+실행 파일과 스크립트가 넣은 `PATH` 블록을 지워. 설치 폴더에 다른 파일이 있으면 블록은 남기고 직접 지우는 방법을 알려 줘. 다른 폴더에 설치했다면 `sh` 앞에 `NUNCHI_INSTALL_DIR`로 그 폴더를 적어. 설정과 기록(`~/.nunchi`), Keychain의 로그인 값은 그대로 남아.
 
 ### 직접 빌드
 Rust 1.89 이상이 필요해. Apple Silicon Mac에서 확인했어.
