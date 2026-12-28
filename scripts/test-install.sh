@@ -4,9 +4,11 @@ set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 all=$(mktemp -d)
-trap 'chmod -R u+w "$all"; rm -rf "$all"' EXIT
+trap 'chmod -R u+rwx "$all"; rm -rf "$all"' EXIT
 name=nunchi-aarch64-apple-darwin
 count=0
+nl='
+'
 
 mkdir "$all/bin"
 cat >"$all/bin/curl" <<'EOF'
@@ -486,6 +488,91 @@ $stop"; do
   same "$CASE/want" "$rc"
   absent "$dir/nunchi"
 done
+passed
+
+begin "leaves a block whose export line was edited alone"
+pack
+line="export PATH='$dir':\"\$PATH\""
+for edited in "$line:/opt/custom/bin" "$line # mine" "export PATH='/a':'/b':\"\$PATH\"" "export PATH='/a:/b':\"\$PATH\""; do
+  printf '# >>> nunchi >>>\n%s\n# <<< nunchi <<<\n' "$edited" >"$rc"
+  cp "$rc" "$CASE/want"
+  run 0
+  says "손상됐거나"
+  same "$CASE/want" "$rc"
+  uninstall 0
+  says "손상됐거나"
+  same "$CASE/want" "$rc"
+done
+passed
+
+begin "does not follow a symlink to a name with a line break"
+pack
+echo '# neighbor' >"$CASE/home/dot"
+echo '# target' >"$CASE/home/dot$nl"
+ln -s "dot$nl" "$rc"
+for content in '# target' "$(echo '# target'; block "$dir")"; do
+  printf '%s\n' "$content" >"$CASE/home/dot$nl"
+  cp "$CASE/home/dot$nl" "$CASE/want"
+  run 0
+  same "$CASE/want" "$CASE/home/dot$nl"
+  uninstall 0
+  same "$CASE/want" "$CASE/home/dot$nl"
+  [ "$(cat "$CASE/home/dot")" = '# neighbor' ] || broken "overwrote a neighbor"
+  [ -L "$rc" ] || broken "not a symlink any more"
+done
+passed
+
+begin "does not uninstall when it cannot look for automatic startup"
+pack
+run 0
+cp "$rc" "$CASE/want"
+agents=$CASE/home/Library/LaunchAgents
+mkdir -p "$agents"
+touch "$agents/dev.nunchi.daemon.plist"
+for locked in "100 $agents" "400 $agents" "000 $CASE/home/Library"; do
+  chmod ${locked%% *} "${locked#* }"
+  uninstall 1
+  chmod 700 "${locked#* }"
+  says "확인하지 못했어"
+  [ -x "$dir/nunchi" ] || broken "removed nunchi"
+  same "$CASE/want" "$rc"
+done
+passed
+
+begin "keeps a folder with a colon off PATH"
+pack
+odd="$CASE/home/bin:tools"
+for setting in NUNCHI_NO_MODIFY_PATH= NUNCHI_NO_MODIFY_PATH=1 "PATH=$all/bin:$odd:/usr/bin:/bin"; do
+  run 0 NUNCHI_INSTALL_DIR="$odd" "$setting"
+  says "PATH에 넣을 수 없어"
+  says "'$odd/nunchi'"
+  ! grep -q 'export PATH' "$CASE/log" || broken "offers a line that cannot work"
+  absent "$rc"
+  [ "$("$odd/nunchi")" = "nunchi 9.9.9" ] || broken "not installed"
+done
+passed
+
+begin "sees a file named only a line break, and does not guess about a hidden folder"
+pack
+run 0
+cp "$rc" "$CASE/want"
+touch "$dir/$nl"
+uninstall 0
+says "다른 파일이 있어서"
+same "$CASE/want" "$rc"
+rm "$dir/$nl"
+chmod 000 "$CASE/home/.local"
+uninstall 1
+chmod 700 "$CASE/home/.local"
+same "$CASE/want" "$rc"
+passed
+
+begin "does not take a folder that ends in a line break for another one"
+pack
+run 0 NUNCHI_INSTALL_DIR="$CASE/home/bin"
+cp "$rc" "$CASE/want"
+uninstall 0 NUNCHI_INSTALL_DIR="$CASE/home/bin$nl"
+same "$CASE/want" "$rc"
 passed
 
 begin "uninstalls, also when the binary is already gone"

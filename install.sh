@@ -91,7 +91,7 @@ startup_file() {
 }
 
 # Prints where the nunchi block of file $1 is: "none", "damaged" (not exactly one block of
-# the three lines this script writes), or the number of its first line, then "same" when it
+# the three lines this script writes, naming one folder), or the number of its first line, then "same" when it
 # holds $line and "other" when it names another folder.
 find_block() {
   LINE=$line LC_ALL=C awk '
@@ -99,8 +99,15 @@ find_block() {
     $0 == "# <<< nunchi <<<" { ends++; to = NR }
     from && NR == from + 1 { held = $0 }
     END {
+      head = "export PATH=\047"
+      tail = "\047:\"$PATH\""
+      folder = substr(held, length(head) + 1, length(held) - length(head) - length(tail))
+      ours = index(held, head) == 1 && substr(held, length(held) - length(tail) + 1) == tail &&
+        folder ~ /^\// && folder !~ /:/
+      gsub(/\047\\\047\047/, "", folder) # A quote inside the folder name.
+      if (index(folder, "\047")) ours = 0
       if (!begins && !ends) print "none"
-      else if (begins != 1 || ends != 1 || to != from + 2 || index(held, "export PATH=\047") != 1) print "damaged"
+      else if (begins != 1 || ends != 1 || to != from + 2 || !ours) print "damaged"
       else print from, (held == ENVIRON["LINE"] ? "same" : "other")
     }' "$1" 2>/dev/null
 }
@@ -119,8 +126,13 @@ save() {
   while [ -L "$real" ]; do
     hops=$((hops + 1))
     [ "$hops" -le 40 ] || return 1
-    link=$(readlink "$real") || return 1
+    # $( ) drops trailing line breaks, which would name another file: keep them with a dot
+    # and give up on a target that has any line break.
+    link=$(readlink -n "$real" && printf .) || return 1
+    link=${link%.}
     case $link in
+      *'
+'*) return 1 ;;
       /*) real=$link ;;
       *) real=${real%/*}/$link ;;
     esac
@@ -159,6 +171,14 @@ write_block() {
 
 # After an install: puts the folder on PATH, or says how to.
 set_up_path() {
+  case $dir in
+    *:*)
+      printf '\n'
+      msg "폴더 이름에 ':'이 있으면 PATH에 넣을 수 없어. '$quoted/nunchi'처럼 전체 경로로 실행하거나 ':'이 없는 폴더에 다시 설치해." \
+        "A folder with ':' in its name cannot be on PATH. Run nunchi by its full path, '$quoted/nunchi', or install to a folder without ':'."
+      return 0
+      ;;
+  esac
   case :$PATH: in
     *":$dir:"* | *":$dir/:"*)
       # Another nunchi that comes first on PATH still needs the line.
@@ -229,13 +249,29 @@ remove_block() {
   esac
 }
 
+# Fails when a folder on the way to $1 cannot be searched, so nothing tells what is there.
+searchable() {
+  up=$1
+  while [ ! -e "$up" ]; do
+    up=${up%/*}
+    up=${up:-/}
+  done
+  [ ! -d "$up" ] || [ -x "$up" ]
+}
+
 uninstall() {
   case ${HOME:-} in
     /*) ;;
     *) fail "HOME이 절대 경로가 아니야." "HOME is not an absolute path." ;;
   esac
+  agents=$HOME/Library/LaunchAgents
+  searchable "$agents" && { { [ ! -e "$agents" ] && [ ! -L "$agents" ]; } || ls "$agents/" >/dev/null 2>&1; } ||
+    fail "$agents 를 읽을 수 없어서 자동 실행이 설치돼 있는지 확인하지 못했어. 권한을 고친 뒤 다시 삭제해." \
+      "Cannot read $agents, so automatic startup could not be checked. Fix its permissions, then uninstall again."
+  searchable "$dir" || fail "$dir 안을 볼 수 없어. 권한을 고친 뒤 다시 삭제해." \
+    "Cannot look into $dir. Fix the permissions, then uninstall again."
   # `nunchi service` names its LaunchAgents dev.nunchi.*, with .home-* added for another home.
-  for plist in "$HOME/Library/LaunchAgents/dev.nunchi."*.plist; do
+  for plist in "$agents/dev.nunchi."*.plist; do
     [ ! -e "$plist" ] && [ ! -L "$plist" ] ||
       fail "자동 실행이 설치돼 있어($plist). 공개 주소를 먼저 닫고 '$quoted/nunchi' service uninstall을 실행한 뒤 다시 삭제해. 다른 NUNCHI_HOME으로 설치했다면 같은 값을 지정해. nunchi가 이미 없으면 다시 설치한 뒤에 해." \
         "Automatic startup is installed ($plist). First close your public URLs, then run '$quoted/nunchi' service uninstall, then uninstall again. Set the same NUNCHI_HOME if you installed it with one. If nunchi is already gone, install it again first."
@@ -252,7 +288,9 @@ uninstall() {
 
   shared=
   if [ -d "$dir" ]; then
-    shared=$(ls -A "$dir") || shared=unknown
+    # The dot keeps a file whose name is only line breaks from looking like nothing.
+    shared=$(ls -A "$dir" && printf .) || shared=unknown.
+    shared=${shared%.}
   fi
   zdot=${ZDOTDIR:-$HOME}
   [ "$zdot" = "$HOME" ] || remove_block "$zdot/.zshrc" "$shared"
@@ -291,7 +329,9 @@ main() {
   esac
   while case $dir in ?*/) true ;; *) false ;; esac do dir=${dir%/}; done
   # For pasting into a shell: inside single quotes only a single quote is special.
-  quoted=$(printf '%s\n' "$dir" | sed "s/'/'\\\\''/g")
+  # The dot keeps line breaks at the end of the name, which $( ) would drop.
+  quoted=$(printf '%s.' "$dir" | sed "s/'/'\\\\''/g")
+  quoted=${quoted%.}
   line="export PATH='$quoted':\"\$PATH\""
 
   trap cleanup EXIT
