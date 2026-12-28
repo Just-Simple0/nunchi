@@ -51,10 +51,11 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 ```bash
 home="${NUNCHI_HOME:-$HOME/.nunchi}"
-sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'"
+test -s "$home/ledger.db" && test ! -e "$home/ledger-v0.1.0.db" &&
+  sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'" && echo "backup ok"
 ```
 
-이 명령이 오류를 내면 멈추고 업데이트하지 마. 데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나. 공식 Pickle과 Duet inbox에 있는 작업은 예외야. 그다음 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
+`backup ok`가 나오지 않으면 멈추고 업데이트하지 마. 이미 있는 백업은 덮어쓰지 않아. 데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나. 공식 Pickle과 Duet inbox에 있는 작업은 예외야. 그다음 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
 
 **삭제:** 자동 실행을 쓴다면 공개 주소를 닫고 `nunchi service uninstall`부터 실행해(`NUNCHI_HOME`을 정해 썼다면 같은 값으로). 그다음 아래 명령을 실행해.
 

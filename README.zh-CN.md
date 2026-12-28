@@ -51,10 +51,11 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 ```bash
 home="${NUNCHI_HOME:-$HOME/.nunchi}"
-sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'"
+test -s "$home/ledger.db" && test ! -e "$home/ledger-v0.1.0.db" &&
+  sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'" && echo "backup ok"
 ```
 
-如果这条命令报错，请到此为止，不要更新。重启守护进程会使进行中的任务失败，官方 Pickle 和 Duet inbox 中的任务除外。然后重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
+如果没有显示 `backup ok`，请到此为止，不要更新。该命令不会覆盖已有的备份。重启守护进程会使进行中的任务失败，官方 Pickle 和 Duet inbox 中的任务除外。然后重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
 
 **卸载：** 如果开启了自动启动，先关闭公网地址再运行 `nunchi service uninstall`（如果指定过 `NUNCHI_HOME`，请使用相同的值）。然后执行：
 
