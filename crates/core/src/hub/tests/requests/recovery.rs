@@ -2,6 +2,113 @@
 use super::*;
 
 #[tokio::test]
+async fn quoted_requests_from_both_senders_are_redacted_before_get_and_replay_cut() {
+    use crate::inbox::{Answer, escaped_len};
+    use crate::request::{MAX_ANSWER_UNITS, RequestQuery};
+
+    let recipient = Policy {
+        max_reply_bytes: 150_000,
+        ..POLICY
+    };
+    let hub = Hub::new(
+        Ledger::open(std::path::Path::new(":memory:")).unwrap(),
+        vec![
+            agent("a", Some(POLICY)),
+            agent("b", Some(recipient)),
+            agent("c", Some(POLICY)),
+        ],
+    )
+    .unwrap();
+    for sender in ["a", "c"] {
+        hub.set_requester(sender.into(), true).await.unwrap();
+    }
+    let mut quotes = String::new();
+    let mut expected = String::new();
+    let mut earlier = Vec::<String>::new();
+    for (sender, key) in [("a", "first"), ("c", "other"), ("a", "last")] {
+        let Outcome::Request(R::Request(filed)) =
+            hub.inbox(sender.into(), file("b", key)).await.unwrap()
+        else {
+            panic!()
+        };
+        let query = RequestQuery {
+            id: Some(filed.id.clone()),
+            state: None,
+        };
+        let mut owner = hub.agent_requests(query).await.unwrap();
+        let row = owner.page.requests.remove(0);
+        let D::Delivered(id) = hub
+            .decide_request(filed.id.clone(), confirm(&row))
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Outcome::Claimed { lease, .. } = hub
+            .inbox("b".into(), Action::Claim(id.clone()))
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Outcome::Task { text, .. } = hub
+            .inbox("b".into(), Action::Get(id.clone()))
+            .await
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert!(text.contains(&row.nonce));
+        quotes.push_str(&text);
+        expected.push_str(&text.replace(&row.nonce, "[…]"));
+        let last = key == "last";
+        if last {
+            let padding = "x".repeat(MAX_ANSWER_UNITS - escaped_len(&expected) - 3);
+            quotes.push_str(&padding);
+            quotes.push_str(&earlier[0]);
+            quotes.push('!');
+            expected.push_str(&padding);
+            expected.push_str("[…]");
+        }
+        earlier.push(row.nonce);
+        let reply = Action::Reply {
+            id: id.clone(),
+            lease: Some(lease),
+            answer: Answer {
+                text: quotes.clone(),
+                is_final: true,
+                idempotency_key: key.into(),
+            },
+        };
+        assert!(matches!(
+            hub.inbox("b".into(), reply).await.unwrap(),
+            Outcome::Replied {
+                state: TaskState::Completed,
+                ..
+            }
+        ));
+        if last {
+            let mut results = Vec::new();
+            for action in [Action::Request(A::Get(filed.id.clone())), file("b", key)] {
+                let Outcome::Request(R::Request(view)) =
+                    hub.inbox(sender.into(), action).await.unwrap()
+                else {
+                    panic!()
+                };
+                let answer = view.answer.unwrap();
+                let leaks = earlier
+                    .iter()
+                    .map(|code| answer.contains(code))
+                    .collect::<Vec<_>>();
+                results.push((leaks, answer == expected, view.truncated));
+            }
+            assert_eq!(results, vec![(vec![false; 3], true, true); 2]);
+            assert!(hub.task(&id).await.unwrap().result.as_ref() == Some(&quotes));
+        }
+    }
+}
+
+#[tokio::test]
 async fn stale_preview_or_wrong_language_leaves_pending() {
     let rig = Rig::new().await;
     let Decision::Confirm { language, shown } = confirm(&rig.row) else {

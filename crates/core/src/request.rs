@@ -63,6 +63,8 @@ pub struct AgentRequest {
     pub requester: String,
     pub recipient: String,
     pub text: String,
+    /// The first filing changed beyond line-ending normalization.
+    pub cleaned: bool,
     pub nonce: String,
     pub state: RequestState,
     pub created_ms: i64,

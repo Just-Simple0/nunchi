@@ -497,7 +497,7 @@ fn requests_on_upgraded_v7_are_private_and_survive_reopening() {
     let req = NewRequest {
         requester: "a",
         recipient: "b",
-        text: "x",
+        text: "x\u{200b}",
         idempotency_key: "1",
     };
     assert!(matches!(
@@ -516,6 +516,11 @@ fn requests_on_upgraded_v7_are_private_and_survive_reopening() {
         matches!(db.list("a",2).unwrap(), List(page) if page.requests.len()==1 && page.requests[0].id==view.id)
     );
     assert!(matches!(db.get("a",&view.id,2).unwrap(), Request(row) if row.id==view.id));
+    let owner = db.agent_requests(&Default::default(), 2).unwrap();
+    assert_eq!(
+        serde_json::to_value(&owner.requests[0]).unwrap()["cleaned"],
+        true
+    );
     assert!(matches!(db.list("b",2).unwrap(), List(page) if page.requests.is_empty()));
     for id in [view.id.as_str(), "absent"] {
         assert!(matches!(
@@ -561,8 +566,8 @@ fn requests_constraints_reject_invalid_states_dates_recipients_and_duplicates() 
     let task = ledger.create_task("b", "x").unwrap();
     let conn = ledger.lock();
     conn.execute_batch(
-        "INSERT INTO agent_requests VALUES ('1','a','b','x','n','k','pending',0,1,NULL,NULL),
-                                           ('2','a','b','x','n','j','pending',0,1,NULL,NULL);",
+        "INSERT INTO agent_requests VALUES ('1','a','b','x','n','k','pending',0,1,NULL,NULL,0),
+                                           ('2','a','b','x','n','j','pending',0,1,NULL,NULL,1);",
     )
     .unwrap();
     let rejects = |set: &str| {
@@ -574,6 +579,9 @@ fn requests_constraints_reject_invalid_states_dates_recipients_and_duplicates() 
         );
     };
     for set in [
+        "cleaned=NULL",
+        "cleaned=2",
+        "cleaned=-1",
         "recipient=requester",
         "expires_ms=created_ms",
         "state='other', decided_ms=1",

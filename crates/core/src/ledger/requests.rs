@@ -25,6 +25,7 @@ CREATE TABLE agent_requests (
     expires_ms INTEGER NOT NULL CHECK(expires_ms > created_ms),
     decided_ms INTEGER,
     task_id TEXT UNIQUE REFERENCES tasks(id),
+    cleaned INTEGER NOT NULL CHECK(cleaned IN (0,1)),
     UNIQUE(requester, idempotency_key),
     CHECK((state='confirmed') = (task_id IS NOT NULL)),
     CHECK((state='pending') = (decided_ms IS NULL))
@@ -143,7 +144,7 @@ fn list(conn: &Connection, requester: &str) -> Result<RequestOutcome> {
 
 fn owner_page(conn: &Connection, query: &RequestQuery) -> Result<RequestPage<AgentRequest>> {
     let mut stmt = conn.prepare(
-        "SELECT id, requester, recipient, text, nonce, state, created_ms, expires_ms, decided_ms, task_id
+        "SELECT id, requester, recipient, text, nonce, state, created_ms, expires_ms, decided_ms, task_id, cleaned
          FROM agent_requests WHERE (?1 IS NULL OR id=?1) AND (?2 IS NULL OR state=?2)
          ORDER BY (state='pending') DESC, created_ms DESC, id DESC LIMIT ?3"
     )?;
@@ -163,6 +164,7 @@ fn owner_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRequest> {
         expires_ms: r.get(7)?,
         decided_ms: r.get(8)?,
         task_id: r.get(9)?,
+        cleaned: r.get(10)?,
     })
 }
 
@@ -237,7 +239,7 @@ impl Requests<'_> {
         route: impl FnOnce(&str, &str) -> Option<(Route, bool)>,
     ) -> Result<(D, Option<Task>)> {
         let Some(row) = self.conn.query_row(
-            "SELECT id, requester, recipient, text, nonce, state, created_ms, expires_ms, decided_ms, task_id
+            "SELECT id, requester, recipient, text, nonce, state, created_ms, expires_ms, decided_ms, task_id, cleaned
              FROM agent_requests WHERE id=?1",[id],owner_row).optional()? else {
             return Ok((D::Unknown, None));
         };
@@ -314,21 +316,38 @@ impl Requests<'_> {
 }
 
 fn lookup(conn: &Connection, requester: &str, id: &str) -> Result<RequestOutcome> {
-    // A quoted frame must lose its nonce before answer_for cuts the reply.
-    let view = conn
+    let Some(mut view) = conn
         .query_row(
-            "SELECT r.id, recipient, r.created_ms, expires_ms, r.state, t.state,
-                    replace(t.result, r.nonce, '[…]')
+            "SELECT r.id, recipient, r.created_ms, expires_ms, r.state, t.state, t.result
              FROM agent_requests r LEFT JOIN tasks t ON t.id=r.task_id
              WHERE requester=?1 AND r.id=?2",
             [requester, id],
             answer_for,
         )
-        .optional()?;
-    Ok(view.map_or(
-        RequestOutcome::Refused(Refusal::Missing),
-        RequestOutcome::Request,
-    ))
+        .optional()?
+    else {
+        return Ok(RequestOutcome::Refused(Refusal::Missing));
+    };
+    if let (RequestStatus::Completed, Some(text)) = (view.state, &mut view.answer) {
+        // Match the uncut result once, including quotes from other senders.
+        let mut stmt = conn.prepare(
+            "SELECT nonce FROM agent_requests WHERE state='confirmed' AND instr(?1,nonce)>0",
+        )?;
+        let matches = stmt.query_map([text.as_str()], |row| row.get::<_, String>(0))?;
+        for nonce in matches {
+            *text = text.replace(&nonce?, "[…]");
+        }
+        let mut units = 0;
+        for (i, ch) in text.char_indices() {
+            units += crate::inbox::escaped_len(ch.encode_utf8(&mut [0; 4]));
+            if units > MAX_ANSWER_UNITS {
+                text.truncate(i);
+                view.truncated = true;
+                break;
+            }
+        }
+    }
+    Ok(RequestOutcome::Request(view))
 }
 
 fn store(
@@ -392,14 +411,21 @@ fn store(
     if daily >= MAX_DAILY {
         return Ok(Refused(Refusal::DailyLimit));
     }
+    // Compare against just the line-ending changes made by text::sanitize.
+    let lines = req.text.chars().filter_map(|ch| match ch {
+        '\r' => None,
+        '\u{2028}' | '\u{2029}' => Some('\n'),
+        _ => Some(ch),
+    });
+    let cleaned = lines.ne(text.chars());
     let nonce =
         crate::relay::request_nonce(&text, || Ok(uuid::Uuid::new_v4().simple().to_string()))?;
     let id = uuid::Uuid::now_v7().to_string();
     let view = conn.query_row(
-        "INSERT INTO agent_requests(id,requester,recipient,text,nonce,idempotency_key,state,created_ms,expires_ms)
-         VALUES (?1,?2,?3,?4,?5,?6,'pending',?7,?8)
+        "INSERT INTO agent_requests(id,requester,recipient,text,nonce,idempotency_key,state,created_ms,expires_ms,cleaned)
+         VALUES (?1,?2,?3,?4,?5,?6,'pending',?7,?8,?9)
          RETURNING id, recipient, created_ms, expires_ms, state, NULL, NULL",
-        params![id, requester, recipient, text, nonce, key, now, now.saturating_add(EXPIRY_MS)],
+        params![id, requester, recipient, text, nonce, key, now, now.saturating_add(EXPIRY_MS), cleaned],
         answer_for,
     )?;
     Ok(RequestOutcome::Request(view))
@@ -427,7 +453,7 @@ fn answer_for(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestView> {
             TaskState::Failed => Status::Failed,
         },
     };
-    let mut answer: Option<String> = match state {
+    let answer: Option<String> = match state {
         Status::Completed => row.get(6)?,
         Status::Failed => Some("The task failed.".into()),
         Status::Pending
@@ -436,18 +462,6 @@ fn answer_for(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestView> {
         | Status::Submitted
         | Status::Working => None,
     };
-    let mut truncated = false;
-    if let Some(text) = &mut answer {
-        let mut units = 0;
-        for (i, ch) in text.char_indices() {
-            units += crate::inbox::escaped_len(ch.encode_utf8(&mut [0; 4]));
-            if units > MAX_ANSWER_UNITS {
-                text.truncate(i);
-                truncated = true;
-                break;
-            }
-        }
-    }
     const NEXT: &str = "The owner must confirm delivery in the nunchi dashboard. \
                         Tell your user that a request is waiting.";
     Ok(RequestView {
@@ -457,7 +471,7 @@ fn answer_for(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestView> {
         expires_ms: row.get(3)?,
         state,
         answer,
-        truncated,
+        truncated: false,
         next: (state == Status::Pending).then(|| NEXT.into()),
     })
 }
@@ -550,6 +564,32 @@ mod tests {
         for (key, text) in [("4", "❤️"), ("5", "👩‍🔬"), ("6", "한글 नमस्ते مرحبا 𐀀")]
         {
             one(file(&db, NewRequest { text, ..new(key) }, 0));
+        }
+    }
+
+    #[test]
+    fn cleaned_records_only_non_line_changes_on_first_filing() {
+        for (original, replay, cleaned) in [
+            ("a\r\nb", "a\nb", false),
+            ("a\rb", "ab", false),
+            ("a\u{2028}b\u{2029}", "a\nb\n", false),
+            ("a\tb", "a\t\u{200b}b", false),
+            ("a\r\n\u{202e}b", "a\nb", true),
+            ("a\u{200b}b", "ab", true),
+            ("a\u{2013}b", "a-b", true),
+        ] {
+            let db = ledger();
+            let mut id = None;
+            for text in [original, replay] {
+                let view = one(file(&db, NewRequest { text, ..new("1") }, 0));
+                assert_eq!(&view.id, id.get_or_insert_with(|| view.id.clone()));
+                assert!(serde_json::to_value(view).unwrap().get("cleaned").is_none());
+                let owner = db.agent_requests(&RequestQuery::default(), 0).unwrap();
+                assert_eq!(owner.requests.len(), 1);
+                let row = &owner.requests[0];
+                assert!(row.text == crate::text::sanitize(original));
+                assert_eq!(serde_json::to_value(row).unwrap()["cleaned"], cleaned);
+            }
         }
     }
 
@@ -662,11 +702,11 @@ mod tests {
         db.lock().execute_batch(
             "INSERT INTO tasks(id,agent,prompt,state,created_ms,updated_ms)
              VALUES ('task','b','x','submitted',0,0);
-             INSERT INTO agent_requests VALUES ('first','a','b','x','n','first','confirmed',0,259200000,0,'task');"
+             INSERT INTO agent_requests VALUES ('first','a','b','x','n','first','confirmed',0,259200000,0,'task',0);"
         ).unwrap();
         for i in 1..10 {
             db.lock().execute(
-                "INSERT INTO agent_requests VALUES (?1,'a','b','x','n',?1,'declined',?2,?3,?2,NULL)",
+                "INSERT INTO agent_requests VALUES (?1,'a','b','x','n',?1,'declined',?2,?3,?2,NULL,0)",
                 params![i.to_string(),i,i+EXPIRY_MS],
             ).unwrap();
         }
@@ -710,7 +750,7 @@ mod tests {
         }
         for i in 3..10 {
             db.lock().execute(
-                "INSERT INTO agent_requests VALUES (?1,'c','b','x','n',?1,'declined',?2,?3,?2,NULL)",
+                "INSERT INTO agent_requests VALUES (?1,'c','b','x','n',?1,'declined',?2,?3,?2,NULL,0)",
                 params![i.to_string(),i,i+EXPIRY_MS],
             ).unwrap();
         }
@@ -752,7 +792,7 @@ mod tests {
             let task = db.create_task("b", "x").unwrap();
             db.lock()
                 .execute(
-                    "INSERT INTO agent_requests VALUES (?1,?2,?3,?4,?5,?6,'confirmed',?7,?8,?7,?9)",
+                    "INSERT INTO agent_requests VALUES (?1,?2,?3,?4,?5,?6,'confirmed',?7,?8,?7,?9,0)",
                     params![
                         uuid::Uuid::now_v7().to_string(),
                         "a".repeat(128),
