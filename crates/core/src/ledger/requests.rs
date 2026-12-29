@@ -329,25 +329,63 @@ fn lookup(conn: &Connection, requester: &str, id: &str) -> Result<RequestOutcome
         return Ok(RequestOutcome::Refused(Refusal::Missing));
     };
     if let (RequestStatus::Completed, Some(text)) = (view.state, &mut view.answer) {
-        // Match the uncut result once, including quotes from other senders.
-        let mut stmt = conn.prepare(
-            "SELECT nonce FROM agent_requests WHERE state='confirmed' AND instr(?1,nonce)>0",
-        )?;
-        let matches = stmt.query_map([text.as_str()], |row| row.get::<_, String>(0))?;
-        for nonce in matches {
-            *text = text.replace(&nonce?, "[…]");
-        }
-        let mut units = 0;
-        for (i, ch) in text.char_indices() {
-            units += crate::inbox::escaped_len(ch.encode_utf8(&mut [0; 4]));
-            if units > MAX_ANSWER_UNITS {
-                text.truncate(i);
-                view.truncated = true;
-                break;
-            }
-        }
+        (*text, view.truncated) = requester_answer(conn, text)?;
     }
     Ok(RequestOutcome::Request(view))
+}
+
+/// A recipient may quote what it was sent. Test windows in the original, even inside
+/// a match: overlapping or touching quotes extend the same marker before the cut.
+fn requester_answer(conn: &Connection, text: &str) -> Result<(String, bool)> {
+    use std::collections::HashSet;
+
+    const WIDTH: usize = 32;
+    let mut issued = None;
+    let mut hex_end = 0;
+    let mut hidden_end = None;
+    let mut answer = String::with_capacity(text.len().min(MAX_ANSWER_UNITS));
+    let mut units = 0;
+    for (i, ch) in text.char_indices() {
+        if i >= hex_end {
+            hex_end = i + text[i..]
+                .bytes()
+                .take_while(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                .count();
+        }
+        let matched = if i + WIDTH <= hex_end {
+            let nonces = match &issued {
+                Some(set) => set,
+                None => {
+                    let mut stmt =
+                        conn.prepare("SELECT nonce FROM agent_requests WHERE state='confirmed'")?;
+                    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                    issued.insert(rows.collect::<rusqlite::Result<HashSet<_>>>()?)
+                }
+            };
+            nonces.contains(&text[i..i + WIDTH])
+        } else {
+            false
+        };
+        let mut buf = [0; 4];
+        let piece = if matched {
+            if hidden_end.replace(i + WIDTH).is_some_and(|end| i <= end) {
+                continue;
+            }
+            "[…]"
+        } else if hidden_end.is_some_and(|end| i < end) {
+            continue;
+        } else {
+            ch.encode_utf8(&mut buf)
+        };
+        for scalar in piece.chars() {
+            units += crate::inbox::escaped_len(scalar.encode_utf8(&mut [0; 4]));
+            if units > MAX_ANSWER_UNITS {
+                return Ok((answer, true));
+            }
+            answer.push(scalar);
+        }
+    }
+    Ok((answer, false))
 }
 
 fn store(
@@ -916,6 +954,88 @@ mod tests {
                         _ => None,
                     }
             );
+        }
+    }
+
+    #[test]
+    fn quoted_windows_merge_across_senders_before_the_cut() {
+        let left = format!("a{}", "b".repeat(31));
+        let right = format!("{}c", "b".repeat(31));
+        let prefix = "한".repeat(99_969);
+        for reversed in [false, true] {
+            let db = ledger();
+            let task = db.create_task("b", "x").unwrap();
+            let other = db.create_task("b", "y").unwrap();
+            let mut rows = [("a", &left, &task.id), ("c", &right, &other.id)];
+            if reversed {
+                rows.reverse();
+            }
+            for (requester, nonce, task_id) in rows {
+                let req = NewRequest {
+                    requester,
+                    ..new("1")
+                };
+                let id = one(file(&db, req, 0)).id;
+                db.lock().execute(
+                    "UPDATE agent_requests SET state='confirmed', decided_ms=1, nonce=?2, task_id=?3 WHERE id=?1",
+                    params![id, nonce, task_id],
+                ).unwrap();
+            }
+            let id = one(file(&db, new("1"), 2)).id;
+            for overlap in [1, 31, 0] {
+                let raw = format!("{prefix}{left}{}🌊끝", &right[overlap..]);
+                db.lock()
+                    .execute(
+                        "UPDATE tasks SET state='completed',result=?1 WHERE id=?2",
+                        (&raw, &task.id),
+                    )
+                    .unwrap();
+                let expected = format!("{prefix}[…]🌊끝");
+                for out in [db.get("a", &id, 2).unwrap(), file(&db, new("1"), 2)] {
+                    let view = one(out);
+                    assert!(
+                        view.answer.as_ref() == Some(&expected) && !view.truncated,
+                        "overlap={overlap}, reversed={reversed}"
+                    );
+                }
+                assert!(db.task(&task.id).unwrap().unwrap().result == Some(raw));
+            }
+        }
+    }
+
+    #[test]
+    fn quoted_windows_preserve_near_matches_and_surrounding_unicode() {
+        let db = ledger();
+        let id = one(file(&db, new("1"), 0)).id;
+        let task = db.create_task("b", "x").unwrap();
+        let nonce = "abcdef01".repeat(4);
+        db.lock()
+            .execute(
+                "UPDATE agent_requests SET state='confirmed', decided_ms=1, nonce=?1, task_id=?2",
+                (&nonce, &task.id),
+            )
+            .unwrap();
+        let near = format!(
+            "{} {} {}",
+            "0".repeat(64),
+            nonce.to_uppercase(),
+            &nonce[..31]
+        );
+        for (raw, expected, truncated) in [
+            (format!("한{near}🌊"), format!("한{near}🌊"), false),
+            (format!("한00{nonce}ff🌊"), "한00[…]ff🌊".into(), false),
+            (
+                format!("{}{nonce}", "x".repeat(99_998)),
+                format!("{}[…", "x".repeat(99_998)),
+                true,
+            ),
+        ] {
+            db.lock()
+                .execute("UPDATE tasks SET state='completed',result=?1", [&raw])
+                .unwrap();
+            let view = one(db.get("a", &id, 2).unwrap());
+            assert!(view.answer == Some(expected));
+            assert_eq!(view.truncated, truncated);
         }
     }
 
