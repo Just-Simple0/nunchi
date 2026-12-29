@@ -1,5 +1,6 @@
 mod block;
 mod outage;
+mod requests;
 mod rooms;
 mod runs;
 #[cfg(test)]
@@ -351,10 +352,19 @@ impl Hub {
     }
 
     pub(crate) async fn inbox(&self, agent: String, action: Action) -> Result<Outcome> {
-        let admission = self.enter()?;
         let Some(policy) = self.provider(&agent)?.inbox() else {
             return Ok(Outcome::Missing);
         };
+        if let Action::Request(request) = action {
+            let providers = Arc::clone(&self.providers);
+            return self
+                .request_write(move |tx| {
+                    tx.inbox(&agent, request, |to| providers.contains_key(to))
+                        .map(Outcome::Request)
+                })
+                .await;
+        }
+        let admission = self.enter()?;
         let changed = self.changed.clone();
         self.ledger
             .blocking(move |ledger| {

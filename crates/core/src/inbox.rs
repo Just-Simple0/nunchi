@@ -1,5 +1,6 @@
 //! Durable pickup policy and the only operations exposed to the inbox server.
 use crate::model::TaskState;
+use crate::request::{RequestAction, RequestOutcome};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -69,6 +70,7 @@ pub struct Answer {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Request(RequestAction),
     List,
     Count,
     Get(String),
@@ -85,10 +87,13 @@ impl Action {
     /// 36-byte UUID the hub issues, so no such task can exist.
     pub fn has_valid_id(&self) -> bool {
         match self {
-            Self::List | Self::Count => true,
-            Self::Get(id) | Self::Claim(id) | Self::Reply { id, .. } => {
-                id.len() == 36 && uuid::Uuid::try_parse(id).is_ok()
-            }
+            Self::List
+            | Self::Count
+            | Self::Request(RequestAction::List | RequestAction::File { .. }) => true,
+            Self::Request(RequestAction::Get(id))
+            | Self::Get(id)
+            | Self::Claim(id)
+            | Self::Reply { id, .. } => id.len() == 36 && uuid::Uuid::try_parse(id).is_ok(),
         }
     }
 }
@@ -103,9 +108,12 @@ pub struct Preview {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
+    Request(RequestOutcome),
     List(Vec<Preview>),
     Count(i64),
     Task {
+        #[serde(default)]
+        requester: Option<String>,
         id: String,
         text: String,
         state: TaskState,

@@ -51,6 +51,7 @@ impl RequestState {
 
 /// Owner filters. An id selects a single request for its full preview.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RequestQuery {
     pub id: Option<String>,
     pub state: Option<RequestState>,
@@ -121,4 +122,82 @@ pub enum RequestOutcome {
     Request(RequestView),
     List(RequestPage<RequestView>),
     Refused(Refusal),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum RequestAction {
+    File {
+        to: String,
+        text: String,
+        idempotency_key: String,
+    },
+    List,
+    Get(String),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Decision {
+    Confirm {
+        language: crate::relay::Language,
+        shown: String,
+    },
+    Decline,
+}
+
+/// A late decision reports the stored outcome, never another delivery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionOutcome {
+    Delivered(String),
+    Declined,
+    Expired,
+    Unknown,
+    TextDiffers,
+    RouteOff,
+    Unregistered,
+    TooLong,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AgentRequests {
+    pub page: RequestPage<AgentRequest>,
+    /// Only registered inboxes; true when the owner has turned requests on.
+    pub requesters: std::collections::BTreeMap<String, bool>,
+}
+
+// IPC envelopes implement Debug. Keep bodies and answers out of diagnostics.
+impl std::fmt::Debug for RequestAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::File { .. } => "File",
+            Self::List => "List",
+            Self::Get(_) => "Get",
+        })
+    }
+}
+impl std::fmt::Debug for Decision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Confirm { .. } => "Confirm",
+            Self::Decline => "Decline",
+        })
+    }
+}
+impl std::fmt::Debug for RequestOutcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Request(_) => "Request",
+            Self::List(_) => "List",
+            Self::Refused(_) => "Refused",
+        })
+    }
+}
+impl std::fmt::Debug for AgentRequests {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentRequests")
+            .field("count", &self.page.requests.len())
+            .finish_non_exhaustive()
+    }
 }

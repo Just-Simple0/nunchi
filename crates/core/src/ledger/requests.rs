@@ -1,13 +1,15 @@
 //! A refusal commits expiry just like a successful read. A storage fault rolls both back.
 
-use super::{Ledger, idempotency};
-use crate::Result;
-use crate::model::TaskState;
+use super::{Ledger, Route, create, idempotency, routes};
+use crate::model::{AskOptions, Task, TaskState};
+use crate::relay::{Asked, Language, request_message};
 use crate::request::{
     AgentRequest, DAY_MS, EXPIRY_MS, MAX_ANSWER_UNITS, MAX_DAILY, MAX_PENDING, MAX_TEXT_CHARS,
     NewRequest, Refusal, RequestOutcome, RequestPage, RequestQuery, RequestState, RequestStatus,
     RequestView,
 };
+use crate::request::{AgentRequests, Decision, DecisionOutcome as D, RequestAction};
+use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub(super) const SCHEMA: &str = "
@@ -54,18 +56,48 @@ pub(super) fn expire(conn: &Connection, now: i64) -> Result<bool> {
     Ok(expired > 0)
 }
 
+pub(crate) struct Requests<'a> {
+    conn: &'a Connection,
+    now: i64,
+}
+
 impl Ledger {
     fn request_transaction<T>(
         &self,
         now: i64,
         run: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
+        self.with_requests(|| now, |tx| run(tx.conn))
+            .map(|(value, _)| value)
+    }
+
+    /// Sample the clock after acquiring the write lock, even if another writer held it.
+    pub(crate) fn with_requests<T>(
+        &self,
+        clock: impl FnOnce() -> i64,
+        run: impl FnOnce(Requests<'_>) -> Result<T>,
+    ) -> Result<(T, bool)> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = clock();
+        let before = tx.total_changes();
         expire(&tx, now)?;
-        let result = run(&tx)?;
+        let result = run(Requests { conn: &tx, now })?;
+        let changed = tx.total_changes() != before;
         tx.commit()?;
-        Ok(result)
+        Ok((result, changed))
+    }
+
+    /// Only a hint for looking up capabilities. The decision reloads the row under lock.
+    pub(crate) fn request_recipient(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .lock()
+            .query_row(
+                "SELECT recipient FROM agent_requests WHERE id=?1 AND state='pending'",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     /// File for an authenticated requester. Only a new request needs a registered recipient.
@@ -80,16 +112,7 @@ impl Ledger {
 
     /// Statuses only; answers are read one at a time with `get`.
     pub fn list(&self, requester: &str, now: i64) -> Result<RequestOutcome> {
-        self.request_transaction(now, |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT r.id, recipient, r.created_ms, expires_ms, r.state, t.state, NULL
-                 FROM agent_requests r LEFT JOIN tasks t ON t.id=r.task_id
-                 WHERE requester=?1 ORDER BY r.created_ms DESC, r.id DESC LIMIT ?2",
-            )?;
-            let rows = stmt.query_map((requester, REQUESTER_LIMIT + 1), answer_for)?;
-            let requests = rows.collect::<rusqlite::Result<_>>()?;
-            Ok(RequestOutcome::List(page(requests, REQUESTER_LIMIT)))
-        })
+        self.request_transaction(now, |conn| list(conn, requester))
     }
 
     /// A foreign id and an absent id have the same result.
@@ -103,28 +126,190 @@ impl Ledger {
         query: &RequestQuery,
         now: i64,
     ) -> Result<RequestPage<AgentRequest>> {
-        self.request_transaction(now, |conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, requester, recipient, text, nonce, state, created_ms, expires_ms, decided_ms, task_id
-                 FROM agent_requests WHERE (?1 IS NULL OR id=?1) AND (?2 IS NULL OR state=?2)
-                 ORDER BY (state='pending') DESC, created_ms DESC, id DESC LIMIT ?3"
-            )?;
-            let rows = stmt.query_map(params![query.id, query.state, OWNER_LIMIT + 1], |r| {
-                Ok(AgentRequest {
-                    id: r.get(0)?,
-                    requester: r.get(1)?,
-                    recipient: r.get(2)?,
-                    text: r.get(3)?,
-                    nonce: r.get(4)?,
-                    state: r.get(5)?,
-                    created_ms: r.get(6)?,
-                    expires_ms: r.get(7)?,
-                    decided_ms: r.get(8)?,
-                    task_id: r.get(9)?,
-                })
-            })?;
-            Ok(page(rows.collect::<rusqlite::Result<_>>()?, OWNER_LIMIT))
+        self.request_transaction(now, |conn| owner_page(conn, query))
+    }
+}
+
+fn list(conn: &Connection, requester: &str) -> Result<RequestOutcome> {
+    let mut stmt = conn.prepare(
+        "SELECT r.id, recipient, r.created_ms, expires_ms, r.state, t.state, NULL
+         FROM agent_requests r LEFT JOIN tasks t ON t.id=r.task_id
+         WHERE requester=?1 ORDER BY r.created_ms DESC, r.id DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map((requester, REQUESTER_LIMIT + 1), answer_for)?;
+    let requests = rows.collect::<rusqlite::Result<_>>()?;
+    Ok(RequestOutcome::List(page(requests, REQUESTER_LIMIT)))
+}
+
+fn owner_page(conn: &Connection, query: &RequestQuery) -> Result<RequestPage<AgentRequest>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, requester, recipient, text, nonce, state, created_ms, expires_ms, decided_ms, task_id
+         FROM agent_requests WHERE (?1 IS NULL OR id=?1) AND (?2 IS NULL OR state=?2)
+         ORDER BY (state='pending') DESC, created_ms DESC, id DESC LIMIT ?3"
+    )?;
+    let rows = stmt.query_map(params![query.id, query.state, OWNER_LIMIT + 1], owner_row)?;
+    Ok(page(rows.collect::<rusqlite::Result<_>>()?, OWNER_LIMIT))
+}
+
+fn owner_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRequest> {
+    Ok(AgentRequest {
+        id: r.get(0)?,
+        requester: r.get(1)?,
+        recipient: r.get(2)?,
+        text: r.get(3)?,
+        nonce: r.get(4)?,
+        state: r.get(5)?,
+        created_ms: r.get(6)?,
+        expires_ms: r.get(7)?,
+        decided_ms: r.get(8)?,
+        task_id: r.get(9)?,
+    })
+}
+
+impl Requests<'_> {
+    pub(crate) fn inbox(
+        &self,
+        agent: &str,
+        action: RequestAction,
+        registered: impl FnOnce(&str) -> bool,
+    ) -> Result<RequestOutcome> {
+        match action {
+            RequestAction::File {
+                to,
+                text,
+                idempotency_key,
+            } => store(
+                self.conn,
+                NewRequest {
+                    requester: agent,
+                    recipient: &to,
+                    text: &text,
+                    idempotency_key: &idempotency_key,
+                },
+                registered,
+                self.now,
+            ),
+            RequestAction::List => list(self.conn, agent),
+            RequestAction::Get(id) => lookup(self.conn, agent, &id),
+        }
+    }
+
+    pub(crate) fn owner(
+        &self,
+        query: &RequestQuery,
+        mut requesters: std::collections::BTreeMap<String, bool>,
+    ) -> Result<AgentRequests> {
+        let mut stmt = self.conn.prepare("SELECT agent FROM request_senders")?;
+        for agent in stmt.query_map([], |row| row.get::<_, String>(0))? {
+            if let Some(on) = requesters.get_mut(&agent?) {
+                *on = true;
+            }
+        }
+        Ok(AgentRequests {
+            page: owner_page(self.conn, query)?,
+            requesters,
         })
+    }
+
+    pub(crate) fn set_requester(&self, agent: &str, allowed: bool) -> Result<()> {
+        if allowed {
+            self.conn.execute(
+                "INSERT INTO request_senders VALUES(?1,?2) ON CONFLICT(agent) DO NOTHING",
+                (agent, self.now),
+            )?;
+        } else {
+            self.conn
+                .execute("DELETE FROM request_senders WHERE agent=?1", [agent])?;
+            self.conn.execute(
+                "UPDATE agent_requests SET state='declined',decided_ms=?2
+                 WHERE requester=?1 AND state='pending'",
+                (agent, self.now),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Only the transaction that created the task returns it for dispatch.
+    pub(crate) fn decide(
+        &self,
+        id: &str,
+        decision: &Decision,
+        route: impl FnOnce(&str, &str) -> Option<(Route, bool)>,
+    ) -> Result<(D, Option<Task>)> {
+        let Some(row) = self.conn.query_row(
+            "SELECT id, requester, recipient, text, nonce, state, created_ms, expires_ms, decided_ms, task_id
+             FROM agent_requests WHERE id=?1",[id],owner_row).optional()? else {
+            return Ok((D::Unknown, None));
+        };
+        let result = match row.state {
+            RequestState::Confirmed => {
+                D::Delivered(row.task_id.ok_or(rusqlite::Error::InvalidQuery)?)
+            }
+            RequestState::Expired => D::Expired,
+            RequestState::Declined => D::Declined,
+            RequestState::Pending => match decision {
+                Decision::Decline => self.decline(id)?,
+                Decision::Confirm { language, shown } => {
+                    let Some((target, blocked)) = route(&row.requester, &row.recipient) else {
+                        return Ok((D::Unregistered, None));
+                    };
+                    if blocked
+                        || routes::stored_block(self.conn, &row.recipient, target.0)?.is_some()
+                    {
+                        return Ok((D::RouteOff, None));
+                    }
+                    return self.confirm(&row, target, (*language, shown));
+                }
+            },
+        };
+        Ok((result, None))
+    }
+
+    fn decline(&self, id: &str) -> Result<D> {
+        self.conn.query_row(
+            "UPDATE agent_requests SET state='declined',decided_ms=?2 WHERE id=?1 AND state='pending' RETURNING id",
+            (id, self.now),
+            |_|Ok(()),
+        )?;
+        Ok(D::Declined)
+    }
+
+    fn confirm(
+        &self,
+        row: &AgentRequest,
+        route: Route,
+        (language, shown): (Language, &str),
+    ) -> Result<(D, Option<Task>)> {
+        let prompt = request_message(
+            language,
+            Asked {
+                requester: &row.requester,
+                recipient: &row.recipient,
+                text: &row.text,
+                nonce: &row.nonce,
+            },
+        );
+        if prompt != shown {
+            return Ok((D::TextDiffers, None));
+        }
+        let task = match create(
+            self.conn,
+            &row.recipient,
+            route,
+            &prompt,
+            AskOptions::default(),
+        ) {
+            Ok(task) => task,
+            Err(Error::TaskTooLong { .. }) => return Ok((D::TooLong, None)),
+            Err(err) => return Err(err),
+        };
+        self.conn.query_row(
+            "UPDATE agent_requests SET state='confirmed',decided_ms=?2,task_id=?3
+             WHERE id=?1 AND state='pending' RETURNING id",
+            params![row.id, self.now, task.id],
+            |_| Ok(()),
+        )?;
+        Ok((D::Delivered(task.id.clone()), Some(task)))
     }
 }
 

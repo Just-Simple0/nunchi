@@ -11,6 +11,7 @@ mod lost;
 mod migration_tests;
 pub mod overview;
 mod requests;
+pub(crate) use requests::Requests;
 mod rooms;
 mod routes;
 pub(crate) use routes::{BlockSignal, Markers, PendingBlock, display_text};

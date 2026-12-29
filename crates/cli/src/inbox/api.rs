@@ -69,9 +69,15 @@ impl Inbox {
 
 fn response(outcome: Outcome, approval: &str) -> Response {
     match outcome {
+        Outcome::Request(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"daemon unavailable"})),
+        )
+            .into_response(),
         Outcome::Count(count) => Json(json!({"count":count})).into_response(),
         Outcome::List(tasks) => Json(json!({"tasks":tasks})).into_response(),
         Outcome::Task {
+            requester: _,
             id,
             text,
             state,
@@ -125,6 +131,7 @@ async fn task_response_keeps_the_notice_apart_from_the_delegated_text() {
         (TaskState::Working, 3, true),
     ] {
         let task = Outcome::Task {
+            requester: None,
             id: "task".into(),
             text: "위임 글".into(),
             state,
