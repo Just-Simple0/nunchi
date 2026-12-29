@@ -35,9 +35,11 @@ impl Ledger {
     pub(crate) fn sweep(&self) -> Result<bool> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = self.expire(&tx, now_ms())?;
+        let now = now_ms();
+        let requests_changed = super::requests::expire(&tx, now)?;
+        let changed = self.expire(&tx, now)?;
         tx.commit()?;
-        Ok(changed)
+        Ok(changed || requests_changed)
     }
 
     pub(crate) fn inbox(

@@ -47,7 +47,7 @@ impl Policy {
 
 /// UTF-16 units `text` takes inside a JSON string as serde_json writes it, without the quotes.
 /// Clients may count either characters or UTF-16 units; the latter is never the smaller.
-fn escaped_len(text: &str) -> usize {
+pub(crate) fn escaped_len(text: &str) -> usize {
     text.chars()
         .map(|ch| match ch {
             '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
