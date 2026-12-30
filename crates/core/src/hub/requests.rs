@@ -1,8 +1,23 @@
-use super::{Hub, Ledger, lock, notify, now_ms};
+use super::{Hub, Ledger, Provider, lock, notify, now_ms};
 use crate::ledger::Requests;
 use crate::request::{AgentRequests, Decision, DecisionOutcome, RequestQuery};
 use crate::{Error, Result};
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// Turns off every requester that has no inbox in this configuration, so that one that comes
+/// back needs a new decision. A failure must not keep the daemon from serving; the next start
+/// tries again.
+pub(super) fn turn_off_without_inbox(
+    ledger: &Ledger,
+    providers: &BTreeMap<String, Arc<dyn Provider>>,
+) {
+    let has_inbox = |id: &str| providers.get(id).is_some_and(|p| p.inbox().is_some());
+    let done = ledger.with_requests(now_ms, |tx| tx.turn_off_except(has_inbox));
+    if let Err(err) = done {
+        tracing::error!(%err, "could not turn off requests from agents without an inbox");
+    }
+}
 
 impl Hub {
     pub(super) async fn request_write<T: Send + 'static>(

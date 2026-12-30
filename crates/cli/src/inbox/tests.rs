@@ -16,6 +16,7 @@ mod mcp;
 mod processes;
 mod receipts;
 mod reply_size;
+mod requests;
 mod task_id;
 
 const PUBLIC: &str = "agent.example.org";

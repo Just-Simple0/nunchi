@@ -1,7 +1,41 @@
 use super::*;
 use axum::extract::Path;
+use axum::extract::rejection::JsonRejection;
 use axum::http::header::CACHE_CONTROL;
 use nunchi_core::inbox::Answer;
+use nunchi_core::request::RequestAction;
+use requests::Refused;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+
+/// Has no sender: that is the agent whose token came with the request.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewRequest {
+    to: String,
+    text: String,
+    idempotency_key: String,
+}
+
+/// A derived struct also reads an array of its fields. This takes only an object, and the struct
+/// still sees every key, so that it refuses one that comes twice.
+pub(super) struct RequestObject(NewRequest);
+
+impl<'de> Deserialize<'de> for RequestObject {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Object;
+        impl<'de> Visitor<'de> for Object {
+            type Value = NewRequest;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<NewRequest, A::Error> {
+                NewRequest::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+        deserializer.deserialize_map(Object).map(Self)
+    }
+}
 
 pub(super) async fn bootstrap(State(inbox): State<Arc<Inbox>>, request: Request) -> Response {
     let code = single(
@@ -54,6 +88,36 @@ pub(super) async fn reply(
         .await
 }
 
+pub(super) async fn requests(State(inbox): State<Arc<Inbox>>) -> Response {
+    requested(inbox.request(RequestAction::List).await)
+}
+pub(super) async fn request(State(inbox): State<Arc<Inbox>>, Path(id): Path<String>) -> Response {
+    requested(inbox.request(RequestAction::Get(id)).await)
+}
+pub(super) async fn file_request(
+    State(inbox): State<Arc<Inbox>>,
+    body: Result<Json<RequestObject>, JsonRejection>,
+) -> Response {
+    let new = match body {
+        Ok(Json(RequestObject(new))) => new,
+        // The rejection itself can quote the body.
+        Err(rejection) => return requested(Err(Refused::unreadable(rejection.status()))),
+    };
+    let action = RequestAction::File {
+        to: new.to,
+        text: new.text,
+        idempotency_key: new.idempotency_key,
+    };
+    requested(inbox.request(action).await)
+}
+
+fn requested(answer: Result<requests::Answer, Refused>) -> Response {
+    match answer {
+        Ok(answer) => Json(answer).into_response(),
+        Err(refused) => (refused.status, Json(refused)).into_response(),
+    }
+}
+
 impl Inbox {
     async fn dispatch(&self, action: Action) -> Response {
         let Some(outcome) = self.call(action).await else {
@@ -77,13 +141,13 @@ fn response(outcome: Outcome, approval: &str) -> Response {
         Outcome::Count(count) => Json(json!({"count":count})).into_response(),
         Outcome::List(tasks) => Json(json!({"tasks":tasks})).into_response(),
         Outcome::Task {
-            requester: _,
+            requester,
             id,
             text,
             state,
             claims,
         } => {
-            let notice = notice(approval, state, claims);
+            let notice = notice(approval, requester.as_deref(), state, claims);
             // Jobs set up before `notice` and `task` existed read only `text`. It leads them to the
             // task but holds no delegated text, so they cannot read the task without the notice.
             let legacy = format!("{notice}\n\n작업 본문은 이 응답의 `task` 필드에 있습니다.");

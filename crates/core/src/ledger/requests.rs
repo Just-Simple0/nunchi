@@ -231,6 +231,18 @@ impl Requests<'_> {
         Ok(())
     }
 
+    /// Turns off every requester that `keep` does not name, as the owner's switch does.
+    pub(crate) fn turn_off_except(&self, keep: impl Fn(&str) -> bool) -> Result<()> {
+        let mut stmt = self.conn.prepare("SELECT agent FROM request_senders")?;
+        let on = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        for agent in on.collect::<rusqlite::Result<Vec<_>>>()? {
+            if !keep(&agent) {
+                self.set_requester(&agent, false)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Only the transaction that created the task returns it for dispatch.
     pub(crate) fn decide(
         &self,
