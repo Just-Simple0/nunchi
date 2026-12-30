@@ -3,7 +3,9 @@ use super::*;
 use nunchi_core::model::TaskQuery;
 use nunchi_core::provider::Provider;
 use nunchi_core::relay::{Asked, Language, request_message};
-use nunchi_core::request::{Decision, DecisionOutcome, RequestAction, RequestOutcome};
+use nunchi_core::request::{
+    Decision, DecisionOutcome, RequestAction, RequestOutcome, RequestState,
+};
 use std::cell::Cell;
 use std::path::PathBuf;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -68,6 +70,44 @@ impl Probe {
     }
 }
 
+/// What an agent can do with its requests, whichever front end it uses.
+enum Ask {
+    File(Value),
+    List,
+    Get(String),
+}
+
+impl Probe {
+    /// The answer, or the refusal and the HTTP status that REST gives it.
+    async fn ask(&self, front_end: FrontEnd, ask: Ask) -> Result<Value, (Option<u16>, Value)> {
+        if let FrontEnd::Mcp { .. } = front_end {
+            let (name, arguments) = match ask {
+                Ask::File(arguments) => ("request_task", arguments),
+                Ask::List => ("list_requests", json!({})),
+                Ask::Get(id) => ("get_request", json!({"request_id":id})),
+            };
+            let refused = |text: String| (None, serde_json::from_str(&text).unwrap());
+            return self.tool(name, arguments).await.map_err(refused);
+        }
+        let request = match ask {
+            Ask::File(body) => self.file(&body),
+            Ask::List => self.get(REQUESTS).bearer_auth(&self.value),
+            Ask::Get(id) => {
+                let request = self.get(&format!("{REQUESTS}/{id}"));
+                request.bearer_auth(&self.value)
+            }
+        };
+        let response = request.send().await.unwrap();
+        let status = response.status().as_u16();
+        let body = response.json().await.unwrap();
+        if status == 200 {
+            Ok(body)
+        } else {
+            Err((Some(status), body))
+        }
+    }
+}
+
 fn body(key: &str) -> Value {
     json!({"to":"beta","text":TEXT,"idempotency_key":key})
 }
@@ -79,7 +119,7 @@ async fn accepted(request: reqwest::RequestBuilder) -> Value {
 }
 
 /// Confirms the only waiting request as the owner does, and returns the task it became.
-async fn deliver(client: &Client) -> String {
+pub(super) async fn deliver(client: &Client) -> String {
     let page = client
         .agent_requests(Default::default())
         .await
@@ -103,7 +143,7 @@ async fn deliver(client: &Client) -> String {
     }
 }
 
-async fn answer(client: &Client, agent: &str, id: &str, text: &str) {
+pub(super) async fn answer(client: &Client, agent: &str, id: &str, text: &str) {
     let claimed = client.inbox(agent, Action::Claim(id.into())).await;
     let Ok(Outcome::Claimed { lease, .. }) = claimed else {
         panic!("{agent} could not claim its task");
@@ -177,42 +217,39 @@ async fn a_request_is_filed_followed_and_answered_without_waking_its_requester()
     .await;
 }
 
-#[tokio::test]
-async fn every_refusal_has_its_status_and_name_and_leaves_no_request() {
-    exercise_requests(rest(POLICY), "beta", async |client, p| {
-        let refused = async |request: reqwest::RequestBuilder, status: u16, error: &str| {
-            let stored = async || {
-                let owner = client.agent_requests(Default::default()).await.unwrap();
-                let rows = owner.page.requests.into_iter();
-                rows.map(|row| (row.id, row.state)).collect::<Vec<_>>()
-            };
-            let before = stored().await;
-            let response = request.send().await.unwrap();
-            assert_eq!(response.status(), status, "{error}");
-            let body: Value = response.json().await.unwrap();
+async fn stored(client: &Client) -> Vec<(String, RequestState)> {
+    let owner = client.agent_requests(Default::default()).await.unwrap();
+    let rows = owner.page.requests.into_iter();
+    rows.map(|row| (row.id, row.state)).collect()
+}
+
+/// Meets every refusal through this front end, and returns what it said each time.
+async fn refusals(settings: Settings) -> Vec<Value> {
+    let front_end = settings.front_end;
+    let mut said = Vec::new();
+    exercise_requests(settings, "beta", async |client, p| {
+        let mut refused = async |ask: Ask, status: u16, error: &str| {
+            let before = stored(&client).await;
+            let (got, body) = p.ask(front_end, ask).await.unwrap_err();
+            assert!(got.is_none_or(|got| got == status), "{error}: {got:?}");
             assert_eq!(body["error"], error);
             assert!(!body["message"].as_str().unwrap().is_empty());
             assert_eq!(body.as_object().unwrap().len(), 2);
-            let body = body.to_string();
-            assert!(!body.contains("private"), "{body}");
-            assert_eq!(stored().await, before, "{error}");
+            assert!(!body.to_string().contains("private"), "{body}");
+            assert_eq!(stored(&client).await, before, "{error}");
+            said.push(body);
         };
+        let accepted = async |ask: Ask| p.ask(front_end, ask).await.unwrap();
+        let file = |key: &str| Ask::File(body(key));
         let with = |field: &str, value: Value| {
             let mut body = body("private-key");
             body[field] = value;
-            p.file(&body)
-        };
-        let raw = |kind: &str, body: String| {
-            let request = p.http.post(format!("{}{REQUESTS}", p.base));
-            let request = request.bearer_auth(&p.value).header("content-type", kind);
-            request.body(body)
+            Ask::File(body)
         };
 
-        refused(p.file(&body("off")), 403, "requests_off").await;
+        refused(file("off"), 403, "requests_off").await;
         client.set_requester("alpha", true).await.unwrap();
-        let json_type = "application/json";
-        let twice = r#"{"to":"beta","to":"gamma","text":"private","idempotency_key":"k"}"#;
-        for (request, status, error) in [
+        for (ask, status, error) in [
             (
                 with("idempotency_key", json!("private key")),
                 400,
@@ -230,27 +267,11 @@ async fn every_refusal_has_its_status_and_name_and_leaves_no_request() {
             (with("text", json!("가".repeat(20_001))), 413, "too_long"),
             (with("text", json!("x".repeat(256 * 1024))), 413, "too_long"),
             (with("from", json!("beta")), 422, "invalid_request"),
+            (with("private", json!("private")), 422, "invalid_request"),
             (with("text", json!(["private"])), 422, "invalid_request"),
-            (raw(json_type, twice.into()), 422, "invalid_request"),
-            (raw(json_type, "{private".into()), 400, "invalid_request"),
-            (
-                raw("text/plain", body("k").to_string()),
-                415,
-                "invalid_request",
-            ),
+            (Ask::File(json!({})), 422, "invalid_request"),
         ] {
-            refused(request, status, error).await;
-        }
-
-        for not_filled_in in [
-            json!(["beta", "private", "k"]),
-            json!([body("k")]),
-            json!("private"),
-            json!(null),
-            json!(1),
-            json!({}),
-        ] {
-            refused(p.file(&not_filled_in), 422, "invalid_request").await;
+            refused(ask, status, error).await;
         }
 
         let theirs = RequestAction::File {
@@ -263,40 +284,82 @@ async fn every_refusal_has_its_status_and_name_and_leaves_no_request() {
             panic!("beta could not file");
         };
         for id in [&*theirs.id, "00000000-0000-7000-8000-000000000000", "id"] {
-            let read = p.get(&format!("{REQUESTS}/{id}")).bearer_auth(&p.value);
-            refused(read, 404, "not_found").await;
+            refused(Ask::Get(id.into()), 404, "not_found").await;
         }
-        assert_eq!(p.read(REQUESTS).await["requests"], json!([]));
+        assert_eq!(accepted(Ask::List).await["requests"], json!([]));
 
-        let first = accepted(p.file(&body("1"))).await;
+        let first = accepted(file("1")).await;
         for (field, value) in [("text", json!("private")), ("to", json!("gamma"))] {
             let mut other = body("1");
             other[field] = value;
-            refused(p.file(&other), 409, "key_reused").await;
+            refused(Ask::File(other), 409, "key_reused").await;
         }
         for key in ["2", "3"] {
-            accepted(p.file(&body(key))).await;
+            accepted(file(key)).await;
         }
-        refused(p.file(&body("4")), 429, "too_many_open").await;
+        refused(file("4"), 429, "too_many_open").await;
         // Off and on again declines what waits, which still counts for the day.
         for keys in [["4", "5", "6"], ["7", "8", "9"]] {
             client.set_requester("alpha", false).await.unwrap();
             client.set_requester("alpha", true).await.unwrap();
             for key in keys {
-                accepted(p.file(&body(key))).await;
+                accepted(file(key)).await;
             }
         }
         client.set_requester("alpha", false).await.unwrap();
         client.set_requester("alpha", true).await.unwrap();
-        accepted(p.file(&body("10"))).await;
-        refused(p.file(&body("11")), 429, "daily_limit").await;
+        accepted(file("10")).await;
+        refused(file("11"), 429, "daily_limit").await;
         client.set_requester("alpha", false).await.unwrap();
-        refused(p.file(&body("11")), 403, "requests_off").await;
-        let replayed = accepted(p.file(&body("1"))).await;
+        refused(file("11"), 403, "requests_off").await;
+        let replayed = accepted(file("1")).await;
         assert_eq!(
             (&replayed["id"], &replayed["state"]),
             (&first["id"], &json!("declined"))
         );
+    })
+    .await;
+    said
+}
+
+#[tokio::test]
+async fn every_refusal_leaves_no_request_and_reads_the_same_over_rest_and_mcp() {
+    let rest = refusals(rest(POLICY)).await;
+    assert_eq!(refusals(mcp::settings()).await, rest);
+}
+
+#[tokio::test]
+async fn a_rest_body_that_is_not_one_plain_request_is_refused_unread() {
+    exercise_requests(rest(POLICY), "alpha", async |client, p| {
+        let raw = |kind: &str, body: String| {
+            let request = p.http.post(format!("{}{REQUESTS}", p.base));
+            let request = request.bearer_auth(&p.value).header("content-type", kind);
+            request.body(body)
+        };
+        let json_type = "application/json";
+        let twice = r#"{"to":"beta","to":"gamma","text":"private","idempotency_key":"k"}"#;
+        let mut requests = vec![
+            (raw(json_type, twice.into()), 422),
+            (raw(json_type, "{private".into()), 400),
+            (raw("text/plain", body("k").to_string()), 415),
+        ];
+        for not_filled_in in [
+            json!(["beta", "private", "k"]),
+            json!([body("k")]),
+            json!("private"),
+            json!(null),
+            json!(1),
+        ] {
+            requests.push((p.file(&not_filled_in), 422));
+        }
+        for (request, status) in requests {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), status);
+            let body = response.text().await.unwrap();
+            assert!(body.contains(r#""error":"invalid_request""#), "{body}");
+            assert!(!body.contains("private"), "{body}");
+        }
+        assert_eq!(stored(&client).await, []);
     })
     .await;
 }
@@ -412,8 +475,12 @@ async fn between(listener: UnixListener, daemon: PathBuf, fault: &Cell<Option<Fa
     }
 }
 
-/// Serves `alpha` through [`between`].
-async fn exercise_fault(fault: Fault, scenario: impl AsyncFnOnce(Client, Probe, &dyn Fn())) {
+/// Serves `alpha` with these settings through [`between`].
+async fn exercise_fault(
+    settings: Settings,
+    fault: Fault,
+    scenario: impl AsyncFnOnce(Client, Probe, &dyn Fn()),
+) {
     let dir = tempfile::tempdir().unwrap();
     with_daemon(dir.path(), async |client| {
         client.set_requester("alpha", true).await.unwrap();
@@ -423,7 +490,7 @@ async fn exercise_fault(fault: Fault, scenario: impl AsyncFnOnce(Client, Probe, 
         let daemon = nunchi_core::socket_path(dir.path());
         tokio::select! {
             () = between(listener, daemon, &fault) => {}
-            () = exercise(Client::new(path), POLICY, async |p| {
+            () = exercise_with(Client::new(path), settings, async |p| {
                 scenario(client, p, &|| fault.set(None)).await;
             }) => {}
         }
@@ -440,7 +507,7 @@ async fn unavailable(request: reqwest::RequestBuilder) {
 
 #[tokio::test]
 async fn an_older_daemon_takes_no_requests_but_still_serves_the_inbox() {
-    exercise_fault(Fault::Unknown, async |client, p, _| {
+    exercise_fault(rest(POLICY), Fault::Unknown, async |client, p, _| {
         let id = "00000000-0000-7000-8000-000000000000";
         unavailable(p.file(&body("1"))).await;
         for path in [REQUESTS, &format!("{REQUESTS}/{id}")] {
@@ -465,8 +532,32 @@ async fn an_older_daemon_takes_no_requests_but_still_serves_the_inbox() {
 }
 
 #[tokio::test]
+async fn an_older_daemon_makes_only_the_request_tools_fail() {
+    exercise_fault(mcp::settings(), Fault::Unknown, async |client, p, _| {
+        let id = "00000000-0000-7000-8000-000000000000";
+        let front_end = mcp::settings().front_end;
+        for ask in [Ask::File(body("1")), Ask::List, Ask::Get(id.into())] {
+            let (_, refused) = p.ask(front_end, ask).await.unwrap_err();
+            assert_eq!(refused["error"], "daemon_unavailable");
+        }
+        let task = client.ask("alpha", "work").await.unwrap();
+        let listed = p.tool("list_tasks", json!({})).await.unwrap();
+        assert_eq!(listed["tasks"][0]["id"], task.id);
+        let id = json!({"task_id":task.id});
+        let claimed = p.tool("claim_task", id.clone()).await.unwrap();
+        assert_eq!(claimed["task"], "work");
+        let mut reply = json!({"text":"ok","final":true,"idempotency_key":"1"});
+        reply["task_id"] = json!(task.id);
+        reply["lease"] = claimed["lease"].clone();
+        let replied = p.tool("reply_task", reply).await.unwrap();
+        assert_eq!(replied["state"], "completed");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_request_whose_reply_was_lost_is_filed_once_when_sent_again() {
-    exercise_fault(Fault::Lost, async |client, p, mend| {
+    exercise_fault(rest(POLICY), Fault::Lost, async |client, p, mend| {
         unavailable(p.file(&body("1"))).await;
         mend();
         let filed = accepted(p.file(&body("1"))).await;
@@ -511,4 +602,49 @@ async fn logs_name_the_route_and_nothing_of_the_request() {
             r#"INFO inbox requests refused path="/v1/requests/{id}" status=401 count=1"#,
         ]
     );
+}
+
+#[tokio::test]
+async fn a_full_list_is_a_small_tool_result() {
+    let dir = tempfile::tempdir().unwrap();
+    with_daemon(dir.path(), async |client| {
+        let db = rusqlite::Connection::open(nunchi_core::ledger_path(dir.path())).unwrap();
+        for n in 0..41 {
+            db.execute(
+                "INSERT INTO agent_requests(id,requester,recipient,text,nonce,idempotency_key,
+                     state,created_ms,expires_ms,decided_ms,cleaned)
+                 VALUES (?1,'alpha','beta','old','n',?1,'declined',?2,9,1,0)",
+                (format!("00000000-0000-7000-8000-{n:012}"), 1),
+            )
+            .unwrap();
+        }
+        exercise_with(client, mcp::settings(), async |p| {
+            let list = p.text("list_requests", json!({})).await.unwrap();
+            assert!(list.encode_utf16().count() < 10_000);
+            let list: Value = serde_json::from_str(&list).unwrap();
+            assert_eq!(list["requests"].as_array().unwrap().len(), 40);
+            assert_eq!(list["more"], true);
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn logs_say_nothing_of_a_request_filed_over_mcp() {
+    let logs = logs::Logs::capture();
+    exercise_requests(mcp::settings(), "alpha", async |client, p| {
+        let filed = p.tool("request_task", body("private-key")).await.unwrap();
+        let task = deliver(&client).await;
+        answer(&client, "beta", &task, "private-answer").await;
+        let id = json!({"request_id":filed["id"]});
+        let done = p.tool("get_request", id).await.unwrap();
+        assert_eq!(done["answer"], "private-answer");
+        let mut other = body("private-key");
+        other["from"] = json!("private-sender");
+        p.tool("request_task", other).await.unwrap_err();
+    })
+    .await;
+    let line = r#"INFO inbox request method="POST" path="/duet/mcp" status=200"#;
+    assert_eq!(logs.take(), [line; 3]);
 }

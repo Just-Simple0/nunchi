@@ -116,7 +116,7 @@ fn routes() -> [Route; 3] {
         Route {
             settings: mcp::settings(),
             path: mcp::PATH,
-            body_limit: POLICY.reply_body_limit() + 8192,
+            body_limit: 256 * 1024 + 8192,
             invalid: 400,
         },
     ]

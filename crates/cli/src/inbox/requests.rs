@@ -110,11 +110,15 @@ impl Refused {
         if status == StatusCode::PAYLOAD_TOO_LARGE {
             return Refusal::TooLong.into();
         }
-        Self::new(
+        Self::invalid(
             status,
-            "invalid_request",
             "send a JSON object with exactly the strings `to`, `text` and `idempotency_key`",
         )
+    }
+
+    /// Input of the wrong shape. The text says what to send, and nothing of what came.
+    pub(super) fn invalid(status: StatusCode, expected: &'static str) -> Self {
+        Self::new(status, "invalid_request", expected)
     }
 }
 
