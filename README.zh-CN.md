@@ -69,10 +69,10 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 如果没有显示 `backup ok`，请到此为止，不要更新。该命令不会覆盖已有的备份。如果 `ledger-before-0.3.0.db` 已经存在，请保留它：0.3.0 一旦启动过，它就是唯一的回退途径。只有在 0.3.0 尚未启动过时才重新备份：先把之前的文件移到安全的地方，再重新运行命令。
 
-如需回到原来的版本，请按照[发布检查清单](docs/release-checklist.md#예전-버전으로-되돌리기)（韩语）操作。简要步骤：
+如需回到原来的版本，请按照[发布检查清单](docs/release-checklist.md#예전-버전으로-되돌리기)（韩语）操作。如果某一步的结果与说明不符，不要启动任何程序，转到该文档的[放弃回退](docs/release-checklist.md#그만두기)部分。简要步骤：
 
 1. 记下当前开放的公开地址并将其关闭，然后停止守护进程和服务（使用自动启动时，运行 `nunchi service uninstall`）。
-2. 在数据文件夹中运行 `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`。只有先显示 `ok`、再显示 `7` 或更小的数字，并且 `ls -l` 显示的日期正是你想回到的时间，才能继续。
+2. 在数据文件夹中运行 `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`。只有先显示 `ok`、再显示 0.2.0 对应的 `7`（0.1.0 的数字更小），并且 `ls -l` 显示的日期正是你想回到的时间，才能继续。
 3. 把 `ledger.db`、`ledger.db-wal` 和 `ledger.db-shm` 移出该文件夹，将备份复制为 `ledger.db`，用 `NUNCHI_VERSION` 安装原来的版本，并按以前的方式启动。
 4. 用 `nunchi --version` 和 `nunchi ask --wait echo "hello"` 检查，并从助手中删除为请求功能添加的说明。然后只重新打开之前开放的公开地址，并试一个无害的任务。
 

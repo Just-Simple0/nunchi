@@ -69,10 +69,10 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 `backup ok` と表示されなければ、そこで止めてアップデートしないでください。既存のバックアップは上書きしません。`ledger-before-0.3.0.db` がすでにある場合は、そのまま残してください。0.3.0 を一度でも起動した後は、それが元に戻す唯一の手段です。新しく作るのは、0.3.0 をまだ起動していないときだけにしてください。その場合は以前のファイルを安全な場所へ移してから再実行します。
 
-使っていたバージョンに戻すには、[リリースチェックリスト](docs/release-checklist.md#예전-버전으로-되돌리기)（韓国語）に従ってください。要点は次のとおりです。
+使っていたバージョンに戻すには、[リリースチェックリスト](docs/release-checklist.md#예전-버전으로-되돌리기)（韓国語）に従ってください。書かれたとおりに進まない手順があれば、何も起動せず、同じ文書の[中止の手順](docs/release-checklist.md#그만두기)に進んでください。要点は次のとおりです。
 
 1. 開いている公開 URL を控えてから閉じ、デーモンとサーバーを停止します（自動起動を使っている場合は `nunchi service uninstall` を実行）。
-2. データフォルダーで `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'` を実行します。`ok` に続いて `7` 以下の数字が表示され、`ls -l` の日付が戻したい時点のものである場合だけ先へ進んでください。
+2. データフォルダーで `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'` を実行します。`ok` に続いて 0.2.0 の番号である `7` が表示され（0.1.0 はそれより小さい数字です）、`ls -l` の日付が戻したい時点のものである場合だけ先へ進んでください。
 3. `ledger.db`、`ledger.db-wal`、`ledger.db-shm` をフォルダーの外へ移し、バックアップを `ledger.db` にコピーしてから、`NUNCHI_VERSION` で使っていたバージョンをインストールし、以前と同じ方法で起動します。
 4. `nunchi --version` と `nunchi ask --wait echo "hello"` で確認し、アシスタントに追加した依頼用の指示を外します。その後、以前開いていた公開 URL だけを開き直し、害のないタスクを 1 つ試してください。
 

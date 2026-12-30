@@ -179,7 +179,7 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 
 | 메서드·경로 | 용도 | 응답(200) |
 |---|---|---|
-| `POST /v1/requests` | 부탁 남기기. JSON 객체에 `to`, `text`, `idempotency_key` 문자열만 | `{id, to, state, created_at, expires_at, next}` |
+| `POST /v1/requests` | 부탁 남기기. JSON 객체에 `to`, `text`, `idempotency_key` 문자열만 | `{id, to, state, created_at, expires_at}`. `pending`이면 `next`, 같은 키로 다시 보냈을 때 `completed`나 `failed`면 `truncated`, `answer` |
 | `GET /v1/requests` | 내가 남긴 부탁 목록. 새것부터 최대 40개, 글과 답은 빼고 | `{recipients, remaining_open, more, requests}` |
 | `GET /v1/requests/{id}` | 부탁 하나의 상태와 답 | `{id, to, state, created_at, expires_at}`. `completed`나 `failed`면 `truncated`, `answer`, `pending`이면 `next` |
 

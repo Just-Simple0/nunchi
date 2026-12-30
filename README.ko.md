@@ -69,10 +69,10 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 `backup ok`가 나오지 않으면 멈추고 업데이트하지 마. 이미 있는 백업은 덮어쓰지 않아. `ledger-before-0.3.0.db`가 이미 있으면 그대로 둬. 0.3.0을 한 번이라도 켰다면 되돌릴 방법은 그 파일뿐이야. 새로 만드는 건 0.3.0을 아직 켜지 않았을 때만 해. 그때는 예전 파일을 안전한 곳으로 옮기고 다시 실행해.
 
-쓰던 버전으로 되돌리려면 [배포 점검표](docs/release-checklist.md#예전-버전으로-되돌리기)를 따라 해. 줄이면 이래:
+쓰던 버전으로 되돌리려면 [배포 점검표](docs/release-checklist.md#예전-버전으로-되돌리기)를 따라 해. 한 단계라도 적힌 대로 되지 않으면 아무것도 켜지 말고 거기 있는 [그만두기](docs/release-checklist.md#그만두기)로 가. 줄이면 이래:
 
 1. 열려 있는 공개 주소를 적어 두고 닫은 다음, 데몬과 서버를 꺼(자동 실행을 쓴다면 `nunchi service uninstall`).
-2. 데이터 폴더에서 `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`를 실행해. `ok`와 `7` 이하의 숫자가 나오고 `ls -l`의 날짜가 네가 돌아가려는 때일 때만 계속해.
+2. 데이터 폴더에서 `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`를 실행해. `ok`와 0.2.0의 번호인 `7`이 나오고(0.1.0은 더 작아) `ls -l`의 날짜가 네가 돌아가려는 때일 때만 계속해.
 3. `ledger.db`, `ledger.db-wal`, `ledger.db-shm`을 폴더 밖으로 옮기고, 백업을 `ledger.db`로 복사한 뒤, `NUNCHI_VERSION`으로 쓰던 버전을 설치해 전에 켜던 방식대로 켜.
 4. `nunchi --version`과 `nunchi ask --wait echo "안녕"`으로 확인하고, 비서에게 더한 부탁 안내문을 빼. 그다음 전에 열려 있던 공개 주소만 다시 열고 해가 없는 일을 하나 맡겨 봐.
 

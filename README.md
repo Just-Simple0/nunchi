@@ -69,10 +69,10 @@ Attestation doesn't prove the code is safe. It only proves where and from which 
 
 If it does not print `backup ok`, stop and do not update. It never overwrites an earlier backup. If `ledger-before-0.3.0.db` is already there, keep it: once 0.3.0 has started, it is your only way back. Make a new one only while 0.3.0 has not been started yet: move the earlier file somewhere safe, then run the commands again.
 
-To go back to the version you had, follow the [release checklist](docs/release-checklist.md#예전-버전으로-되돌리기) (Korean). In short:
+To go back to the version you had, follow the [release checklist](docs/release-checklist.md#예전-버전으로-되돌리기) (Korean). If a step does not go as written, start nothing and follow [giving up](docs/release-checklist.md#그만두기) there. In short:
 
 1. Note which public URLs are open and close them, then stop the daemon and servers (with auto-start, run `nunchi service uninstall`).
-2. In your data folder, run `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`. Go on only if it prints `ok` and then `7` or lower, and `ls -l` shows the date you expect.
+2. In your data folder, run `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`. Go on only if it prints `ok` and then `7`, the number of 0.2.0 (0.1.0 has a lower one), and `ls -l` shows the date you expect.
 3. Move `ledger.db`, `ledger.db-wal` and `ledger.db-shm` out of the folder, copy the backup to `ledger.db`, install the version you had with `NUNCHI_VERSION`, and start it the way you did before.
 4. Check `nunchi --version` and `nunchi ask --wait echo "hello"`, and take the request instructions out of your assistants. Then reopen only the public URLs that were open before, and try one harmless task.
 
