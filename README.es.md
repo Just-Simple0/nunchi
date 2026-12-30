@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 No pide permisos de administrador ni modifica `~/.nunchi`. Si la carpeta de instalación no está en tu `PATH`, la añade en un bloque marcado con `# >>> nunchi >>>` en el archivo de inicio de tu shell (en zsh, `.zshrc` dentro de `ZDOTDIR` si esa variable está exportada y, si no, `~/.zshrc`; `~/.bash_profile`, `~/.bash_login` o `~/.profile` en bash); después abre una terminal nueva. En otros shells solo muestra la línea que debes añadir. Para que no edite archivos del shell, usa `NUNCHI_NO_MODIFY_PATH=1`. Indica las opciones antes de `sh`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.2.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 **Qué verifica y qué no:** El script cancela la instalación si el SHA-256 del archivo descargado no coincide con `SHA256SUMS` de la misma publicación. Eso detecta archivos dañados en tránsito, pero no una publicación comprometida en la que se hayan reemplazado ambos archivos, y tampoco verifica el propio script de instalación. Los archivos bajados con `curl` no llevan la marca de cuarentena de macOS, así que el sistema omite su comprobación inicial. Por eso importan la suma de verificación y la comprobación de procedencia que se explica a continuación.
@@ -42,20 +42,43 @@ gh auth login   # solo la primera vez
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.2.0   # cambia por la versión descargada
+  --source-ref refs/tags/v0.3.0   # cambia por la versión descargada
 ```
 
 Esta verificación no garantiza que el código sea seguro. Solo confirma dónde y desde qué commit se compiló el binario.
 
-**Actualizar:** 0.2.0 actualiza la base de datos del historial la primera vez que arranca el daemon, y a partir de entonces v0.1.0 ya no puede abrirla. Haz antes una copia de seguridad:
+**Actualizar:** 0.3.0 actualiza la base de datos del historial la primera vez que arranca su daemon, y a partir de entonces las versiones anteriores ya no pueden abrirla. Deja que terminen las tareas en curso y haz antes una copia de seguridad:
 
 ```bash
-home="${NUNCHI_HOME:-$HOME/.nunchi}"
-test -s "$home/ledger.db" && test ! -e "$home/ledger-v0.1.0.db" &&
-  sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'" && echo "backup ok"
+(
+  home="${NUNCHI_HOME:-$HOME/.nunchi}"
+  copy=ledger-before-0.3.0.db
+  if ! cd "$home" || [ ! -s ledger.db ]; then echo "backup failed: no ledger.db in $home"
+  elif [ "$(sqlite3 ledger.db 'PRAGMA user_version')" -gt 7 ]; then
+    echo "backup failed: 0.3.0 has already upgraded this ledger. Keep the backup you made before that"
+  elif [ -e "$copy" ]; then echo "backup failed: $copy already exists and was not changed"
+  elif : >| "$copy.part" && chmod 600 "$copy.part" &&
+    sqlite3 ledger.db ".backup '$copy.part'" &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA integrity_check')" = ok ] &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA user_version')" -le 7 ] &&
+    mv "$copy.part" "$copy"; then echo "backup ok"
+  else echo "backup failed: no usable copy was made"
+  fi
+)
 ```
 
-Si no aparece `backup ok`, detente y no actualices. Nunca sobrescribe una copia anterior. Reiniciar el daemon hace fallar las tareas en curso, excepto las que están en los inboxes oficiales de Pickle y Duet. Después, ejecuta de nuevo el comando de instalación. Si tu versión instalada es más reciente que la última publicación, el script no la reemplaza y te avisa. Para bajar de versión de todos modos, define `NUNCHI_VERSION`. Ten en cuenta que una versión anterior puede no abrir el historial escrito por una más nueva. Tras actualizar, reinicia cualquier demonio, servidor o cliente MCP iniciado en terminal. Si usas inicio automático con launchd, vuelve a ejecutar `nunchi service install <asistentes>` con todos los asistentes que usan una ruta oficial para cambiar al nuevo binario.
+Si no aparece `backup ok`, detente y no actualices. Nunca sobrescribe una copia anterior. Si `ledger-before-0.3.0.db` ya existe, consérvalo: una vez que 0.3.0 ha arrancado, es tu única forma de volver atrás. Haz una copia nueva solo si 0.3.0 todavía no ha arrancado: mueve el archivo anterior a un lugar seguro y vuelve a ejecutar los comandos.
+
+Para volver a la versión que tenías, sigue la [lista de publicación](docs/release-checklist.md#예전-버전으로-되돌리기) (en coreano). Si un paso no sale como está escrito, no arranques nada y sigue allí la parte [para abandonar](docs/release-checklist.md#그만두기). En resumen:
+
+1. Anota qué URL públicas están abiertas y ciérralas; luego detén el daemon y los servidores (con inicio automático, ejecuta `nunchi service uninstall`).
+2. En tu carpeta de datos, ejecuta `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`. Continúa solo si muestra `ok` y después `7`, el número de 0.2.0 (el de 0.1.0 es menor), y si `ls -l` muestra la fecha que esperas.
+3. Saca `ledger.db`, `ledger.db-wal` y `ledger.db-shm` de la carpeta, copia la copia de seguridad como `ledger.db`, instala con `NUNCHI_VERSION` la versión que tenías y arráncala como lo hacías antes.
+4. Comprueba `nunchi --version` y `nunchi ask --wait echo "hola"`, y quita de tus asistentes las instrucciones sobre peticiones. Después vuelve a abrir solo las URL públicas que estaban abiertas y prueba con una tarea inofensiva.
+
+Se pierde todo lo registrado después de la copia, y las tareas de inbox que estaban sin terminar pueden entregarse otra vez.
+
+Reiniciar el daemon hace fallar las tareas en curso, excepto las que están en los inboxes oficiales de Pickle y Duet. Después, ejecuta de nuevo el comando de instalación. Si tu versión instalada es más reciente que la última publicación, el script no la reemplaza y te avisa. Para bajar de versión de todos modos, define `NUNCHI_VERSION`. Ten en cuenta que una versión anterior puede no abrir el historial escrito por una más nueva. Tras actualizar, reinicia cualquier demonio, servidor o cliente MCP iniciado en terminal. Si usas inicio automático con launchd, vuelve a ejecutar `nunchi service install <asistentes>` con todos los asistentes que usan una ruta oficial para cambiar al nuevo binario.
 
 **Desinstalar:** Si usas inicio automático, cierra primero las URLs públicas y ejecuta `nunchi service uninstall` (con el mismo `NUNCHI_HOME` si definiste uno). Después ejecuta:
 
@@ -174,6 +197,19 @@ Novedades de 0.2.0 (entre comillas, las etiquetas de la interfaz en inglés):
 Las salas y el traspaso de respuestas solo están en el panel, no en la CLI ni en MCP.
 
 **Riesgo del modo automático:** las respuestas que no has leído se envían a la empresa del siguiente asistente, y este puede seguir instrucciones ocultas en ellas. nunchi marca la respuesta como texto ajeno, lo que reduce el riesgo pero no lo elimina.
+
+## Peticiones entre asistentes
+Novedad de 0.3.0: Pickle y Duet pueden pedir ayuda a otro asistente. La petición espera en **Requests**, dentro de `nunchi web`, donde ves quién pide a quién y el texto completo, y luego la entregas o la rechazas. No se envía nada antes de que la entregues, y entregarla no confirma ningún pago, mensaje, llamada, reserva ni borrado. Los cuatro asistentes pueden recibir peticiones; Dots y Muse todavía no pueden crearlas.
+
+Las peticiones están desactivadas hasta que las actives para cada asistente en el panel. Antes, actualiza a la vez el demonio y todos los `nunchi inbox serve`, porque un servidor antiguo no muestra quién la pidió. Después añade las instrucciones de [pickle-inbox.md](docs/providers/pickle-inbox.md) o [duet.md](docs/providers/duet.md). Cada asistente puede tener 3 peticiones en espera y crear 10 en 24 horas, de hasta 20 000 caracteres cada una. Una petición caduca a las 72 horas.
+
+**En qué puedes confiar:**
+- El token identifica la conexión, no la intención del modelo.
+- Otros programas que se ejecutan con tu usuario de macOS pueden acceder al socket del demonio.
+- Una petición entregada no se puede retirar, y el asistente que la pidió, y su empresa, pueden leer la respuesta antes que tú.
+- nunchi no envía ninguna notificación. Si el asistente no te avisa, verás la petición la próxima vez que abras el panel.
+
+Hasta ahora solo se ha probado con clientes locales en directorios temporales, no con un Pickle o un Duet reales.
 
 ## Inicio automático al iniciar sesión
 Registra el demonio y los servidores de rutas oficiales como LaunchAgents de macOS. Prepara primero cada asistente y crea `config.toml`; luego detén cualquier demonio o servidor abierto en terminal. Incluye solo los asistentes con ruta oficial; Muse corre dentro del demonio y no hace falta listarlo.

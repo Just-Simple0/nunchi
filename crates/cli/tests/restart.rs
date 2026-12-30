@@ -9,7 +9,11 @@ use std::time::Duration;
 use nunchi_core::Error;
 use nunchi_core::inbox::{Action, Outcome};
 use nunchi_core::ipc::Client;
-use nunchi_core::model::{HistoryQuery, TaskState};
+use nunchi_core::model::{HistoryQuery, TaskQuery, TaskState};
+use nunchi_core::relay::{Asked, Language, request_message};
+use nunchi_core::request::{
+    Decision, DecisionOutcome, Refusal, RequestAction, RequestOutcome, RequestQuery, RequestState,
+};
 use tokio::time::timeout;
 
 const BOUND: Duration = Duration::from_secs(60);
@@ -100,6 +104,124 @@ async fn killed_daemon_restarts_with_its_waiting_inbox_task_and_history() {
             client.inbox("pickle", claim).await.unwrap(),
             Outcome::Claimed { claims: 1, .. }
         ));
+    })
+    .await
+    .expect("the daemon stopped answering");
+}
+
+#[tokio::test]
+async fn requests_start_off_on_a_0_2_0_ledger_and_survive_kills_as_one_task_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let config = |agent| format!("[agents.{agent}]\ntransport='official'\npublic_host='x'\n");
+    std::fs::write(home.join("config.toml"), config("pickle") + &config("duet")).unwrap();
+    let client = Client::new(nunchi_core::socket_path(home));
+    let file = |key: &str| {
+        Action::Request(RequestAction::File {
+            to: "duet".into(),
+            text: "help me".into(),
+            idempotency_key: key.into(),
+        })
+    };
+    let rows = async || {
+        let query = RequestQuery::default();
+        client.agent_requests(query).await.unwrap().page.requests
+    };
+    timeout(BOUND * 3, async {
+        let daemon = Daemon::start(home);
+        let old = client.ask("pickle", "pick me up").await.unwrap();
+        drop(daemon);
+        // What 0.2.0 left behind: schema 8 only added these two tables.
+        rusqlite::Connection::open(nunchi_core::ledger_path(home))
+            .unwrap()
+            .execute_batch(
+                "DROP TABLE agent_requests; DROP TABLE request_senders; PRAGMA user_version=7;",
+            )
+            .unwrap();
+
+        let daemon = Daemon::start(home);
+        assert_eq!(client.status(&old.id).await.unwrap(), old);
+        assert!(matches!(
+            client.inbox("pickle", file("a")).await.unwrap(),
+            Outcome::Request(RequestOutcome::Refused(Refusal::Off))
+        ));
+        client.set_requester("pickle", true).await.unwrap();
+        for key in ["a", "b"] {
+            assert!(matches!(
+                client.inbox("pickle", file(key)).await.unwrap(),
+                Outcome::Request(RequestOutcome::Request(_))
+            ));
+        }
+        drop(daemon);
+
+        let mut daemon = Daemon::start(home);
+        let waiting = rows().await;
+        assert_eq!(waiting.len(), 2);
+        assert!(waiting.iter().all(|r| r.state == RequestState::Pending));
+        for (delivered, request) in waiting.iter().enumerate() {
+            let confirm = || Decision::Confirm {
+                language: Language::En,
+                shown: request_message(
+                    Language::En,
+                    Asked {
+                        requester: &request.requester,
+                        recipient: &request.recipient,
+                        text: &request.text,
+                        nonce: &request.nonce,
+                    },
+                ),
+            };
+            let outcome = client.decide_request(&request.id, confirm()).await.unwrap();
+            let DecisionOutcome::Delivered(id) = &outcome else {
+                panic!("{outcome:?}")
+            };
+            let task = client.status(id).await.unwrap();
+            drop(daemon);
+
+            daemon = Daemon::start(home);
+            assert_eq!(client.status(id).await.unwrap(), task);
+            assert_eq!(
+                client.decide_request(&request.id, confirm()).await.unwrap(),
+                outcome
+            );
+            let query = TaskQuery {
+                limit: 10,
+                ..Default::default()
+            };
+            assert_eq!(
+                client.tasks(query).await.unwrap().tasks.len(),
+                delivered + 2
+            );
+            // Nothing was added or lost, and only the delivered ones are no longer waiting.
+            let mut after: Vec<_> = rows().await.into_iter().map(|r| (r.id, r.state)).collect();
+            let mut expected: Vec<_> = waiting
+                .iter()
+                .enumerate()
+                .map(|(i, r)| match i <= delivered {
+                    true => (r.id.clone(), RequestState::Confirmed),
+                    false => (r.id.clone(), RequestState::Pending),
+                })
+                .collect();
+            after.sort_by(|a, b| a.0.cmp(&b.0));
+            expected.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(after, expected);
+            assert!(matches!(
+                client
+                    .inbox("duet", Action::Claim(id.clone()))
+                    .await
+                    .unwrap(),
+                Outcome::Claimed { claims: 1, .. }
+            ));
+        }
+        let requesters = client
+            .agent_requests(RequestQuery::default())
+            .await
+            .unwrap()
+            .requesters;
+        assert_eq!(
+            requesters,
+            [("duet".into(), false), ("pickle".into(), true)].into()
+        );
     })
     .await
     .expect("the daemon stopped answering");

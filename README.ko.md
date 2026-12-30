@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 관리자 권한을 쓰지 않고 `~/.nunchi`도 건드리지 않아. 설치 폴더가 `PATH`에 없으면 셸 시작 파일(zsh는 `ZDOTDIR`을 export했으면 그 안의 `.zshrc`, 아니면 `~/.zshrc`, bash는 `~/.bash_profile`, `~/.bash_login`, `~/.profile` 중 하나)에 `# >>> nunchi >>>` 표시가 붙은 블록을 넣으니 터미널을 새로 열어. 다른 셸이면 넣을 줄만 알려 줘. 셸 파일을 고치지 않게 하려면 `NUNCHI_NO_MODIFY_PATH=1`을 써. 버전, 폴더 같은 값은 `sh` 앞에 적어.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.2.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 **확인되는 것과 안 되는 것:** 스크립트는 받은 파일의 SHA-256이 릴리스의 `SHA256SUMS`와 다르면 설치하지 않아. 전송 중에 깨진 파일은 걸러 내지만, 체크섬도 같은 릴리스에서 받으니 누가 릴리스를 통째로 바꿔치기하면 막지 못해. 설치 스크립트 자체도 확인해 주지 않아. curl로 받은 파일에는 macOS의 격리(quarantine) 표시가 붙지 않아서, macOS가 처음 실행할 때 하는 검사도 거치지 않아. 그래서 체크섬과 아래의 출처 증명이 중요해.
@@ -42,20 +42,43 @@ gh auth login   # 처음 한 번만
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.2.0   # 받은 버전으로 바꿔
+  --source-ref refs/tags/v0.3.0   # 받은 버전으로 바꿔
 ```
 
 이 확인도 코드가 안전하다는 뜻은 아니야. 어디서 어떤 커밋으로 빌드했는지만 알려 줘.
 
-**업데이트:** 0.2.0은 데몬을 처음 켤 때 기록 데이터베이스를 올려서, 그 뒤에는 v0.1.0으로 열 수 없어. 먼저 백업해:
+**업데이트:** 0.3.0은 데몬을 처음 켤 때 기록 데이터베이스를 올려서, 그 뒤에는 예전 버전으로 열 수 없어. 진행 중인 작업을 끝낸 다음 먼저 백업해:
 
 ```bash
-home="${NUNCHI_HOME:-$HOME/.nunchi}"
-test -s "$home/ledger.db" && test ! -e "$home/ledger-v0.1.0.db" &&
-  sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'" && echo "backup ok"
+(
+  home="${NUNCHI_HOME:-$HOME/.nunchi}"
+  copy=ledger-before-0.3.0.db
+  if ! cd "$home" || [ ! -s ledger.db ]; then echo "backup failed: no ledger.db in $home"
+  elif [ "$(sqlite3 ledger.db 'PRAGMA user_version')" -gt 7 ]; then
+    echo "backup failed: 0.3.0 has already upgraded this ledger. Keep the backup you made before that"
+  elif [ -e "$copy" ]; then echo "backup failed: $copy already exists and was not changed"
+  elif : >| "$copy.part" && chmod 600 "$copy.part" &&
+    sqlite3 ledger.db ".backup '$copy.part'" &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA integrity_check')" = ok ] &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA user_version')" -le 7 ] &&
+    mv "$copy.part" "$copy"; then echo "backup ok"
+  else echo "backup failed: no usable copy was made"
+  fi
+)
 ```
 
-`backup ok`가 나오지 않으면 멈추고 업데이트하지 마. 이미 있는 백업은 덮어쓰지 않아. 데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나. 공식 Pickle과 Duet inbox에 있는 작업은 예외야. 그다음 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
+`backup ok`가 나오지 않으면 멈추고 업데이트하지 마. 이미 있는 백업은 덮어쓰지 않아. `ledger-before-0.3.0.db`가 이미 있으면 그대로 둬. 0.3.0을 한 번이라도 켰다면 되돌릴 방법은 그 파일뿐이야. 새로 만드는 건 0.3.0을 아직 켜지 않았을 때만 해. 그때는 예전 파일을 안전한 곳으로 옮기고 다시 실행해.
+
+쓰던 버전으로 되돌리려면 [배포 점검표](docs/release-checklist.md#예전-버전으로-되돌리기)를 따라 해. 한 단계라도 적힌 대로 되지 않으면 아무것도 켜지 말고 거기 있는 [그만두기](docs/release-checklist.md#그만두기)로 가. 줄이면 이래:
+
+1. 열려 있는 공개 주소를 적어 두고 닫은 다음, 데몬과 서버를 꺼(자동 실행을 쓴다면 `nunchi service uninstall`).
+2. 데이터 폴더에서 `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`를 실행해. `ok`와 0.2.0의 번호인 `7`이 나오고(0.1.0은 더 작아) `ls -l`의 날짜가 네가 돌아가려는 때일 때만 계속해.
+3. `ledger.db`, `ledger.db-wal`, `ledger.db-shm`을 폴더 밖으로 옮기고, 백업을 `ledger.db`로 복사한 뒤, `NUNCHI_VERSION`으로 쓰던 버전을 설치해 전에 켜던 방식대로 켜.
+4. `nunchi --version`과 `nunchi ask --wait echo "안녕"`으로 확인하고, 비서에게 더한 부탁 안내문을 빼. 그다음 전에 열려 있던 공개 주소만 다시 열고 해가 없는 일을 하나 맡겨 봐.
+
+백업 뒤에 기록한 것은 모두 사라지고, 백업할 때 끝나지 않았던 inbox 작업은 다시 넘어갈 수 있어.
+
+데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나. 공식 Pickle과 Duet inbox에 있는 작업은 예외야. 그다음 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
 
 **삭제:** 자동 실행을 쓴다면 공개 주소를 닫고 `nunchi service uninstall`부터 실행해(`NUNCHI_HOME`을 정해 썼다면 같은 값으로). 그다음 아래 명령을 실행해.
 
@@ -175,6 +198,19 @@ nunchi web
 방과 답 넘기기는 대시보드에서만 돼. CLI와 MCP에는 없어.
 
 **자동으로 넘기기의 위험:** 네가 읽지 않은 답이 다음 비서의 회사로 가고, 답에 숨은 지시를 다음 비서가 따를 수 있어. nunchi가 다른 비서의 글이라고 표시해서 위험을 줄이지만 없애지는 못해.
+
+## 비서끼리 부탁하기
+0.3.0에서 새로 들어갔어. Pickle과 Duet이 다른 비서에게 도움을 부탁할 수 있어. 부탁은 `nunchi web`의 **부탁** 메뉴에서 기다려. 누가 누구에게 부탁했는지와 글 전체를 보고 전달하거나 거절해. 네가 전달하기 전에는 아무것도 보내지 않아. 전달은 결제, 메시지 발송, 통화, 예약, 삭제에 동의하는 게 아니야. 받는 쪽은 네 비서 모두야. Dots와 Muse는 아직 부탁을 남기지 못해.
+
+처음에는 꺼져 있고, 대시보드에서 비서마다 켜. 켜기 전에 데몬과 모든 `nunchi inbox serve`를 함께 업데이트해. 옛 서버는 누가 부탁했는지 보여 주지 않아. 그다음 [pickle-inbox.md](docs/providers/pickle-inbox.md)나 [duet.md](docs/providers/duet.md)의 안내문을 더해. 비서마다 동시에 3건까지 기다리고, 24시간에 10건까지 남겨. 한 건은 2만 자까지고 72시간 뒤에 만료돼.
+
+**믿을 수 있는 범위:**
+- 토큰은 어느 연결인지만 알려 줘. 모델의 의도는 알려 주지 않아.
+- 같은 macOS 사용자로 실행되는 다른 프로그램도 데몬 소켓에 닿아.
+- 전달한 부탁은 되돌릴 수 없어. 답은 부탁한 비서와 그 회사가 너보다 먼저 볼 수 있어.
+- nunchi는 알림을 띄우지 않아. 비서가 말해 주지 않으면 대시보드를 열 때 알게 돼.
+
+지금까지는 임시 폴더에서 로컬 클라이언트로만 시험했어. 실제 Pickle이나 Duet으로는 아직이야.
 
 ## 로그인할 때 자동으로 켜기
 데몬과 공식 경로 서버를 macOS LaunchAgent로 등록해. 먼저 각 문서대로 비서를 준비하고 `config.toml`을 만들어. 터미널에서 켠 데몬과 서버는 꺼. 이름은 공식 경로를 쓰는 비서만 적어. Muse는 데몬 안에서 돌아서 적지 않아.

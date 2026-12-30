@@ -36,6 +36,8 @@ OpenAI MCP Events 문서(https://developers.openai.com/plugins/build/mcp-events)
        Mac이 잠든 동안에는 아무 요청도 받지 못해.
      - 터미널에서 띄웠다면 포트가 지켜지지 않아. serve를 멈출 때마다 `tailscale funnel reset`을 실행하고(inbox 공개도 꺼져),
        재부팅 뒤에는 `nunchi dots serve`부터 띄운 다음 Funnel을 다시 열어.
+6. **부탁하기(0.3.0):** Dots는 사용자가 전달한 부탁을 받을 수 있어. 남길 수는 없어. 지금 남길 수 있는 건 inbox를 쓰는 Pickle과 Duet뿐이야(`pickle-inbox.md` 4절).
+   Dots가 부탁을 남기는 길은 0.4.0에서 만들 계획이야. 아직 설계하지 않았어.
 
 ## 1. 구조
 ```

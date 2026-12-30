@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 脚本不需要管理员权限，也不会修改 `~/.nunchi`。如果安装目录不在 `PATH` 中，脚本会在 shell 启动文件（zsh：如果已导出 `ZDOTDIR` 变量，则为其中的 `.zshrc`，否则为 `~/.zshrc`；bash 为 `~/.bash_profile`、`~/.bash_login` 或 `~/.profile`）中添加一个以 `# >>> nunchi >>>` 标记的代码块，之后请打开新的终端。其他 shell 只会显示需要添加的那一行。如果不希望脚本修改 shell 文件，请设置 `NUNCHI_NO_MODIFY_PATH=1`。这些选项放在 `sh` 前面。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.2.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 **校验范围与局限：** 如果下载文件的 SHA-256 与同一发布中的 `SHA256SUMS` 不一致，脚本会拒绝安装。这能拦住传输损坏，但如果整个发布连同校验文件一起被篡改，脚本无法察觉，也不会校验安装脚本本身。通过 `curl` 下载的文件不会带有 macOS 的隔离（quarantine）标记，首次运行时系统不会做额外检查，因此校验和与下方的构建来源证明很重要。
@@ -42,20 +42,43 @@ gh auth login   # 仅首次需要
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.2.0   # 替换为实际下载的版本
+  --source-ref refs/tags/v0.3.0   # 替换为实际下载的版本
 ```
 
 这项验证不代表代码绝对安全，只说明二进制文件是在哪里、由哪个提交构建出来的。
 
-**更新：** 0.2.0 会在守护进程首次启动时升级历史数据库，之后 v0.1.0 将无法再打开它。请先备份：
+**更新：** 0.3.0 会在守护进程首次启动时升级历史数据库，之后旧版本将无法再打开它。请先让进行中的任务完成，然后备份：
 
 ```bash
-home="${NUNCHI_HOME:-$HOME/.nunchi}"
-test -s "$home/ledger.db" && test ! -e "$home/ledger-v0.1.0.db" &&
-  sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'" && echo "backup ok"
+(
+  home="${NUNCHI_HOME:-$HOME/.nunchi}"
+  copy=ledger-before-0.3.0.db
+  if ! cd "$home" || [ ! -s ledger.db ]; then echo "backup failed: no ledger.db in $home"
+  elif [ "$(sqlite3 ledger.db 'PRAGMA user_version')" -gt 7 ]; then
+    echo "backup failed: 0.3.0 has already upgraded this ledger. Keep the backup you made before that"
+  elif [ -e "$copy" ]; then echo "backup failed: $copy already exists and was not changed"
+  elif : >| "$copy.part" && chmod 600 "$copy.part" &&
+    sqlite3 ledger.db ".backup '$copy.part'" &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA integrity_check')" = ok ] &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA user_version')" -le 7 ] &&
+    mv "$copy.part" "$copy"; then echo "backup ok"
+  else echo "backup failed: no usable copy was made"
+  fi
+)
 ```
 
-如果没有显示 `backup ok`，请到此为止，不要更新。该命令不会覆盖已有的备份。重启守护进程会使进行中的任务失败，官方 Pickle 和 Duet inbox 中的任务除外。然后重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
+如果没有显示 `backup ok`，请到此为止，不要更新。该命令不会覆盖已有的备份。如果 `ledger-before-0.3.0.db` 已经存在，请保留它：0.3.0 一旦启动过，它就是唯一的回退途径。只有在 0.3.0 尚未启动过时才重新备份：先把之前的文件移到安全的地方，再重新运行命令。
+
+如需回到原来的版本，请按照[发布检查清单](docs/release-checklist.md#예전-버전으로-되돌리기)（韩语）操作。如果某一步的结果与说明不符，不要启动任何程序，转到该文档的[放弃回退](docs/release-checklist.md#그만두기)部分。简要步骤：
+
+1. 记下当前开放的公开地址并将其关闭，然后停止守护进程和服务（使用自动启动时，运行 `nunchi service uninstall`）。
+2. 在数据文件夹中运行 `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`。只有先显示 `ok`、再显示 0.2.0 对应的 `7`（0.1.0 的数字更小），并且 `ls -l` 显示的日期正是你想回到的时间，才能继续。
+3. 把 `ledger.db`、`ledger.db-wal` 和 `ledger.db-shm` 移出该文件夹，将备份复制为 `ledger.db`，用 `NUNCHI_VERSION` 安装原来的版本，并按以前的方式启动。
+4. 用 `nunchi --version` 和 `nunchi ask --wait echo "hello"` 检查，并从助手中删除为请求功能添加的说明。然后只重新打开之前开放的公开地址，并试一个无害的任务。
+
+备份之后的记录会全部丢失，备份时未完成的 inbox 任务可能会再次下发。
+
+重启守护进程会使进行中的任务失败，官方 Pickle 和 Duet inbox 中的任务除外。然后重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
 
 **卸载：** 如果开启了自动启动，先关闭公网地址再运行 `nunchi service uninstall`（如果指定过 `NUNCHI_HOME`，请使用相同的值）。然后执行：
 
@@ -174,6 +197,19 @@ nunchi web
 房间和回复转交只在网页控制台中提供，CLI 和 MCP 没有这些功能。
 
 **自动转交的风险：** 你还没读过的回复会发送给下一个助手所属的公司，下一个助手可能会照做回复中隐藏的指令。nunchi 会标明这是他人的文字，这能降低风险，但无法消除。
+
+## 助手之间的请托
+0.3.0 新增：Pickle 和 Duet 可以请另一个助手帮忙。请托会停在 `nunchi web` 的 **Requests** 菜单里，你能看到是谁向谁请托以及全文，然后选择转交或拒绝。在你转交之前什么都不会发出；转交并不代表同意任何付款、发送消息、通话、预订或删除。四个助手都可以接收请托；Dots 和 Muse 暂时还不能发起。
+
+请托功能默认关闭，需要在控制台中按助手逐个开启。开启前请同时更新守护进程和所有 `nunchi inbox serve`，旧版服务不会显示是谁发起的请托。然后添加 [pickle-inbox.md](docs/providers/pickle-inbox.md) 或 [duet.md](docs/providers/duet.md) 中的指示文字。每个助手最多同时有 3 条请托在等待，24 小时内最多发起 10 条，每条最多 20,000 字符，72 小时后过期。
+
+**可以信任到什么程度：**
+- 令牌只能说明是哪个连接，不能说明模型的意图。
+- 以同一 macOS 用户运行的其他程序也能访问守护进程的套接字。
+- 已转交的请托无法撤回；发起请托的助手及其公司可能比你先看到回复。
+- nunchi 不发送任何通知。如果助手没有告诉你，你要到下次打开控制台时才会看到。
+
+目前只在临时目录中用本地客户端测试过，还没有用真实的 Pickle 或 Duet 测试。
 
 ## 登录时自动启动
 将守护进程和官方通道服务注册为 macOS LaunchAgent。请先按各文档准备好助手并写好 `config.toml`，再停掉终端里手动运行的守护进程与服务。命令中只写使用官方通道的助手名称；Muse 运行在守护进程内部，不需要列出。
