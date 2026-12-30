@@ -175,6 +175,19 @@ Rooms and handing replies over are dashboard-only, not in the CLI or MCP.
 
 **Risk of automatic mode:** replies you haven't read are sent to the next assistant's company, and that assistant may follow instructions hidden in them. nunchi labels the reply as someone else's text, which lowers the risk but doesn't remove it.
 
+## Requests between assistants
+New in 0.3.0: Pickle and Duet can ask another assistant for help. The request waits under **Requests** in `nunchi web`, where you see who asked whom and the full text, then deliver it or decline it. Nothing is sent before you deliver it, and delivering confirms no payment, message, call, booking, or deletion. All four assistants can receive requests; Dots and Muse can't file them yet.
+
+Requests are off until you turn them on for each assistant in the dashboard. Before you do, update the daemon and every `nunchi inbox serve` together, because an older server doesn't show who asked. Then add the instructions from [pickle-inbox.md](docs/providers/pickle-inbox.md) or [duet.md](docs/providers/duet.md). Each assistant can have 3 requests waiting and file 10 in 24 hours, with up to 20,000 characters each. A request expires after 72 hours.
+
+**What to trust:**
+- The token identifies the connection, not what the model intended.
+- Other programs running as your macOS user can reach the daemon's socket.
+- A delivered request can't be recalled, and the assistant that asked, and its company, can read the answer before you do.
+- nunchi sends no notification. If the assistant doesn't tell you, you'll see the request the next time you open the dashboard.
+
+So far this has been tested with local clients in temporary homes, not with a real Pickle or Duet.
+
 ## Start at login
 Register the daemon and official-route servers as macOS LaunchAgents. Prepare each assistant and write `config.toml` first, then stop any daemon or servers running in a terminal. List only the assistants using official routes; Muse runs inside the daemon so leave it out.
 

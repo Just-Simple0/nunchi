@@ -175,6 +175,19 @@ Las salas y el traspaso de respuestas solo están en el panel, no en la CLI ni e
 
 **Riesgo del modo automático:** las respuestas que no has leído se envían a la empresa del siguiente asistente, y este puede seguir instrucciones ocultas en ellas. nunchi marca la respuesta como texto ajeno, lo que reduce el riesgo pero no lo elimina.
 
+## Peticiones entre asistentes
+Novedad de 0.3.0: Pickle y Duet pueden pedir ayuda a otro asistente. La petición espera en **Requests**, dentro de `nunchi web`, donde ves quién pide a quién y el texto completo, y luego la entregas o la rechazas. No se envía nada antes de que la entregues, y entregarla no confirma ningún pago, mensaje, llamada, reserva ni borrado. Los cuatro asistentes pueden recibir peticiones; Dots y Muse todavía no pueden crearlas.
+
+Las peticiones están desactivadas hasta que las actives para cada asistente en el panel. Antes, actualiza a la vez el demonio y todos los `nunchi inbox serve`, porque un servidor antiguo no muestra quién la pidió. Después añade las instrucciones de [pickle-inbox.md](docs/providers/pickle-inbox.md) o [duet.md](docs/providers/duet.md). Cada asistente puede tener 3 peticiones en espera y crear 10 en 24 horas, de hasta 20 000 caracteres cada una. Una petición caduca a las 72 horas.
+
+**En qué puedes confiar:**
+- El token identifica la conexión, no la intención del modelo.
+- Otros programas que se ejecutan con tu usuario de macOS pueden acceder al socket del demonio.
+- Una petición entregada no se puede retirar, y el asistente que la pidió, y su empresa, pueden leer la respuesta antes que tú.
+- nunchi no envía ninguna notificación. Si el asistente no te avisa, verás la petición la próxima vez que abras el panel.
+
+Hasta ahora solo se ha probado con clientes locales en directorios temporales, no con un Pickle o un Duet reales.
+
 ## Inicio automático al iniciar sesión
 Registra el demonio y los servidores de rutas oficiales como LaunchAgents de macOS. Prepara primero cada asistente y crea `config.toml`; luego detén cualquier demonio o servidor abierto en terminal. Incluye solo los asistentes con ruta oficial; Muse corre dentro del demonio y no hace falta listarlo.
 
