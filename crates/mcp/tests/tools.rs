@@ -15,6 +15,11 @@ use nunchi_core::model::{
 use nunchi_core::provider::{
     ApprovalRequest, EventSink, OutboundTask, Provider, ProviderError, ProviderEvent,
 };
+use nunchi_core::relay::{Asked, Language, request_message};
+use nunchi_core::request::{
+    AgentRequest, Decision, DecisionOutcome, RequestAction, RequestOutcome, RequestQuery,
+    RequestState,
+};
 use nunchi_mcp::NunchiMcp;
 use nunchi_providers::Echo;
 use nunchi_providers::inbox::Inbox;
@@ -131,7 +136,7 @@ impl Provider for Impostor {
 }
 
 struct Daemon {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     socket: PathBuf,
     shutdown: oneshot::Sender<()>,
     running: JoinHandle<nunchi_core::Result<()>>,
@@ -178,7 +183,7 @@ async fn start_daemon() -> Daemon {
     let (shutdown, signal) = oneshot::channel();
     let running = tokio::spawn(server.run(hub, async move { signal.await.unwrap() }));
     Daemon {
-        _dir: dir,
+        dir,
         socket,
         shutdown,
         running,
@@ -335,6 +340,138 @@ async fn six_tools_delegate_to_echo_through_the_daemon() {
     })
     .await
     .expect("MCP scenario timed out");
+    daemon.stop().await;
+}
+
+/// Files a request as `claimed` and returns it as the owner sees it.
+async fn file_request(client: &Client, text: &str) -> AgentRequest {
+    let file = RequestAction::File {
+        to: "echo".into(),
+        text: text.into(),
+        idempotency_key: text.into(),
+    };
+    let outcome = client.inbox("claimed", Action::Request(file)).await;
+    let Ok(Outcome::Request(RequestOutcome::Request(filed))) = outcome else {
+        panic!("filing a request failed")
+    };
+    owner_view(client, filed.id).await
+}
+
+async fn owner_view(client: &Client, id: String) -> AgentRequest {
+    let query = RequestQuery {
+        id: Some(id),
+        state: None,
+    };
+    let mut page = client.agent_requests(query).await.unwrap().page;
+    page.requests.pop().unwrap()
+}
+
+/// Fails without printing the output, which would hold the request.
+fn assert_hidden(tool: &str, output: &str, request: &AgentRequest) {
+    for part in [&request.id, &request.nonce, &request.text] {
+        assert!(!output.contains(part.as_str()), "{tool} exposed a request");
+    }
+}
+
+/// The output without the id that was asked for and the fence's random nonce.
+fn without_id_and_nonce(output: &str, id: &str) -> String {
+    let output = output.replace(id, "<id>");
+    match output.split_once("nonce=\"") {
+        Some((_, after)) => output.replace(&after[..16], "<nonce>"),
+        None => output,
+    }
+}
+
+#[tokio::test]
+async fn requests_without_owner_delivery_are_hidden_from_every_tool() {
+    const UNKNOWN_ID: &str = "00000000-0000-4000-8000-000000000000";
+    let daemon = start_daemon().await;
+    timeout(LIMIT, async {
+        let client = Client::new(daemon.socket.clone());
+        let mcp = connect(client.clone()).await;
+        client.set_requester("claimed", true).await.unwrap();
+
+        // Reading the daemon's ledger as of the deadline expires the only waiting request.
+        let expired = file_request(&client, "zq-expired").await;
+        Ledger::open(&nunchi_core::ledger_path(daemon.dir.path()))
+            .unwrap()
+            .agent_requests(&RequestQuery::default(), expired.expires_ms)
+            .unwrap();
+        let declined = file_request(&client, "zq-declined").await;
+        client
+            .decide_request(&declined.id, Decision::Decline)
+            .await
+            .unwrap();
+        let turned_off = file_request(&client, "zq-turned-off").await;
+        client.set_requester("claimed", false).await.unwrap();
+        client.set_requester("claimed", true).await.unwrap();
+        let pending = file_request(&client, "zq-pending").await;
+
+        let (error, sent) = call(
+            &mcp,
+            "send_task",
+            json!({"agent": "echo", "prompt": "ordinary", "wait_secs": WAIT}),
+        )
+        .await;
+        assert!(!error, "send_task failed");
+        let mut outputs = vec![("send_task", sent)];
+        for tool in ["list_agents", "list_approvals", "get_history"] {
+            let (error, output) = call(&mcp, tool, json!({})).await;
+            assert!(!error, "{tool} failed");
+            outputs.push((tool, output));
+        }
+
+        for (request, state) in [
+            (&expired, RequestState::Expired),
+            (&declined, RequestState::Declined),
+            (&turned_off, RequestState::Declined),
+            (&pending, RequestState::Pending),
+        ] {
+            let now = owner_view(&client, request.id.clone()).await;
+            assert_eq!(now.state, state);
+            for (tool, output) in &outputs {
+                assert_hidden(tool, output, request);
+            }
+            // A term under three characters is searched another way than a longer one.
+            for term in [request.text.as_str(), "zq"] {
+                let (error, output) = call(&mcp, "get_history", json!({"search": term})).await;
+                assert!(!error && output == "no events", "search found a request");
+            }
+            for tool in ["get_status", "get_result"] {
+                let (error, asked) = call(&mcp, tool, json!({"task_id": request.id})).await;
+                let (_, unknown) = call(&mcp, tool, json!({"task_id": UNKNOWN_ID})).await;
+                let asked_without_id = without_id_and_nonce(&asked, &request.id);
+                assert_hidden(tool, &asked_without_id, request);
+                assert!(
+                    error && asked_without_id == without_id_and_nonce(&unknown, UNKNOWN_ID),
+                    "{tool} tells a request's id from an unknown one"
+                );
+            }
+        }
+
+        // The control: the same search finds a request once the owner delivers it.
+        let delivered = file_request(&client, "zq-delivered").await;
+        let language = Language::En;
+        let shown = request_message(
+            language,
+            Asked {
+                requester: &delivered.requester,
+                recipient: &delivered.recipient,
+                text: &delivered.text,
+                nonce: &delivered.nonce,
+            },
+        );
+        let confirm = Decision::Confirm { language, shown };
+        let outcome = client.decide_request(&delivered.id, confirm).await.unwrap();
+        assert!(matches!(outcome, DecisionOutcome::Delivered(_)));
+        for args in [json!({"search": delivered.text}), json!({})] {
+            let (error, history) = call(&mcp, "get_history", args).await;
+            assert!(!error && history.contains(&delivered.text));
+        }
+        mcp.cancel().await.unwrap();
+    })
+    .await
+    .expect("request visibility scenario timed out");
     daemon.stop().await;
 }
 
