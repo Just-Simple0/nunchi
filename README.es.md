@@ -26,12 +26,11 @@ Una sala, varios asistentes. La conversación de la imagen son datos de ejemplo.
 ## Cómo funciona
 
 ```mermaid
-flowchart LR
+flowchart TD
   you["Terminal, panel<br>o cliente MCP"] -->|tarea| hub["Daemon de nunchi<br>en tu Mac"]
   hub -->|tarea| assistants["Pickle, Muse<br>Dots, Duet"]
   assistants -->|respuesta| hub
   hub --- history[("Historial local")]
-  assistants -.- approvals["Las aprobaciones se dan<br>en la app de cada asistente"]
 ```
 
 ## Antes de empezar

@@ -26,12 +26,11 @@ One room, several assistants. The conversation shown is sample data.
 ## How it works
 
 ```mermaid
-flowchart LR
+flowchart TD
   you["Terminal, dashboard<br>or MCP client"] -->|task| hub["nunchi daemon<br>on your Mac"]
   hub -->|task| assistants["Pickle, Muse<br>Dots, Duet"]
   assistants -->|reply| hub
   hub --- history[("Local history")]
-  assistants -.- approvals["Approvals stay in<br>each assistant app"]
 ```
 
 ## Before you start

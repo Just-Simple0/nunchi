@@ -26,12 +26,11 @@ nunchi는 독립 프로젝트야. 이 비서들을 만든 곳과 제휴하지 �
 ## 이렇게 움직여
 
 ```mermaid
-flowchart LR
+flowchart TD
   you["터미널, 대시보드<br>MCP 클라이언트"] -->|작업| hub["이 Mac의<br>nunchi 데몬"]
   hub -->|작업| assistants["Pickle, Muse<br>Dots, Duet"]
   assistants -->|답| hub
   hub --- history[("이 Mac의 기록")]
-  assistants -.- approvals["승인은 각 비서<br>앱에서 직접"]
 ```
 
 ## 먼저 알아 둘 것

@@ -26,12 +26,11 @@ nunchi は独立したプロジェクトです。これらのアシスタント�
 ## 仕組み
 
 ```mermaid
-flowchart LR
+flowchart TD
   you["ターミナル、ダッシュボード<br>MCP クライアント"] -->|タスク| hub["Mac 上の<br>nunchi デーモン"]
   hub -->|タスク| assistants["Pickle, Muse<br>Dots, Duet"]
   assistants -->|返信| hub
   hub --- history[("ローカル履歴")]
-  assistants -.- approvals["承認は各アシスタントの<br>アプリで本人が行う"]
 ```
 
 ## 始める前に

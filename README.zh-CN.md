@@ -26,12 +26,11 @@ nunchi 是独立项目，与这些助手的开发方没有关联，也未获得�
 ## 工作方式
 
 ```mermaid
-flowchart LR
+flowchart TD
   you["终端、控制台<br>或 MCP 客户端"] -->|任务| hub["你的 Mac 上的<br>nunchi 守护进程"]
   hub -->|任务| assistants["Pickle, Muse<br>Dots, Duet"]
   assistants -->|回复| hub
   hub --- history[("本地历史记录")]
-  assistants -.- approvals["审批由你在各助手<br>应用中完成"]
 ```
 
 ## 使用前须知
