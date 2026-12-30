@@ -4,13 +4,35 @@
 
 # nunchi
 
+[![CI](https://github.com/Just-Simple0/nunchi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Just-Simple0/nunchi/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Just-Simple0/nunchi)](https://github.com/Just-Simple0/nunchi/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/Just-Simple0/nunchi)](LICENSE)
+
 一个面向 macOS 的中心工具，用来把任务统一交给已在使用的 AI 助手并收回结果。支持 Pickle（pickle.com）、Meta 的 Muse、OpenAI 的 Dots 和 Anthropic 的 Claude Duet。
 可以通过终端、本地网页控制台，或 Claude Code 等 MCP 客户端操作。
 名字 nunchi（눈치）源自韩语，意思是安静地察言观色。
 nunchi 是独立项目，与这些助手的开发方没有关联，也未获得其认可。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dashboard-en-dark.png">
+  <img src="docs/assets/dashboard-en-light.png" alt="nunchi 控制台：在名为 Jeju trip 的房间里，dots 和 muse 已回复，pickle 仍在处理" width="800">
+</picture>
+
+在一个房间里把任务交给多个助手。图中的对话是示例数据。
+
 - **做什么：** 把任务发给各个助手，并将回复和进度记录在这台 Mac 的本地数据库中。
 - **不做什么：** 不自建 AI 助手，也不会替你回复付款、发送消息或通话等审批请求。审批必须由你本人在对应助手的官方应用中完成。
+
+## 工作方式
+
+```mermaid
+flowchart LR
+  you["终端、控制台<br>或 MCP 客户端"] -->|任务| hub["你的 Mac 上的<br>nunchi 守护进程"]
+  hub -->|任务| assistants["Pickle, Muse<br>Dots, Duet"]
+  assistants -->|回复| hub
+  hub --- history[("本地历史记录")]
+  assistants -.- approvals["审批由你在各助手<br>应用中完成"]
+```
 
 ## 使用前须知
 - **服务条款风险：** Muse 的非官方通道属于 Meta 条款禁止的自动化访问，可能导致账号受限或封禁。Pickle 的非官方通道同样违反其条款，且自 2026-12-19 起已封锁新登录。只有在愿意自行承担账号风险时再使用非官方通道。
@@ -29,64 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 
 脚本不需要管理员权限，也不会修改 `~/.nunchi`。如果安装目录不在 `PATH` 中，脚本会在 shell 启动文件（zsh：如果已导出 `ZDOTDIR` 变量，则为其中的 `.zshrc`，否则为 `~/.zshrc`；bash 为 `~/.bash_profile`、`~/.bash_login` 或 `~/.profile`）中添加一个以 `# >>> nunchi >>>` 标记的代码块，之后请打开新的终端。其他 shell 只会显示需要添加的那一行。如果不希望脚本修改 shell 文件，请设置 `NUNCHI_NO_MODIFY_PATH=1`。这些选项放在 `sh` 前面。
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
-```
-
-**校验范围与局限：** 如果下载文件的 SHA-256 与同一发布中的 `SHA256SUMS` 不一致，脚本会拒绝安装。这能拦住传输损坏，但如果整个发布连同校验文件一起被篡改，脚本无法察觉，也不会校验安装脚本本身。通过 `curl` 下载的文件不会带有 macOS 的隔离（quarantine）标记，首次运行时系统不会做额外检查，因此校验和与下方的构建来源证明很重要。
-
-若想确认压缩包确实由本仓库的发布工作流构建，请改用 [GitHub CLI](https://cli.github.com) 下载并验证后再手动解压。验证需要登录 GitHub。通过浏览器下载时，macOS 可能会以未签名为由阻止运行。Intel Mac 请把文件名中的 `aarch64` 改为 `x86_64`。
-
-```bash
-gh auth login   # 仅首次需要
-gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
-gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
-  --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.0   # 替换为实际下载的版本
-```
-
-这项验证不代表代码绝对安全，只说明二进制文件是在哪里、由哪个提交构建出来的。
-
-**更新：** 0.3.0 会在守护进程首次启动时升级历史数据库，之后旧版本将无法再打开它。请先让进行中的任务完成，然后备份：
-
-```bash
-(
-  home="${NUNCHI_HOME:-$HOME/.nunchi}"
-  copy=ledger-before-0.3.0.db
-  if ! cd "$home" || [ ! -s ledger.db ]; then echo "backup failed: no ledger.db in $home"
-  elif [ "$(sqlite3 ledger.db 'PRAGMA user_version')" -gt 7 ]; then
-    echo "backup failed: 0.3.0 has already upgraded this ledger. Keep the backup you made before that"
-  elif [ -e "$copy" ]; then echo "backup failed: $copy already exists and was not changed"
-  elif : >| "$copy.part" && chmod 600 "$copy.part" &&
-    sqlite3 ledger.db ".backup '$copy.part'" &&
-    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA integrity_check')" = ok ] &&
-    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA user_version')" -le 7 ] &&
-    mv "$copy.part" "$copy"; then echo "backup ok"
-  else echo "backup failed: no usable copy was made"
-  fi
-)
-```
-
-如果没有显示 `backup ok`，请到此为止，不要更新。该命令不会覆盖已有的备份。如果 `ledger-before-0.3.0.db` 已经存在，请保留它：0.3.0 一旦启动过，它就是唯一的回退途径。只有在 0.3.0 尚未启动过时才重新备份：先把之前的文件移到安全的地方，再重新运行命令。
-
-如需回到原来的版本，请按照[发布检查清单](docs/release-checklist.md#예전-버전으로-되돌리기)（韩语）操作。如果某一步的结果与说明不符，不要启动任何程序，转到该文档的[放弃回退](docs/release-checklist.md#그만두기)部分。简要步骤：
-
-1. 记下当前开放的公开地址并将其关闭，然后停止守护进程和服务（使用自动启动时，运行 `nunchi service uninstall`）。
-2. 在数据文件夹中运行 `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`。只有先显示 `ok`、再显示 0.2.0 对应的 `7`（0.1.0 的数字更小），并且 `ls -l` 显示的日期正是你想回到的时间，才能继续。
-3. 把 `ledger.db`、`ledger.db-wal` 和 `ledger.db-shm` 移出该文件夹，将备份复制为 `ledger.db`，用 `NUNCHI_VERSION` 安装原来的版本，并按以前的方式启动。
-4. 用 `nunchi --version` 和 `nunchi ask --wait echo "hello"` 检查，并从助手中删除为请求功能添加的说明。然后只重新打开之前开放的公开地址，并试一个无害的任务。
-
-备份之后的记录会全部丢失，备份时未完成的 inbox 任务可能会再次下发。
-
-重启守护进程会使进行中的任务失败，官方 Pickle 和 Duet inbox 中的任务除外。然后重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
-
-**卸载：** 如果开启了自动启动，先关闭公网地址再运行 `nunchi service uninstall`（如果指定过 `NUNCHI_HOME`，请使用相同的值）。然后执行：
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh -s -- --uninstall
-```
-
-该命令会删除二进制文件和脚本添加的 `PATH` 代码块。如果安装目录中还有其他文件，代码块会保留，脚本会说明如何手动删除。如果安装到了其他目录，请在 `sh` 前用 `NUNCHI_INSTALL_DIR` 指定该目录。配置、历史记录（`~/.nunchi`）和 Keychain 中的登录信息会保留。
+安装选项、下载校验、更新、回退和卸载见 [install.zh-CN.md](docs/install.zh-CN.md)。**更新到 0.3.0 之前请务必备份。** 更新后旧版本将无法打开历史记录。
 
 ### 从源码编译
 需要 Rust 1.89 或更高版本。已在 Apple Silicon Mac 上验证。
@@ -118,30 +83,7 @@ kill %1
 unset NUNCHI_HOME
 ```
 
-在脚本里可以根据退出码判断结果。`nunchi ask --wait` 和 `nunchi wait` 遵循同一套规则。
-
-| 退出码 | 含义 |
-|---|---|
-| 0 | 任务已完成 |
-| 1 | 任务失败，或发生守护进程未运行等错误 |
-| 2 | 命令用法错误 |
-| 3 | 未在等待时间（`--timeout`，默认 60 秒）内结束，包括在助手应用中等待你回复的任务 |
-
-遇到 1 或 3 时，任务可能已被接收。脚本重新派发前，务必先用 `nunchi status <任务 id>`（没有 id 时用 `nunchi history`）确认状态。
-
-### 避免重复派发同一任务
-派发时通过 `--idempotency-key` 指定请求标识，就能放心重试。在 MCP 的 `send_task` 中对应字段是 `idempotency_key`。
-
-```bash
-nunchi ask --wait --idempotency-key trip-0412 echo "你好"
-```
-
-- 用相同的键和相同的文本再次发给同一个助手时，不会重复发送，而是返回已有任务。失败的任务也会原样返回，真要重跑请换新键。即使通道已关闭，已有任务仍会返回。
-- 返回已有任务时，CLI 会在标准错误输出提示，MCP 会在响应的 `note` 中说明。这表示本次没有新发送请求，看到的是之前任务的当前状态。
-- 用同一个键提交不同文本会报错，且不发送任何内容。
-- 未被接收就被拒绝的请求（例如通道已关闭）不消耗该键，之后可以继续使用。
-- 键长度为 1 到 128 个不含空格的可打印 ASCII 字符。不同助手的键互不影响。键会原样写入账本，切勿放入密码等敏感信息。
-- 退出码与新任务一致：带 `--wait` 时按上表反映返回任务的状态，不带 `--wait` 时无论状态如何都返回 0。
+脚本使用的退出码和安全重试方法见 [usage.zh-CN.md](docs/usage.zh-CN.md)。
 
 ## 连接助手
 配置文件在 `~/.nunchi/config.toml`。文件不存在时只启用 `echo`。每个助手选择一条通道，修改配置后重启守护进程；官方通道还需要同时重启对应的 `serve` 服务。使用 `nunchi service` 时，重新运行相同的 `install` 命令即可。修改端口前请先看 [pickle-inbox.md](docs/providers/pickle-inbox.md)，切换到 Slack 前请先看 [slack.md](docs/providers/slack.md)。以下链接的详细文档均为韩语编写。
@@ -173,9 +115,7 @@ claude mcp add --scope user nunchi -- /path/to/nunchi mcp
 
 共提供 6 个工具：`list_agents`、`send_task`、`get_status`、`get_result`、`get_history`、`list_approvals`。刻意没有提供回复审批的工具。调用工具时守护进程必须处于运行状态。
 
-较长文本只返回前半部分：任务的指令、回复、失败原因各自上限为 20,000 字符，`get_history` 每条记录上限为 2,000 字符。截断后末尾会附带一行 `[truncated]`。要查看完整的回复或失败原因，可在终端执行 `nunchi status <任务 id>`；要连同完整指令一起查看，请打开网页控制台的任务详情页。`list_approvals` 默认返回 20 条、最多 100 条，待审批项排在前面。
-
-如果守护进程超出请求等待时间 8 秒以上仍未响应，工具调用会以错误结束。不过若 `send_task` 在超时前已成功接收任务，会返回任务 id 并提示不要重复发送。如果连任务 id 也没拿到，请用最初的 `idempotency_key` 重试。重新编译后若出现 `restart the daemon` 错误，请用同一编译产物重启守护进程。
+文本长度限制、超时和安全重试方法见 [usage.zh-CN.md](docs/usage.zh-CN.md#mcp-的限制与超时)。
 
 ## 网页控制台
 在守护进程运行时，于终端执行：
@@ -236,4 +176,5 @@ Keychain 条目通过 macOS 的 `/usr/bin/security` 创建和读取。只要 Key
 ## 更多信息
 - 方向与阶段规划：[plan.md](docs/plan.md)
 - 许可证：[MIT](LICENSE)。复用代码的来源说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-- 文档贡献：`README.md` 是基准文档，修改时请同步更新其余四种语言的 README。
+- 参与贡献：[CONTRIBUTING.md](CONTRIBUTING.md)（英文）
+- 报告安全问题：[SECURITY.md](SECURITY.md)（英文）

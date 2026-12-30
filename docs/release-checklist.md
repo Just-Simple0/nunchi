@@ -50,7 +50,7 @@ echo "audit exit $?"
      lsof -a -p "$(lsof -t "${NUNCHI_HOME:-$HOME/.nunchi}/daemon.lock")" -d txt -Fn | sed -n 's|^n\(.*/nunchi\)|\1|p'
      ```
    - **원장 스키마:** 스키마가 같으면 원장은 그대로 두고, 옛 바이너리 복사본으로 4번부터 다시 하면 되돌아가. 새 버전이 스키마를 올렸으면 옛 바이너리는 그 원장을 열지 못해서, 옛 바이너리와 올리기 전의 원장 복사본이 둘 다 필요해. `idempotency_key`가 들어간 빌드(#34)는 데몬이 처음 뜰 때 스키마를 3에서 4로, 방이 들어간 빌드(#95)는 5로, 답 넘기기가 들어간 빌드(#96)는 6으로, 자동으로 넘기기가 들어간 빌드(#97)는 7로, 비서끼리 부탁하기가 들어간 0.3.0(#106)은 8로 저절로 올려. 8은 부탁 표(`agent_requests`)와 부탁하는 비서별 스위치(`request_senders`)를 더해.
-   - **원장 복사:** 0.3.0으로 올릴 때는 [README](../README.ko.md#설치-스크립트)의 업데이트 안내에 있는 명령을 써. 검사까지 통과해야 `backup ok`가 나와. 다른 버전이면 `(umask 077; sqlite3 "$NUNCHI_HOME/ledger.db" ".backup '<원장 복사본>'")`로 복사하고(데몬이 떠 있어도 돼), `sqlite3 'file:<원장 복사본>?mode=ro&immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`이 `ok`와 지금 스키마 번호를 내는지 봐. 아니면 설치하지 마. 이때 복사본 경로에는 영문, 숫자, `/`, `.`, `_`, `-`만 써. `?`, `#`, `%`가 있으면 검사가 다른 파일을 볼 수 있어.
+   - **원장 복사:** 0.3.0으로 올릴 때는 [install.ko.md](install.ko.md#업데이트)의 업데이트 안내에 있는 명령을 써. 검사까지 통과해야 `backup ok`가 나와. 다른 버전이면 `(umask 077; sqlite3 "$NUNCHI_HOME/ledger.db" ".backup '<원장 복사본>'")`로 복사하고(데몬이 떠 있어도 돼), `sqlite3 'file:<원장 복사본>?mode=ro&immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`이 `ok`와 지금 스키마 번호를 내는지 봐. 아니면 설치하지 마. 이때 복사본 경로에는 영문, 숫자, `/`, `.`, `_`, `-`만 써. `?`, `#`, `%`가 있으면 검사가 다른 파일을 볼 수 있어.
    - 복사본에는 작업 내용이 그대로 들어 있으니 나만 읽을 수 있는 폴더(`chmod 700`)에 두고, 되돌릴 일이 없어지면 지워. 데몬을 다시 켜면 돌던 자동 넘기기는 멈추고 이어지지 않아.
 4. `cargo build --release --locked -p nunchi-cli`로 빌드하고, 저장소 루트에서 아래를 실행해. `ref`는 지금부터 돌아야 할 바이너리야. 빌드하지 않고 받은 파일이면 그 절대 경로를 넣어. 8번까지 이 터미널에서 이어서 해.
    ```bash

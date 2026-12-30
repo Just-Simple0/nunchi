@@ -4,13 +4,35 @@
 
 # nunchi
 
+[![CI](https://github.com/Just-Simple0/nunchi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Just-Simple0/nunchi/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Just-Simple0/nunchi)](https://github.com/Just-Simple0/nunchi/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/Just-Simple0/nunchi)](LICENSE)
+
 이미 쓰고 있는 AI 비서에게 한곳에서 일을 맡기고 결과를 받는 macOS용 허브야. Pickle(pickle.com), Meta의 Muse, OpenAI의 Dots, Anthropic의 Claude Duet에서 쓸 수 있어.
 터미널, 웹 대시보드, 그리고 Claude Code 같은 MCP 클라이언트에서 쓸 수 있어.
 이름인 nunchi(눈치)는 한국어로 분위기를 조용히 살피는 감각을 뜻해.
 nunchi는 독립 프로젝트야. 이 비서들을 만든 곳과 제휴하지 않았고, 보증이나 추천을 받은 것도 아니야.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dashboard-ko-dark.png">
+  <img src="docs/assets/dashboard-ko-light.png" alt="nunchi 대시보드. 제주 여행 방에서 dots와 muse가 답했고 pickle은 아직 작업 중이야" width="800">
+</picture>
+
+방 하나에서 여러 비서에게 맡겨. 화면 속 대화는 예시 데이터야.
+
 - **하는 일:** 비서에게 작업을 보내고, 답과 진행 상황을 이 Mac의 데이터베이스에 기록해.
 - **하지 않는 일:** 비서를 직접 만들지 않아. 결제나 발송 같은 승인에 대신 답하지도 않아. 승인은 비서 앱에서 네가 직접 해.
+
+## 이렇게 움직여
+
+```mermaid
+flowchart LR
+  you["터미널, 대시보드<br>MCP 클라이언트"] -->|작업| hub["이 Mac의<br>nunchi 데몬"]
+  hub -->|작업| assistants["Pickle, Muse<br>Dots, Duet"]
+  assistants -->|답| hub
+  hub --- history[("이 Mac의 기록")]
+  assistants -.- approvals["승인은 각 비서<br>앱에서 직접"]
+```
 
 ## 먼저 알아 둘 것
 - **약관 위험:** Muse의 비공개 경로는 Meta 약관이 금지하는 자동 접근에 해당해서 계정이 제한되거나 정지될 수 있어. Pickle의 비공개 경로도 약관이 금지하고, 2026-12-19부터 새 로그인이 막혀 있어. 본인 계정의 위험을 감수할 때만 써.
@@ -29,64 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 
 관리자 권한을 쓰지 않고 `~/.nunchi`도 건드리지 않아. 설치 폴더가 `PATH`에 없으면 셸 시작 파일(zsh는 `ZDOTDIR`을 export했으면 그 안의 `.zshrc`, 아니면 `~/.zshrc`, bash는 `~/.bash_profile`, `~/.bash_login`, `~/.profile` 중 하나)에 `# >>> nunchi >>>` 표시가 붙은 블록을 넣으니 터미널을 새로 열어. 다른 셸이면 넣을 줄만 알려 줘. 셸 파일을 고치지 않게 하려면 `NUNCHI_NO_MODIFY_PATH=1`을 써. 버전, 폴더 같은 값은 `sh` 앞에 적어.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
-```
-
-**확인되는 것과 안 되는 것:** 스크립트는 받은 파일의 SHA-256이 릴리스의 `SHA256SUMS`와 다르면 설치하지 않아. 전송 중에 깨진 파일은 걸러 내지만, 체크섬도 같은 릴리스에서 받으니 누가 릴리스를 통째로 바꿔치기하면 막지 못해. 설치 스크립트 자체도 확인해 주지 않아. curl로 받은 파일에는 macOS의 격리(quarantine) 표시가 붙지 않아서, macOS가 처음 실행할 때 하는 검사도 거치지 않아. 그래서 체크섬과 아래의 출처 증명이 중요해.
-
-파일이 이 저장소의 릴리스 워크플로에서 만들어졌는지까지 보려면 설치 스크립트 대신 [GitHub CLI](https://cli.github.com)로 받아 확인한 뒤 풀어서 써. GitHub에 로그인해야 확인할 수 있어. 브라우저로 받으면 macOS가 서명 없는 파일이라며 실행을 막을 수 있어. Intel Mac이면 파일 이름의 `aarch64`를 `x86_64`로 바꿔.
-
-```bash
-gh auth login   # 처음 한 번만
-gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
-gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
-  --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.0   # 받은 버전으로 바꿔
-```
-
-이 확인도 코드가 안전하다는 뜻은 아니야. 어디서 어떤 커밋으로 빌드했는지만 알려 줘.
-
-**업데이트:** 0.3.0은 데몬을 처음 켤 때 기록 데이터베이스를 올려서, 그 뒤에는 예전 버전으로 열 수 없어. 진행 중인 작업을 끝낸 다음 먼저 백업해:
-
-```bash
-(
-  home="${NUNCHI_HOME:-$HOME/.nunchi}"
-  copy=ledger-before-0.3.0.db
-  if ! cd "$home" || [ ! -s ledger.db ]; then echo "backup failed: no ledger.db in $home"
-  elif [ "$(sqlite3 ledger.db 'PRAGMA user_version')" -gt 7 ]; then
-    echo "backup failed: 0.3.0 has already upgraded this ledger. Keep the backup you made before that"
-  elif [ -e "$copy" ]; then echo "backup failed: $copy already exists and was not changed"
-  elif : >| "$copy.part" && chmod 600 "$copy.part" &&
-    sqlite3 ledger.db ".backup '$copy.part'" &&
-    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA integrity_check')" = ok ] &&
-    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA user_version')" -le 7 ] &&
-    mv "$copy.part" "$copy"; then echo "backup ok"
-  else echo "backup failed: no usable copy was made"
-  fi
-)
-```
-
-`backup ok`가 나오지 않으면 멈추고 업데이트하지 마. 이미 있는 백업은 덮어쓰지 않아. `ledger-before-0.3.0.db`가 이미 있으면 그대로 둬. 0.3.0을 한 번이라도 켰다면 되돌릴 방법은 그 파일뿐이야. 새로 만드는 건 0.3.0을 아직 켜지 않았을 때만 해. 그때는 예전 파일을 안전한 곳으로 옮기고 다시 실행해.
-
-쓰던 버전으로 되돌리려면 [배포 점검표](docs/release-checklist.md#예전-버전으로-되돌리기)를 따라 해. 한 단계라도 적힌 대로 되지 않으면 아무것도 켜지 말고 거기 있는 [그만두기](docs/release-checklist.md#그만두기)로 가. 줄이면 이래:
-
-1. 열려 있는 공개 주소를 적어 두고 닫은 다음, 데몬과 서버를 꺼(자동 실행을 쓴다면 `nunchi service uninstall`).
-2. 데이터 폴더에서 `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`를 실행해. `ok`와 0.2.0의 번호인 `7`이 나오고(0.1.0은 더 작아) `ls -l`의 날짜가 네가 돌아가려는 때일 때만 계속해.
-3. `ledger.db`, `ledger.db-wal`, `ledger.db-shm`을 폴더 밖으로 옮기고, 백업을 `ledger.db`로 복사한 뒤, `NUNCHI_VERSION`으로 쓰던 버전을 설치해 전에 켜던 방식대로 켜.
-4. `nunchi --version`과 `nunchi ask --wait echo "안녕"`으로 확인하고, 비서에게 더한 부탁 안내문을 빼. 그다음 전에 열려 있던 공개 주소만 다시 열고 해가 없는 일을 하나 맡겨 봐.
-
-백업 뒤에 기록한 것은 모두 사라지고, 백업할 때 끝나지 않았던 inbox 작업은 다시 넘어갈 수 있어.
-
-데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나. 공식 Pickle과 Duet inbox에 있는 작업은 예외야. 그다음 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
-
-**삭제:** 자동 실행을 쓴다면 공개 주소를 닫고 `nunchi service uninstall`부터 실행해(`NUNCHI_HOME`을 정해 썼다면 같은 값으로). 그다음 아래 명령을 실행해.
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh -s -- --uninstall
-```
-
-실행 파일과 스크립트가 넣은 `PATH` 블록을 지워. 설치 폴더에 다른 파일이 있으면 블록은 남기고 직접 지우는 방법을 알려 줘. 다른 폴더에 설치했다면 `sh` 앞에 `NUNCHI_INSTALL_DIR`로 그 폴더를 적어. 설정과 기록(`~/.nunchi`), Keychain의 로그인 값은 그대로 남아.
+설치 옵션, 받은 파일 확인, 업데이트, 되돌리기, 삭제는 [install.ko.md](docs/install.ko.md)에 있어. **0.3.0으로 업데이트하기 전에 꼭 백업해.** 그 뒤에는 예전 버전으로 기록을 열 수 없어.
 
 ### 직접 빌드
 Rust 1.89 이상이 필요해. Apple Silicon Mac에서 확인했어.
@@ -118,30 +83,7 @@ kill %1
 unset NUNCHI_HOME
 ```
 
-스크립트에서는 종료 코드로 결과를 구분해. `nunchi ask --wait`와 `nunchi wait`에 똑같이 적용돼.
-
-| 종료 코드 | 뜻 |
-|---|---|
-| 0 | 작업이 완료됐어 |
-| 1 | 작업이 실패했거나, 데몬이 꺼진 것 같은 오류가 났어 |
-| 2 | 명령을 잘못 썼어 |
-| 3 | 기다리는 시간(`--timeout`, 기본 60초) 안에 작업이 끝나지 않았어. 비서 앱에서 네 답을 기다리는 작업도 여기에 들어가 |
-
-1이나 3이 나오면 작업이 이미 접수됐을 수 있으니, 스크립트에서 다시 맡기기 전에 `nunchi status <작업 id>`로(id가 없으면 `nunchi history`로) 꼭 확인해.
-
-### 같은 일을 두 번 맡기지 않기
-맡길 때 `--idempotency-key`로 그 요청의 이름을 정해 두면 안심하고 다시 시도할 수 있어. MCP의 `send_task`에서는 `idempotency_key`야.
-
-```bash
-nunchi ask --wait --idempotency-key trip-0412 echo "안녕"
-```
-
-- 같은 비서에게 같은 키와 같은 글로 다시 맡기면 새로 보내지 않고 이미 있는 작업을 돌려줘. 실패한 작업도 그대로 돌려주니, 정말 다시 시키려면 새 키를 써. 경로가 꺼져 있어도 이미 있는 작업은 돌려줘.
-- 이미 있던 작업이면 터미널에서는 표준 오류에, MCP에서는 응답의 `note`에 알려. 이번에는 새로 보낸 게 없고, 함께 나오는 건 전에 맡긴 작업의 지금 상태라는 뜻이야.
-- 같은 키에 다른 글을 넣으면 오류가 나고 아무것도 보내지 않아.
-- 접수되지 않고 거절된 요청(예: 꺼진 경로)은 키를 쓰지 않은 걸로 쳐. 나중에 같은 키로 다시 맡길 수 있어.
-- 키는 1~128자이고, 공백 없는 ASCII 글자, 숫자, 기호만 돼. 같은 키라도 비서가 다르면 서로 영향이 없고, 원장에 그대로 남으니 비밀번호 같은 건 넣지 마.
-- 종료 코드는 새 작업과 같아. `--wait`가 있으면 돌려받은 작업의 상태를 위 표대로 알리고, 없으면 상태와 상관없이 0이야.
+스크립트에서 쓰는 종료 코드와 안전하게 다시 맡기는 법은 [usage.ko.md](docs/usage.ko.md)에 있어.
 
 ## 비서 연결하기
 설정은 `~/.nunchi/config.toml`에 써. 파일이 없으면 `echo`만 떠. 비서마다 경로를 하나 고르고, 설정을 바꾸면 데몬을 다시 시작해. 공식 경로는 그 비서의 서버(`serve`)도 함께 다시 시작해야 해. `nunchi service`로 켰다면 같은 `install` 명령을 다시 실행하면 돼. 포트를 바꿀 때는 [pickle-inbox.md](docs/providers/pickle-inbox.md)를, Slack으로 옮길 때는 [slack.md](docs/providers/slack.md)를 먼저 봐.
@@ -173,9 +115,7 @@ JSON 설정을 쓰는 클라이언트에는 이렇게 넣어.
 
 도구는 `list_agents`, `send_task`, `get_status`, `get_result`, `get_history`, `list_approvals` 6개야. 승인에 답하는 도구는 일부러 넣지 않았어. 도구를 부를 때 데몬이 떠 있어야 해.
 
-긴 글은 앞부분만 줘. 작업의 지시, 답, 실패 이유는 각각 2만 자까지, `get_history`의 기록은 하나에 2천 자까지야. 자른 글 뒤에는 `[truncated]` 줄이 붙어. 답과 실패 이유의 전체 글은 터미널에서 `nunchi status <작업 id>`로, 지시까지 보려면 웹 대시보드의 작업 상세에서 봐. `list_approvals`는 기본 20개, 최대 100개를 주고, 답을 기다리는 것부터 보여 줘.
-
-데몬이 요청한 대기 시간보다 8초 넘게 늦으면 도구 호출은 오류로 끝나. 다만 `send_task`가 작업을 접수시킨 뒤에 늦어지면 오류만 주지 않고, 작업 id와 다시 보내지 말라는 안내를 함께 줘. 작업 id도 받지 못했다면 처음에 쓴 `idempotency_key`로 다시 불러. 새로 빌드한 뒤 `restart the daemon`이라는 오류가 나오면 데몬도 같은 빌드로 다시 시작해.
+글자 수 제한, 대기 시간, 안전하게 다시 맡기는 법은 [usage.ko.md](docs/usage.ko.md#mcp의-제한과-대기-시간)에 있어.
 
 ## 웹 대시보드
 데몬이 떠 있을 때 터미널에서 실행해.
@@ -237,4 +177,5 @@ Keychain 항목은 macOS의 `/usr/bin/security`로 만들고 읽어. Keychain이
 ## 더 보기
 - 방향과 단계: [plan.md](docs/plan.md)
 - 라이선스: [MIT](LICENSE). 옮겨 온 코드의 출처는 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)에 있어.
-- 문서 기여: `README.md`가 기준 문서야. 내용을 바꿀 때는 나머지 네 언어 README도 함께 고쳐 줘.
+- 기여하기: [CONTRIBUTING.md](CONTRIBUTING.md)(영어)
+- 보안 문제 알리기: [SECURITY.md](SECURITY.md)(영어)
