@@ -50,18 +50,33 @@ Attestation doesn't prove the code is safe. It only proves where and from which 
 **Updating:** 0.3.0 upgrades the history database the first time its daemon starts, and older versions can't open it after that. Let tasks in progress finish, then back it up first:
 
 ```bash
-home="${NUNCHI_HOME:-$HOME/.nunchi}"
-backup="$home/ledger-before-0.3.0.db"
-if [ ! -s "$home/ledger.db" ]; then echo "backup failed: no ledger.db in $home"
-elif [ -e "$backup" ]; then echo "backup failed: $backup already exists and was not changed"
-elif sqlite3 "$home/ledger.db" ".backup '$backup.part'" && mv "$backup.part" "$backup"; then echo "backup ok"
-else echo "backup failed"
-fi
+(
+  home="${NUNCHI_HOME:-$HOME/.nunchi}"
+  copy=ledger-before-0.3.0.db
+  if ! cd "$home" || [ ! -s ledger.db ]; then echo "backup failed: no ledger.db in $home"
+  elif [ "$(sqlite3 ledger.db 'PRAGMA user_version')" -gt 7 ]; then
+    echo "backup failed: 0.3.0 has already upgraded this ledger. Keep the backup you made before that"
+  elif [ -e "$copy" ]; then echo "backup failed: $copy already exists and was not changed"
+  elif : >| "$copy.part" && chmod 600 "$copy.part" &&
+    sqlite3 ledger.db ".backup '$copy.part'" &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA integrity_check')" = ok ] &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA user_version')" -le 7 ] &&
+    mv "$copy.part" "$copy"; then echo "backup ok"
+  else echo "backup failed: no usable copy was made"
+  fi
+)
 ```
 
-If it does not print `backup ok`, stop and do not update. It never overwrites an earlier backup; if `ledger-before-0.3.0.db` is left over from an earlier try, rename it and run the commands again.
+If it does not print `backup ok`, stop and do not update. It never overwrites an earlier backup. If `ledger-before-0.3.0.db` is already there, keep it: once 0.3.0 has started, it is your only way back. Make a new one only while 0.3.0 has not been started yet: move the earlier file somewhere safe, then run the commands again.
 
-To go back, stop the daemon and servers (with auto-start, close your public URLs and run `nunchi service uninstall`), move `ledger.db`, `ledger.db-wal` and `ledger.db-shm` out of the folder, copy the backup to `ledger.db`, then install the version you had with `NUNCHI_VERSION` and start it again. Everything recorded after the backup is lost, and unfinished inbox tasks in it may be handed out again, so read step 3 of section 5 in the [release checklist](docs/release-checklist.md) (Korean) first.
+To go back to the version you had, follow the [release checklist](docs/release-checklist.md#예전-버전으로-되돌리기) (Korean). In short:
+
+1. Note which public URLs are open and close them, then stop the daemon and servers (with auto-start, run `nunchi service uninstall`).
+2. In your data folder, run `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`. Go on only if it prints `ok` and then `7` or lower, and `ls -l` shows the date you expect.
+3. Move `ledger.db`, `ledger.db-wal` and `ledger.db-shm` out of the folder, copy the backup to `ledger.db`, install the version you had with `NUNCHI_VERSION`, and start it the way you did before.
+4. Check `nunchi --version` and `nunchi ask --wait echo "hello"`, and take the request instructions out of your assistants. Then reopen only the public URLs that were open before, and try one harmless task.
+
+Everything recorded after the backup is lost, and unfinished inbox tasks in it may be handed out again.
 
 Restarting the daemon fails tasks in progress, except those in the official Pickle and Duet inboxes. Then run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
 

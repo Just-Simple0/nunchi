@@ -44,25 +44,82 @@ echo "audit exit $?"
 ## 5. 설치
 1. 진행 중인 작업이 없는지 봐. `nunchi web`의 작업 목록에서 "진행 중"과 "내 확인 필요"를 확인해. 데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나고 다시 보내지 않아. 공식 경로의 inbox 작업(Pickle, Duet)은 예외라서, 비서가 받기 전이든 받은 뒤든 재시작 때문에 실패하지 않아. 다만 기한은 계속 흘러서, 지나면 만료되거나 다시 대기로 돌아가.
 2. 디스크 여유를 확인해(`df -h`). 가득 차면 원장에 기록하지 못해. 2026-12-25에 시험용 빌드가 디스크를 채워 284MiB만 남은 적이 있어. 운영 Mac에서 빌드할 때는 20GB 이상 비워 둬.
-3. 지금 바이너리(`$NUNCHI_HOME/bin/nunchi`)를 따로 복사해 둬. 스키마가 같으면 문제가 생겼을 때 `<바이너리 복사본> service install <비서들>`로 되돌려. 새 버전이 원장 스키마를 올렸으면 옛 바이너리는 그 원장을 열지 못해. `idempotency_key`가 들어간 빌드(#34)는 데몬이 처음 뜰 때 스키마를 3에서 4로, 방이 들어간 빌드(#95)는 5로, 답 넘기기가 들어간 빌드(#96)는 6으로, 자동으로 넘기기가 들어간 빌드(#97)는 7로, 비서끼리 부탁하기가 들어간 0.3.0(#106)은 8로 저절로 올려. 8은 부탁 표(`agent_requests`)와 부탁하는 비서별 스위치(`request_senders`)를 더해. 데몬을 다시 켜면 돌던 자동 넘기기는 멈추고 이어지지 않아. 그러니 업데이트하기 전에 원장을 꼭 복사해 둬. 그 전 빌드로 되돌리려면 옛 바이너리와 올리기 전의 원장 복사본이 둘 다 필요해. 설치 전에 `(umask 077; sqlite3 "$NUNCHI_HOME/ledger.db" ".backup '<원장 복사본>'")`로 복사해 둬(데몬이 떠 있어도 돼). 복사본 경로에는 영문, 숫자, `/`, `.`, `_`, `-`만 써. `?`, `#`, `%`가 있으면 아래 검사가 다른 파일을 볼 수 있어. 복사본에는 작업 내용이 그대로 들어 있으니 나만 읽을 수 있는 폴더(`chmod 700`)에 두고, 되돌릴 일이 없어지면 지워. 원장을 되돌릴 때는 먼저 `nunchi route list`와 `$NUNCHI_HOME/route-block.*.json`을 확인해 꺼진 경로가 하나라도 있으면 사람의 확인 없이 경로가 열리니 되돌리지 마(올린 뒤에 생긴 작업 기록과 경로 차단은 복사본에 없어). `config.toml`에 옛 빌드가 모르는 설정이 없는지도 확인해. `nunchi service`로 띄운 데몬은 launchd `KeepAlive` 때문에 프로세스만 죽이면 곧바로 다시 뜨니, 사람이 먼저 공개한 Funnel 경로를 닫고(`tailscale funnel status`로 확인) `$NUNCHI_HOME/bin/nunchi service uninstall`로 데몬과 serve를 내려(터미널에서 직접 띄웠다면 그 프로세스를 종료). 멈춘 상태에서 먼저 `[ -s '<원장 복사본>' ] && sqlite3 'file:<원장 복사본>?mode=ro&immutable=1' 'PRAGMA integrity_check'`로 복사본을 확인해. `ok`가 아니면 여기서 멈추고 지금 원장을 그대로 둬. `ok`면 `(umask 077; mkdir "$NUNCHI_HOME/ledger-old" && for f in ledger.db ledger.db-wal ledger.db-shm; do [ ! -e "$NUNCHI_HOME/$f" ] || mv "$NUNCHI_HOME/$f" "$NUNCHI_HOME/ledger-old/" || exit 1; done)`으로 지금 원장과 WAL 파일을 지우지 말고 옮겨 둬. 실패하면 다음으로 넘어가지 마. 멈추는 사이에 꺼진 경로가 있을 수 있으니 `(cd "$NUNCHI_HOME" && sqlite3 'file:ledger-old/ledger.db?mode=rw' 'SELECT agent, transport FROM routes WHERE enabled = 0' && find . -maxdepth 1 -name 'route-block.*.json' && echo checked)`로 한 번 더 확인해. `checked` 한 줄만 나와야 해. 다른 줄이 있거나 `checked`가 없으면 되돌리지 말고, `(cd "$NUNCHI_HOME" && mv ledger-old/ledger.db* . && rmdir ledger-old)`로 원장을 제자리에 놓고 4번에서 빌드한 `target/release/nunchi service install <비서들>`로 다시 띄워(uninstall이 `$NUNCHI_HOME/bin/nunchi`를 지워). 되돌릴 거면, 백업할 때 끝나지 않았던 inbox 작업(Pickle, Duet)이 다시 대기 상태가 되어 비서에게 한 번 더 넘어갈 수 있으니 복원하기 전에 비서 쪽에서 이미 처리한 내역이 있는지 확인해. 있으면 그 작업은 다시 실행하지 말고 답만 보내라고 비서에게 먼저 말해 둬. 그다음 `(umask 077; cp '<원장 복사본>' "$NUNCHI_HOME/ledger.db" && chmod 600 "$NUNCHI_HOME/ledger.db")`로 복원한 뒤 `<바이너리 복사본> service install <비서들>`로 다시 설치해. 옮긴 원장(`ledger-old`)은 되돌린 결과를 확인한 뒤에 지워.
-4. `cargo build --release --locked -p nunchi-cli`로 빌드하고 `target/release/nunchi service install <비서들>`을 실행해. 설치된 비서를 모두 적어. 종료 코드가 0인지 봐. 0이 아니면 해시가 같아도 옛 프로세스가 돌고 있을 수 있어.
+3. 되돌릴 준비를 해. 설치하기 전에 끝내야 해.
+   - **바이너리:** 지금 쓰는 파일을 따로 복사해 둬. `nunchi service`로 띄웠으면 `$NUNCHI_HOME/bin/nunchi`야. 터미널에서 띄웠으면 데몬이 떠 있을 때 아래 명령으로 실제 경로를 확인해 적어 두고, 그 파일을 복사해.
+     ```bash
+     lsof -a -c nunchi -d txt -Fn | sed -n 's|^n\(.*/nunchi[^/]*\)$|\1|p' | sort -u
+     ```
+   - **원장 스키마:** 스키마가 같으면 원장은 그대로 두고, 옛 바이너리 복사본으로 4번부터 다시 하면 되돌아가. 새 버전이 스키마를 올렸으면 옛 바이너리는 그 원장을 열지 못해서, 옛 바이너리와 올리기 전의 원장 복사본이 둘 다 필요해. `idempotency_key`가 들어간 빌드(#34)는 데몬이 처음 뜰 때 스키마를 3에서 4로, 방이 들어간 빌드(#95)는 5로, 답 넘기기가 들어간 빌드(#96)는 6으로, 자동으로 넘기기가 들어간 빌드(#97)는 7로, 비서끼리 부탁하기가 들어간 0.3.0(#106)은 8로 저절로 올려. 8은 부탁 표(`agent_requests`)와 부탁하는 비서별 스위치(`request_senders`)를 더해.
+   - **원장 복사:** 0.3.0으로 올릴 때는 [README](../README.ko.md#설치-스크립트)의 업데이트 안내에 있는 명령을 써. 검사까지 통과해야 `backup ok`가 나와. 다른 버전이면 `(umask 077; sqlite3 "$NUNCHI_HOME/ledger.db" ".backup '<원장 복사본>'")`로 복사하고(데몬이 떠 있어도 돼), `sqlite3 'file:<원장 복사본>?mode=ro&immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`이 `ok`와 지금 스키마 번호를 내는지 봐. 아니면 설치하지 마. 이때 복사본 경로에는 영문, 숫자, `/`, `.`, `_`, `-`만 써. `?`, `#`, `%`가 있으면 검사가 다른 파일을 볼 수 있어.
+   - 복사본에는 작업 내용이 그대로 들어 있으니 나만 읽을 수 있는 폴더(`chmod 700`)에 두고, 되돌릴 일이 없어지면 지워. 데몬을 다시 켜면 돌던 자동 넘기기는 멈추고 이어지지 않아.
+4. `cargo build --release --locked -p nunchi-cli`로 빌드하고, 지금 띄운 방식 그대로 바꿔.
+   - **`nunchi service`:** `target/release/nunchi service install <비서들>`을 실행해. 설치된 비서를 모두 적어. 종료 코드가 0인지 봐. 0이 아니면 해시가 같아도 옛 프로세스가 돌고 있을 수 있어.
+   - **터미널:** 공개한 경로가 있으면 `tailscale funnel status`를 적어 두고 사람이 먼저 닫아. 데몬과 모든 serve를 끄고, 새 바이너리 하나를 같은 절대 경로로 불러 모두 다시 띄워(`<새 바이너리> daemon`, `<새 바이너리> inbox serve <비서>`, Dots는 `<새 바이너리> dots serve`). 닫은 경로는 8번까지 통과한 뒤에 사람이 다시 열어.
 5. 데몬과 CLI는 같은 빌드로 맞춰. IPC 프로토콜 번호가 다르면 모든 요청을 거절해. 번호가 같아도 옛 데몬은 새로 생긴 요청이나 필드를 거절할 수 있고, 나머지는 동작해서 빌드가 다른 걸 모르고 지나칠 수 있어. 그러니 7번의 해시로 확인해.
-6. `$NUNCHI_HOME/bin/nunchi service status`의 종료 코드가 0이고 모든 프로세스가 `answering=true`인지 봐.
-7. 설치된 파일의 해시가 빌드와 같은지 봐(`shasum -a 256 target/release/nunchi $NUNCHI_HOME/bin/nunchi`).
-8. `$NUNCHI_HOME/bin/nunchi ask --wait echo "확인"`을 실행해 왕복을 확인해. 출력에 `completed`가 있어야 해.
+6. 모든 프로세스가 응답하는지 봐.
+   - **`nunchi service`:** `$NUNCHI_HOME/bin/nunchi service status`의 종료 코드가 0이고, 데몬과 설치한 비서가 빠짐없이 나오고, 모두 `answering=true`여야 해.
+   - **터미널:** `service status`는 터미널에서 띄운 프로세스를 보지 않아. 설치한 서비스가 없으면 종료 코드 0으로 끝나지만 확인해 주는 건 없어. 대신 `<새 바이너리> agents`에 비서가 나오는지 보고, serve마다 `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/v1/ping`을 불러 봐(Duet은 `http://127.0.0.1:8788/duet/mcp`). 토큰 없이 불렀으니 `401`이면 응답하는 거야. Dots는 `<새 바이너리> dots subscriptions`가 오류 없이 끝나야 해.
+7. 돌고 있는 파일이 새 빌드인지 봐.
+   - **`nunchi service`:** 해시가 빌드와 같은지 봐(`shasum -a 256 target/release/nunchi $NUNCHI_HOME/bin/nunchi`).
+   - **터미널:** 3번의 `lsof` 명령에 새 바이너리의 경로만 나와야 해. 다른 경로가 있으면 아직 옛 파일로 도는 프로세스가 있어(`nunchi mcp`도 나오니 MCP 클라이언트도 다시 시작해). `shasum -a 256 target/release/nunchi <새 바이너리>`와 `<새 바이너리> --version`도 봐.
+8. `$NUNCHI_HOME/bin/nunchi ask --wait echo "확인"`을 실행해 왕복을 확인해(터미널이면 `<새 바이너리>`로). 출력에 `completed`가 있어야 해.
 
 ### 0.3.0(비서끼리 부탁하기)으로 올릴 때
 올린 뒤 부탁은 모든 비서에서 꺼져 있어. 순서대로 해. 앞 단계가 끝나기 전에는 부탁을 켜지 마.
 
-1. **올리기:** 위 1~3번대로 진행 중인 작업을 끝내고, 원장과 옛 바이너리를 따로 복사해. 원장 복사 명령은 [README](../README.ko.md#설치-스크립트)의 업데이트 안내에 있어. 그다음 4번처럼 비서를 모두 적은 `service install` 한 번으로 데몬과 모든 inbox serve를 함께 바꿔. 터미널에서 띄웠다면 데몬과 모든 `nunchi inbox serve`를 같은 빌드로 다시 시작해. 옛 서버는 누가 부탁했는지 보여 주지 않아.
-2. **확인:** 6번의 `service status`와 7번의 해시를 확인해. 둘 다 통과해야 다음으로 가.
+1. **올리기:** 위 1~4번대로 진행 중인 작업을 끝내고, 원장과 옛 바이너리를 복사하고, 띄운 방식에 맞춰 데몬과 모든 inbox serve를 함께 바꿔. 하나라도 옛 서버로 남으면 그 서버는 누가 부탁했는지 보여 주지 않아.
+2. **확인:** 위 6~8번을 띄운 방식에 맞는 쪽으로 확인해(`nunchi service`는 상태와 해시, 터미널은 경로·해시·버전과 serve 응답, 둘 다 echo 왕복). 모두 통과해야 다음으로 가.
 3. **안내문 더하기:** 부탁을 남길 비서의 지시문에 안내문을 더해([pickle-inbox.md](providers/pickle-inbox.md) 6절, [duet.md](providers/duet.md) 5절). Dots와 Muse는 아직 부탁을 남기지 못해.
 4. **한 비서만 켜기:** `nunchi web`의 **부탁** 메뉴에서 부탁하는 비서 하나만 켜.
 5. **해가 없는 왕복 한 번:** 그 비서에게 아무것도 결제, 발송, 삭제하지 않는 짧은 부탁을 남기게 해. 대시보드에서 누가 누구에게 무엇을 부탁하는지 읽고 전달한 뒤, 부탁한 비서가 답을 읽는지 확인해. 통과하면 다음 비서를 켜.
 
 부탁과 그 글은 전달, 거절, 만료 뒤에도 원장에 남아([#109](https://github.com/Just-Simple0/nunchi/issues/109)). 원장 복사본에도 들어가니 원장과 같게 다뤄.
 
-**0.2.0으로 되돌리기:** 0.2.0 바이너리와 **올리기 전에** 만든 원장 복사본이 둘 다 필요해. 0.2.0은 스키마 8 원장을 열지 못해. 절차는 5절 첫 목록의 3번이야. 복사한 뒤의 것은 모두 잃어: 새 작업과 답, 기록, 경로 차단, 부탁과 비서별 스위치. 0.2.0에는 부탁 기능이 없으니 이 목록 3번에서 비서에게 더한 안내문도 빼.
+### 예전 버전으로 되돌리기
+원장 스키마를 올린 업데이트를 되돌리는 순서야. 0.3.0에서 0.2.0으로 돌아가는 예로 적었어. 0.2.0은 스키마 8 원장을 열지 못하니, 0.2.0 바이너리와 **올리기 전에** 만든 원장 복사본이 둘 다 있어야 해. 복사한 뒤의 것은 모두 잃어: 새 작업과 답, 기록, 경로 차단, 부탁과 비서별 스위치.
+
+1. **되돌려도 되는지 봐.** 데몬이 떠 있을 때 `nunchi route list`와 `$NUNCHI_HOME/route-block.*.json`을 확인해. 꺼진 경로가 하나라도 있으면 되돌리지 마. 복사본에는 그 차단이 없어서 사람의 확인 없이 경로가 열려. `config.toml`에 옛 빌드가 모르는 설정이 없는지도 봐.
+2. **공개 주소를 닫고 꺼.** 사람이 `tailscale funnel status`에 나온 경로를 적어 두고 닫은 다음, 한 번 더 실행해 닫혔는지 봐. 그다음 데몬과 serve를 꺼.
+   - **`nunchi service`:** `$NUNCHI_HOME/bin/nunchi service uninstall`. 프로세스만 죽이면 launchd가 곧바로 다시 띄워.
+   - **터미널:** 데몬, 모든 serve, `nunchi web`을 띄운 터미널에서 `Ctrl-C`로 꺼. 위 설치 3번의 `lsof` 명령에 `nunchi mcp` 말고는 남은 게 없어야 해.
+3. **복사본을 확인해.** 이 뒤의 명령은 모두 이 터미널에서 이어서 실행해. 복사본 이름이 다르면 `copy`만 바꿔.
+
+   ```bash
+   cd "${NUNCHI_HOME:-$HOME/.nunchi}"
+   copy=ledger-before-0.3.0.db
+   ls -l "$copy"
+   sqlite3 "file:$copy?mode=ro&immutable=1" "PRAGMA integrity_check; PRAGMA user_version; SELECT datetime(max(ts_ms)/1000,'unixepoch','localtime') FROM events"
+   ```
+
+   `ok`, `7` 이하의 숫자, 마지막 기록 시각이 차례로 나와. 파일 날짜와 마지막 기록이 네가 돌아가려는 때인지 봐. 하나라도 아니면 아래 "그만둘 때"로 가.
+4. **지금 원장을 옮기고 꺼진 경로를 다시 봐.** 지우지 않고 `ledger-old`에 옮겨 둬. 끄는 사이에 경로가 꺼졌을 수 있어서 다시 보는 거야.
+
+   ```bash
+   (umask 077; mkdir ledger-old && for f in ledger.db ledger.db-wal ledger.db-shm; do [ ! -e "$f" ] || mv "$f" ledger-old/ || exit 1; done) &&
+     sqlite3 'file:ledger-old/ledger.db?mode=rw' 'SELECT agent, transport FROM routes WHERE enabled = 0' &&
+     find . -maxdepth 1 -name 'route-block.*.json' && echo checked
+   ```
+
+   `checked` 한 줄만 나와야 해. 다른 줄이 있거나 `checked`가 없으면 "그만둘 때"로 가.
+5. **이미 처리한 일이 있는지 봐.** 복사할 때 끝나지 않았던 inbox 작업(Pickle, Duet)은 다시 대기 상태가 되어 비서에게 한 번 더 넘어갈 수 있어. 비서 쪽에 이미 처리한 내역이 있으면, 다시 실행하지 말고 답만 보내라고 먼저 말해 둬.
+6. **복원하고 옛 버전을 켜.**
+
+   ```bash
+   (umask 077; [ ! -e ledger.db ] && cp "$copy" ledger.db && chmod 600 ledger.db)
+   ```
+
+   - **`nunchi service`:** `<옛 바이너리> service install <비서들>`
+   - **터미널:** 적어 둔 옛 바이너리의 절대 경로로 `<옛 바이너리> daemon`과 모든 serve를 다시 띄워.
+7. **옛 버전이 도는지 봐.** 위 설치 6~8번을 띄운 방식에 맞게 옛 바이너리로 확인하고, `nunchi history`에 예전 기록이 나오는지 봐.
+8. **비서에게 더한 부탁 안내문을 빼.** 0.2.0에는 부탁 주소와 도구가 없어. 예전 지시문과 루틴 문구는 그대로 둬.
+9. **공개 주소를 다시 열어(사람이 직접).** 2번에서 적어 둔 경로만 열어. 명령은 [pickle-inbox.md](providers/pickle-inbox.md) 1절, [duet.md](providers/duet.md) 5절, [dots.md](providers/dots.md) 4절에 있어. `tailscale funnel status`를 적어 둔 것과 비교하고, 아무것도 결제, 발송, 삭제하지 않는 일을 하나 맡겨 답이 오는지 봐.
+10. 모두 확인한 뒤에 `ledger-old`를 지워.
+
+**그만둘 때:** 원장을 옮겼다면 제자리에 놓고, 0.3.0 바이너리로 6번의 두 방식 중 쓰던 쪽대로 다시 켜(`uninstall`이 `$NUNCHI_HOME/bin/nunchi`를 지웠으니 빌드한 파일이나 설치 스크립트로 받은 파일을 써). 7번처럼 확인하고 9번대로 주소를 다시 열어. 부탁 안내문은 빼지 않아도 돼.
+
+```bash
+[ ! -e ledger.db ] && mv ledger-old/ledger.db* . && rmdir ledger-old
+```
 
 ## 6. 설치한 뒤
 | 확인 | 최근 결과 |

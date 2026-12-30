@@ -50,18 +50,33 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 **アップデート:** 0.3.0 は、デーモンを最初に起動したときに履歴データベースをアップグレードします。その後は以前のバージョンで開けなくなります。実行中のタスクを終わらせてから、先にバックアップしてください。
 
 ```bash
-home="${NUNCHI_HOME:-$HOME/.nunchi}"
-backup="$home/ledger-before-0.3.0.db"
-if [ ! -s "$home/ledger.db" ]; then echo "backup failed: no ledger.db in $home"
-elif [ -e "$backup" ]; then echo "backup failed: $backup already exists and was not changed"
-elif sqlite3 "$home/ledger.db" ".backup '$backup.part'" && mv "$backup.part" "$backup"; then echo "backup ok"
-else echo "backup failed"
-fi
+(
+  home="${NUNCHI_HOME:-$HOME/.nunchi}"
+  copy=ledger-before-0.3.0.db
+  if ! cd "$home" || [ ! -s ledger.db ]; then echo "backup failed: no ledger.db in $home"
+  elif [ "$(sqlite3 ledger.db 'PRAGMA user_version')" -gt 7 ]; then
+    echo "backup failed: 0.3.0 has already upgraded this ledger. Keep the backup you made before that"
+  elif [ -e "$copy" ]; then echo "backup failed: $copy already exists and was not changed"
+  elif : >| "$copy.part" && chmod 600 "$copy.part" &&
+    sqlite3 ledger.db ".backup '$copy.part'" &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA integrity_check')" = ok ] &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA user_version')" -le 7 ] &&
+    mv "$copy.part" "$copy"; then echo "backup ok"
+  else echo "backup failed: no usable copy was made"
+  fi
+)
 ```
 
-`backup ok` と表示されなければ、そこで止めてアップデートしないでください。既存のバックアップは上書きしません。以前の試行で作った `ledger-before-0.3.0.db` が残っている場合は、名前を変えてから再実行してください。
+`backup ok` と表示されなければ、そこで止めてアップデートしないでください。既存のバックアップは上書きしません。`ledger-before-0.3.0.db` がすでにある場合は、そのまま残してください。0.3.0 を一度でも起動した後は、それが元に戻す唯一の手段です。新しく作るのは、0.3.0 をまだ起動していないときだけにしてください。その場合は以前のファイルを安全な場所へ移してから再実行します。
 
-元に戻すには、デーモンとサーバーを停止し（自動起動を使っている場合は公開 URL を閉じて `nunchi service uninstall` を実行）、`ledger.db`、`ledger.db-wal`、`ledger.db-shm` をフォルダーの外へ移し、バックアップを `ledger.db` にコピーしてから、`NUNCHI_VERSION` で使っていたバージョンをインストールして起動します。バックアップ後の記録はすべて失われ、未完了の inbox タスクは再び引き渡されることがあるため、先に[リリースチェックリスト](docs/release-checklist.md)（韓国語）の 5 節の手順 3 を読んでください。
+使っていたバージョンに戻すには、[リリースチェックリスト](docs/release-checklist.md#예전-버전으로-되돌리기)（韓国語）に従ってください。要点は次のとおりです。
+
+1. 開いている公開 URL を控えてから閉じ、デーモンとサーバーを停止します（自動起動を使っている場合は `nunchi service uninstall` を実行）。
+2. データフォルダーで `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'` を実行します。`ok` に続いて `7` 以下の数字が表示され、`ls -l` の日付が戻したい時点のものである場合だけ先へ進んでください。
+3. `ledger.db`、`ledger.db-wal`、`ledger.db-shm` をフォルダーの外へ移し、バックアップを `ledger.db` にコピーしてから、`NUNCHI_VERSION` で使っていたバージョンをインストールし、以前と同じ方法で起動します。
+4. `nunchi --version` と `nunchi ask --wait echo "hello"` で確認し、アシスタントに追加した依頼用の指示を外します。その後、以前開いていた公開 URL だけを開き直し、害のないタスクを 1 つ試してください。
+
+バックアップ後の記録はすべて失われ、バックアップ時に未完了だった inbox タスクは再び引き渡されることがあります。
 
 デーモンを再起動すると実行中のタスクは失敗になります。ただし公式の Pickle と Duet の inbox にあるタスクは除きます。そのあとインストールコマンドをもう一度実行します。導入済みのバージョンが最新リリースより新しい場合は上書きせず通知します。あえてダウングレードするときは `NUNCHI_VERSION` を指定してください。ただし古いバージョンは新しいバージョンが書き込んだ履歴を開けないことがあります。更新後はターミナルで起動していたデーモン、サーバー、MCP クライアントを再起動してください。launchd の自動起動を使っている場合は、利用中の公式経路アシスタントをすべて並べて `nunchi service install <アシスタント一覧>` を再実行すると、新しいバージョンに切り替わります。
 

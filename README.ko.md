@@ -50,18 +50,33 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 **업데이트:** 0.3.0은 데몬을 처음 켤 때 기록 데이터베이스를 올려서, 그 뒤에는 예전 버전으로 열 수 없어. 진행 중인 작업을 끝낸 다음 먼저 백업해:
 
 ```bash
-home="${NUNCHI_HOME:-$HOME/.nunchi}"
-backup="$home/ledger-before-0.3.0.db"
-if [ ! -s "$home/ledger.db" ]; then echo "backup failed: no ledger.db in $home"
-elif [ -e "$backup" ]; then echo "backup failed: $backup already exists and was not changed"
-elif sqlite3 "$home/ledger.db" ".backup '$backup.part'" && mv "$backup.part" "$backup"; then echo "backup ok"
-else echo "backup failed"
-fi
+(
+  home="${NUNCHI_HOME:-$HOME/.nunchi}"
+  copy=ledger-before-0.3.0.db
+  if ! cd "$home" || [ ! -s ledger.db ]; then echo "backup failed: no ledger.db in $home"
+  elif [ "$(sqlite3 ledger.db 'PRAGMA user_version')" -gt 7 ]; then
+    echo "backup failed: 0.3.0 has already upgraded this ledger. Keep the backup you made before that"
+  elif [ -e "$copy" ]; then echo "backup failed: $copy already exists and was not changed"
+  elif : >| "$copy.part" && chmod 600 "$copy.part" &&
+    sqlite3 ledger.db ".backup '$copy.part'" &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA integrity_check')" = ok ] &&
+    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA user_version')" -le 7 ] &&
+    mv "$copy.part" "$copy"; then echo "backup ok"
+  else echo "backup failed: no usable copy was made"
+  fi
+)
 ```
 
-`backup ok`가 나오지 않으면 멈추고 업데이트하지 마. 이미 있는 백업은 덮어쓰지 않아. 전에 만든 `ledger-before-0.3.0.db`가 남아 있으면 이름을 바꾸고 다시 실행해.
+`backup ok`가 나오지 않으면 멈추고 업데이트하지 마. 이미 있는 백업은 덮어쓰지 않아. `ledger-before-0.3.0.db`가 이미 있으면 그대로 둬. 0.3.0을 한 번이라도 켰다면 되돌릴 방법은 그 파일뿐이야. 새로 만드는 건 0.3.0을 아직 켜지 않았을 때만 해. 그때는 예전 파일을 안전한 곳으로 옮기고 다시 실행해.
 
-되돌리려면 데몬과 서버를 끄고(자동 실행을 쓴다면 공개 주소를 닫고 `nunchi service uninstall`), `ledger.db`, `ledger.db-wal`, `ledger.db-shm`을 폴더 밖으로 옮기고, 백업을 `ledger.db`로 복사한 뒤, `NUNCHI_VERSION`으로 쓰던 버전을 설치해 다시 켜. 백업 뒤에 기록한 것은 모두 사라지고 끝나지 않았던 inbox 작업은 다시 넘어갈 수 있으니, 먼저 [배포 점검표](docs/release-checklist.md) 5절의 3번을 읽어.
+쓰던 버전으로 되돌리려면 [배포 점검표](docs/release-checklist.md#예전-버전으로-되돌리기)를 따라 해. 줄이면 이래:
+
+1. 열려 있는 공개 주소를 적어 두고 닫은 다음, 데몬과 서버를 꺼(자동 실행을 쓴다면 `nunchi service uninstall`).
+2. 데이터 폴더에서 `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`를 실행해. `ok`와 `7` 이하의 숫자가 나오고 `ls -l`의 날짜가 네가 돌아가려는 때일 때만 계속해.
+3. `ledger.db`, `ledger.db-wal`, `ledger.db-shm`을 폴더 밖으로 옮기고, 백업을 `ledger.db`로 복사한 뒤, `NUNCHI_VERSION`으로 쓰던 버전을 설치해 전에 켜던 방식대로 켜.
+4. `nunchi --version`과 `nunchi ask --wait echo "안녕"`으로 확인하고, 비서에게 더한 부탁 안내문을 빼. 그다음 전에 열려 있던 공개 주소만 다시 열고 해가 없는 일을 하나 맡겨 봐.
+
+백업 뒤에 기록한 것은 모두 사라지고, 백업할 때 끝나지 않았던 inbox 작업은 다시 넘어갈 수 있어.
 
 데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나. 공식 Pickle과 Duet inbox에 있는 작업은 예외야. 그다음 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
 
