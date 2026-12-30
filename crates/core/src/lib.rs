@@ -10,6 +10,7 @@ pub mod ledger;
 pub mod model;
 pub mod provider;
 pub mod relay;
+pub mod request;
 pub mod room;
 pub mod run;
 pub mod text;

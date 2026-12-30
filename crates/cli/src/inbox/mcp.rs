@@ -160,6 +160,7 @@ fn failure(outcome: Option<Outcome>) -> CallToolResult {
         Some(Outcome::InvalidKey) => "idempotency_key must be 1 to 256 bytes and not blank",
         Some(
             Outcome::List(_)
+            | Outcome::Request(_)
             | Outcome::Count(_)
             | Outcome::Task { .. }
             | Outcome::Claimed { .. }

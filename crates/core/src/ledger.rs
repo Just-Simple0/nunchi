@@ -10,6 +10,8 @@ mod lost;
 #[cfg(test)]
 mod migration_tests;
 pub mod overview;
+mod requests;
+pub(crate) use requests::Requests;
 mod rooms;
 mod routes;
 pub(crate) use routes::{BlockSignal, Markers, PendingBlock, display_text};
@@ -39,7 +41,7 @@ use crate::run::RunStop;
 use crate::{Error, Result};
 
 /// Applied in order; `PRAGMA user_version` counts the ones already applied.
-const MIGRATIONS: [&str; 7] = [
+const MIGRATIONS: [&str; 8] = [
     SCHEMA_V1,
     SCHEMA_V2,
     inbox::SCHEMA,
@@ -47,6 +49,7 @@ const MIGRATIONS: [&str; 7] = [
     rooms::SCHEMA,
     sources::SCHEMA,
     runs::SCHEMA,
+    requests::SCHEMA,
 ];
 
 const SCHEMA_V1: &str = "
@@ -641,6 +644,7 @@ sql_text_enum!(ApprovalState);
 sql_text_enum!(Transport);
 sql_text_enum!(RunStop);
 sql_text_enum!(Language);
+sql_text_enum!(crate::request::RequestState);
 
 #[cfg(test)]
 mod tests {

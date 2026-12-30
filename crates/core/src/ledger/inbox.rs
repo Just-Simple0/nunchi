@@ -35,9 +35,11 @@ impl Ledger {
     pub(crate) fn sweep(&self) -> Result<bool> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let changed = self.expire(&tx, now_ms())?;
+        let now = now_ms();
+        let requests_changed = super::requests::expire(&tx, now)?;
+        let changed = self.expire(&tx, now)?;
         tx.commit()?;
-        Ok(changed)
+        Ok(changed || requests_changed)
     }
 
     pub(crate) fn inbox(
@@ -150,6 +152,9 @@ impl Queue<'_> {
     fn run(&self, agent: &str, action: Action) -> Result<Outcome> {
         let conn = self.conn;
         let id = match &action {
+            Action::Request(_) => {
+                return Err(crate::Error::Protocol("not a pickup operation".into()));
+            }
             Action::Count => {
                 let count = conn.query_row(
                     "SELECT count(*) FROM tasks JOIN inbox ON id=task_id
@@ -195,6 +200,13 @@ impl Queue<'_> {
         let deadline = self.now + i64::from(self.policy.lease_secs) * 1000;
         match action {
             Action::Get(id) => Ok(Outcome::Task {
+                requester: conn
+                    .query_row(
+                        "SELECT requester FROM agent_requests WHERE task_id=?1",
+                        [&id],
+                        |r| r.get(0),
+                    )
+                    .optional()?,
                 id,
                 text: task.prompt,
                 state: task.state,
@@ -278,7 +290,7 @@ impl Queue<'_> {
                     replayed: false,
                 })
             }
-            Action::List | Action::Count => unreachable!("queue-wide operations returned above"),
+            Action::List | Action::Count | Action::Request(_) => unreachable!("handled above"),
         }
     }
 }

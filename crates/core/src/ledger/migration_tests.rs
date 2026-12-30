@@ -404,7 +404,7 @@ fn v6_ledger_gains_runs_without_touching_its_rows_and_every_room_stays_manual() 
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        assert_eq!((version, outside, runs), (7, 2, 0));
+        assert_eq!((version, outside, runs), (8, 2, 0));
         for archived in [false, true] {
             let query = crate::room::RoomQuery {
                 archived,
@@ -452,4 +452,154 @@ fn failed_v7_migration_leaves_a_v6_ledger_that_upgrades_later() {
     conn.execute_batch("DROP INDEX tasks_by_run;").unwrap();
     let upgraded = Ledger::open(&path).unwrap();
     assert_eq!(v6_rows(&upgraded.lock()), before);
+}
+
+fn v7_ledger(path: &Path) -> Connection {
+    let conn = v6_ledger(path);
+    conn.execute_batch(&format!(
+        "{}
+         UPDATE rooms SET automatic=1 WHERE id='r-1';
+         UPDATE room_agents SET turn=position WHERE room_id='r-1';
+         INSERT INTO runs VALUES ('run','r-1',3,'ko','done');
+         UPDATE tasks SET run_id='run', run_step=rowid-1;
+         PRAGMA user_version=7;",
+        runs::SCHEMA
+    ))
+    .unwrap();
+    conn
+}
+
+fn v7_rows(conn: &Connection) -> Vec<String> {
+    let mut rows = v6_rows(conn);
+    rows.extend(
+        conn.prepare(
+            "SELECT json_array(id,automatic,hand_overs) FROM rooms
+             UNION ALL SELECT json_array(room_id,agent,turn) FROM room_agents
+             UNION ALL SELECT json_array(id,room_id,hand_overs,language,stop) FROM runs
+             UNION ALL SELECT json_array(id,run_id,run_step) FROM tasks",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .unwrap(),
+    );
+    rows
+}
+
+#[test]
+fn requests_on_upgraded_v7_are_private_and_survive_reopening() {
+    use crate::request::{NewRequest, Refusal, RequestOutcome::*};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let before = v7_rows(&v7_ledger(&path));
+    let db = Ledger::open(&path).unwrap();
+    let req = NewRequest {
+        requester: "a",
+        recipient: "b",
+        text: "x\u{200b}",
+        idempotency_key: "1",
+    };
+    assert!(matches!(
+        db.file(req, |_| true, 1).unwrap(),
+        Refused(Refusal::Off)
+    ));
+    db.lock()
+        .execute("INSERT INTO request_senders VALUES ('a',1)", [])
+        .unwrap();
+    let Request(view) = db.file(req, |_| true, 1).unwrap() else {
+        panic!()
+    };
+    drop(db);
+    let db = Ledger::open(&path).unwrap();
+    assert!(
+        matches!(db.list("a",2).unwrap(), List(page) if page.requests.len()==1 && page.requests[0].id==view.id)
+    );
+    assert!(matches!(db.get("a",&view.id,2).unwrap(), Request(row) if row.id==view.id));
+    let owner = db.agent_requests(&Default::default(), 2).unwrap();
+    assert_eq!(
+        serde_json::to_value(&owner.requests[0]).unwrap()["cleaned"],
+        true
+    );
+    assert!(matches!(db.list("b",2).unwrap(), List(page) if page.requests.is_empty()));
+    for id in [view.id.as_str(), "absent"] {
+        assert!(matches!(
+            db.get("b", id, 2).unwrap(),
+            Refused(Refusal::Missing)
+        ));
+    }
+    assert_eq!(v7_rows(&db.lock()), before);
+}
+
+#[test]
+fn failed_v8_migration_preserves_v7_and_retries_without_enabling_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ledger.db");
+    let conn = v7_ledger(&path);
+    let before = v7_rows(&conn);
+    conn.execute_batch("CREATE TABLE request_senders(dummy);")
+        .unwrap();
+    assert!(matches!(Ledger::open(&path), Err(Error::Ledger(_))));
+    assert_eq!(v7_rows(&conn), before);
+    let version = |c: &Connection| {
+        c.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))
+            .unwrap()
+    };
+    assert_eq!(version(&conn), 7);
+    assert!(!conn.table_exists(None, "agent_requests").unwrap());
+    conn.execute_batch("DROP TABLE request_senders").unwrap();
+    let ledger = Ledger::open(&path).unwrap();
+    assert_eq!(version(&conn), 8);
+    assert_eq!(v7_rows(&conn), before);
+    for table in ["agent_requests", "request_senders"] {
+        let count: i64 = conn
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+    drop(ledger);
+}
+
+#[test]
+fn requests_constraints_reject_invalid_states_dates_recipients_and_duplicates() {
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    let task = ledger.create_task("b", "x").unwrap();
+    let conn = ledger.lock();
+    conn.execute_batch(
+        "INSERT INTO agent_requests VALUES ('1','a','b','x','n','k','pending',0,1,NULL,NULL,0),
+                                           ('2','a','b','x','n','j','pending',0,1,NULL,NULL,1);",
+    )
+    .unwrap();
+    let rejects = |set: &str| {
+        let sql = format!("UPDATE agent_requests SET {set} WHERE id='2'");
+        let err = conn.execute(&sql, []).unwrap_err();
+        assert_eq!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+    };
+    for set in [
+        "cleaned=NULL",
+        "cleaned=2",
+        "cleaned=-1",
+        "recipient=requester",
+        "expires_ms=created_ms",
+        "state='other', decided_ms=1",
+        "state='confirmed', decided_ms=1",
+        "state='expired'",
+        "decided_ms=1",
+        "idempotency_key='k'",
+        "state='confirmed', decided_ms=1, task_id='missing'",
+    ] {
+        rejects(set);
+    }
+    conn.execute(
+        "UPDATE agent_requests SET state='confirmed', decided_ms=1, task_id=?1 WHERE id='1'",
+        [&task.id],
+    )
+    .unwrap();
+    rejects("state='confirmed', decided_ms=1, task_id=(SELECT id FROM tasks)");
+    conn.execute("DELETE FROM agent_requests WHERE id='1'", [])
+        .unwrap();
+    rejects("task_id=(SELECT id FROM tasks)");
 }

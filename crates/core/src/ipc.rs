@@ -25,6 +25,7 @@ use crate::model::{
     AgentInfo, Approval, ApprovalQuery, ApprovalState, AskOptions, Event, HistoryQuery, Route,
     Submission, Task, TaskPage, TaskQuery,
 };
+use crate::request::{AgentRequests, Decision, DecisionOutcome, RequestQuery};
 use crate::room::{NewRoom, Room, RoomChange, RoomPage, RoomQuery};
 use crate::run::{RunStop, StartRun};
 use crate::{Error, MAX_REPLY_BYTES, Result};
@@ -78,6 +79,15 @@ pub enum Request {
     Tasks(TaskQuery),
     /// All three task groups in one read. Older v3 daemons reject this variant.
     TaskOverview {},
+    AgentRequests(RequestQuery),
+    DecideRequest {
+        id: String,
+        decision: Decision,
+    },
+    SetRequester {
+        agent: String,
+        allowed: bool,
+    },
     /// The three room requests were added like `Tasks`.
     Rooms(RoomQuery),
     CreateRoom(NewRoom),
@@ -117,6 +127,9 @@ pub enum Reply {
     History(Vec<Event>),
     Tasks(TaskPage),
     TaskOverview(TaskOverview),
+    AgentRequests(AgentRequests),
+    Decided(DecisionOutcome),
+    RequesterSet,
     Rooms(RoomPage),
     Room(Room),
     Inbox(Outcome),
@@ -135,6 +148,9 @@ impl Reply {
             Self::History(_) => "history",
             Self::Tasks(_) => "tasks",
             Self::TaskOverview(_) => "task_overview",
+            Self::AgentRequests(_) => "agent_requests",
+            Self::Decided(_) => "decided",
+            Self::RequesterSet => "requester_set",
             Self::Rooms(_) => "rooms",
             Self::Room(_) => "room",
             Self::Inbox(_) => "inbox",
@@ -313,6 +329,9 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
             | Reply::Existing(_)
             | Reply::Tasks(_)
             | Reply::TaskOverview(_)
+            | Reply::AgentRequests(_)
+            | Reply::Decided(_)
+            | Reply::RequesterSet
             | Reply::Rooms(_)
             | Reply::Room(_)
             | Reply::Inbox(_)
@@ -374,6 +393,14 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
         Request::History(query) => hub.history(&query).await.map(Reply::History),
         Request::Tasks(query) => hub.tasks(query).await.map(Reply::Tasks),
         Request::TaskOverview {} => hub.task_overview().await.map(Reply::TaskOverview),
+        Request::AgentRequests(query) => hub.agent_requests(query).await.map(Reply::AgentRequests),
+        Request::DecideRequest { id, decision } => {
+            hub.decide_request(id, decision).await.map(Reply::Decided)
+        }
+        Request::SetRequester { agent, allowed } => hub
+            .set_requester(agent, allowed)
+            .await
+            .map(|()| Reply::RequesterSet),
         Request::Rooms(query) => hub.rooms(query).await.map(Reply::Rooms),
         Request::CreateRoom(new) => hub.create_room(new).await.map(Reply::Room),
         Request::ChangeRoom(change) => hub.change_room(change).await.map(Reply::Room),
@@ -476,6 +503,39 @@ impl Client {
             timeout_ms,
         })
         .await
+    }
+
+    pub async fn agent_requests(&self, query: RequestQuery) -> Result<AgentRequests> {
+        match self.call(&Request::AgentRequests(query)).await? {
+            Reply::AgentRequests(page) => Ok(page),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn decide_request(&self, id: &str, decision: Decision) -> Result<DecisionOutcome> {
+        match self
+            .call(&Request::DecideRequest {
+                id: id.to_owned(),
+                decision,
+            })
+            .await?
+        {
+            Reply::Decided(result) => Ok(result),
+            other => Err(unexpected(&other)),
+        }
+    }
+
+    pub async fn set_requester(&self, agent: &str, allowed: bool) -> Result<()> {
+        match self
+            .call(&Request::SetRequester {
+                agent: agent.to_owned(),
+                allowed,
+            })
+            .await?
+        {
+            Reply::RequesterSet => Ok(()),
+            other => Err(unexpected(&other)),
+        }
     }
 
     pub async fn inbox(&self, agent: &str, action: Action) -> Result<Outcome> {
