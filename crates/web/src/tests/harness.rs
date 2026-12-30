@@ -214,6 +214,13 @@ pub fn unanswering(
     socket: &Path,
     reply: impl Fn(&str) -> Option<&'static str> + Send + 'static,
 ) -> mpsc::UnboundedReceiver<()> {
+    responding(socket, reply)
+}
+
+pub fn responding<T: AsRef<str> + Send + 'static>(
+    socket: &Path,
+    reply: impl Fn(&str) -> Option<T> + Send + 'static,
+) -> mpsc::UnboundedReceiver<()> {
     let listener = UnixListener::bind(socket).unwrap();
     let (asks, asked) = mpsc::unbounded_channel();
     tokio::spawn(async move {
@@ -223,7 +230,7 @@ pub fn unanswering(
             let mut line = String::new();
             BufReader::new(read).read_line(&mut line).await.unwrap();
             match reply(&line) {
-                Some(reply) => write.write_all(reply.as_bytes()).await.unwrap(),
+                Some(reply) => write.write_all(reply.as_ref().as_bytes()).await.unwrap(),
                 None => {
                     unanswered.push(write);
                     asks.send(()).unwrap();
