@@ -47,7 +47,7 @@ echo "audit exit $?"
 3. 되돌릴 준비를 해. 설치하기 전에 끝내야 해.
    - **바이너리:** 지금 쓰는 파일을 따로 복사해 둬. `nunchi service`로 띄웠으면 `$NUNCHI_HOME/bin/nunchi`야. 복사본 이름은 `nunchi`로 시작하게 짓고(예: `nunchi-0.2.0`) 절대 경로를 적어 둬. 터미널에서 띄웠으면 데몬이 떠 있을 때 아래 명령으로 실제 경로를 확인해 적어 두고, 그 파일을 복사해.
      ```bash
-     lsof -a -c nunchi -d txt -Fn | sed -n 's|^n\(.*/nunchi[^/]*\)$|\1|p' | sort -u
+     lsof -a -p "$(lsof -t "${NUNCHI_HOME:-$HOME/.nunchi}/daemon.lock")" -d txt -Fn | sed -n 's|^n\(.*/nunchi\)|\1|p'
      ```
    - **원장 스키마:** 스키마가 같으면 원장은 그대로 두고, 옛 바이너리 복사본으로 4번부터 다시 하면 되돌아가. 새 버전이 스키마를 올렸으면 옛 바이너리는 그 원장을 열지 못해서, 옛 바이너리와 올리기 전의 원장 복사본이 둘 다 필요해. `idempotency_key`가 들어간 빌드(#34)는 데몬이 처음 뜰 때 스키마를 3에서 4로, 방이 들어간 빌드(#95)는 5로, 답 넘기기가 들어간 빌드(#96)는 6으로, 자동으로 넘기기가 들어간 빌드(#97)는 7로, 비서끼리 부탁하기가 들어간 0.3.0(#106)은 8로 저절로 올려. 8은 부탁 표(`agent_requests`)와 부탁하는 비서별 스위치(`request_senders`)를 더해.
    - **원장 복사:** 0.3.0으로 올릴 때는 [README](../README.ko.md#설치-스크립트)의 업데이트 안내에 있는 명령을 써. 검사까지 통과해야 `backup ok`가 나와. 다른 버전이면 `(umask 077; sqlite3 "$NUNCHI_HOME/ledger.db" ".backup '<원장 복사본>'")`로 복사하고(데몬이 떠 있어도 돼), `sqlite3 'file:<원장 복사본>?mode=ro&immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`이 `ok`와 지금 스키마 번호를 내는지 봐. 아니면 설치하지 마. 이때 복사본 경로에는 영문, 숫자, `/`, `.`, `_`, `-`만 써. `?`, `#`, `%`가 있으면 검사가 다른 파일을 볼 수 있어.
@@ -67,10 +67,10 @@ echo "audit exit $?"
    - **터미널:** `service status`는 터미널에서 띄운 프로세스를 보지 않아. 설치한 서비스가 없으면 종료 코드 0으로 끝나지만 확인해 주는 건 없어. 대신 `"$ref" agents`에 비서가 나오는지 보고, serve마다 `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/v1/ping`을 불러 봐(Duet은 `http://127.0.0.1:8788/duet/mcp`). 토큰 없이 불렀으니 `401`이면 응답하는 거야. Dots는 `"$ref" dots subscriptions`가 오류 없이 끝나야 해.
 7. 돌고 있는 파일이 `ref`와 같은지 봐. 나온 해시가 모두 같아야 해.
    - **`nunchi service`:** `shasum -a 256 "$ref" "$home/bin/nunchi"`
-   - **터미널:** 아래 명령은 `ref`와, 지금 돌고 있는 nunchi 파일의 해시를 차례로 보여 줘. 다른 해시가 있으면 그 경로의 파일로 도는 프로세스가 남은 거야(`nunchi mcp`도 나오니 MCP 클라이언트도 다시 시작해).
+   - **터미널:** `ref`와 이 홈의 데몬, serve마다 한 줄씩 나와야 해. MCP 클라이언트도 다시 켜.
      ```bash
      shasum -a 256 "$ref"
-     lsof -a -c nunchi -d txt -Fn | sed -n 's|^n\(.*/nunchi[^/]*\)$|\1|p' | sort -u | while read -r file; do shasum -a 256 "$file"; done
+     lsof -nPt -iTCP:8787,8788 -sTCP:LISTEN "$home/daemon.lock" "$home/dots/bridge.lock" 2>/dev/null | while read -r pid; do shasum -a 256 "$(ps -ww -o comm= -p "$pid")"; done
      ```
 8. `"$ref" --version`이 맞는 버전인지 보고, `"$ref" ask --wait echo "확인"`으로 왕복을 확인해. 출력에 `completed`가 있어야 해.
 
@@ -105,23 +105,24 @@ echo "audit exit $?"
 
    `nunchi 0.2.0`과 `nunchi 0.3.0`이 차례로 나와야 해. `$home/bin/nunchi`는 3번에서 지워질 수 있으니 여기에 적지 마.
 
-   원장을 보는 명령이야.
+   원장을 보는 명령이야(포트를 바꿨으면 `8787,8788`도 바꿔). `daemon.lock`을 열어 두고 `lsof`가 찾아낼 때만 믿어.
 
    ```bash
-   open_by() { /usr/sbin/lsof -t ledger.db ledger.db-wal ledger.db-shm daemon.lock 2>/dev/null; }
    in_use() {
-     { open_by; pgrep -f '(inbox|dots) serve'; } | sort -u | while read -r pid; do ps -ww -o pid=,args= -p "$pid"; done
-     echo "확인 끝"
+     pids=$(sh -c 'echo $$; lsof -nPt -iTCP:8787,8788 -sTCP:LISTEN ledger.db* daemon.lock dots/bridge.lock </dev/null; :' <daemon.lock 2>/dev/null |
+       awk 'NR==1{me=$1;next} $1==me{ok=1;next} 1;END{exit !ok}') || { echo "멈춰: 확인하지 못했어"; return 1; }
+     [ "$pids" ] || { echo "확인 끝"; return; }
+     echo "$pids" | while read -r pid; do ps -ww -o pid=,args= -p "$pid"; done
+     echo "멈춰: 아직 떠 있어"; return 1
    }
-   idle() { [ -z "$(open_by)" ] || { echo "멈춰: 원장을 쓰는 프로세스가 있어"; return 1; }; }
    look() { sqlite3 "$1" "PRAGMA integrity_check; PRAGMA user_version; SELECT datetime(max(ts_ms)/1000,'unixepoch','localtime') FROM events"; }
    ```
 
-   원장을 옮기는 명령이야. 쓰는 프로세스가 있으면 옮기지 않고, 지우거나 덮어쓰지 않아.
+   원장을 옮기는 명령이야. 지우거나 덮어쓰지 않아.
 
    ```bash
    move_ledger() {
-     idle || return 1
+     in_use || return 1
      for file in ledger.db-wal ledger.db-shm ledger.db; do
        if [ -e "$file" ]; then mv -n "$file" "$1/" || return 1; fi
      done
@@ -129,7 +130,7 @@ echo "audit exit $?"
      echo "옮겼어: $1"
    }
    put_back() {
-     idle || return 1
+     in_use || return 1
      if [ -e ledger-old/ledger.db ] && [ -e ledger.db ]; then
        attempt=$(mktemp -d ledger-attempt-XXXXXX) && move_ledger "$attempt" || return 1
      fi
@@ -146,8 +147,7 @@ echo "audit exit $?"
 3. **공개 주소를 닫고 모두 꺼.** 사람이 `tailscale funnel status`에 나온 경로를 적어 두고 닫은 다음, 한 번 더 실행해 닫혔는지 봐. 그다음 띄운 방식대로 꺼.
    - **`nunchi service`:** `"$new_bin" service uninstall; echo "종료 코드 $?"`. `0`이 아니면 launchd가 다시 띄울 수 있어. 같은 명령을 다시 실행하고, 그래도 `0`이 아니면 원장을 건드리지 마.
    - **터미널:** 데몬과 모든 serve를 띄운 터미널에서 `Ctrl-C`로 꺼.
-4. **아무도 원장을 쓰지 않는지 봐.** `in_use`를 실행해. 이 홈의 원장을 연 프로세스와 모든 serve가 pid와 명령으로 나와. `확인 끝` 한 줄만 나오면 남은 게 없는 거야. `nunchi mcp`와 `nunchi web`은 원장을 직접 열지 않아서 나오지 않아.
-   다른 홈도 쓴다면 그 홈의 serve가 나올 수 있어. `ps -Eww -o command= -p <pid> | tr ' ' '\n' | grep NUNCHI_HOME`으로 어느 홈인지 봐(아무것도 안 나오면 기본 홈이야).
+4. **아무도 원장을 쓰지 않는지 봐.** `in_use`를 실행해. `확인 끝` 한 줄이면 다 꺼진 거야. `멈춰`면 원장을 건드리지 마. 이 홈에 남은 데몬과 serve가 나와. 원장을 안 여는 `nunchi mcp`와 `web`은 안 나와.
 5. **두 원장을 봐.** 각각 무결성, 스키마, 마지막 기록 시각이 나와. **지금 원장의 시각을 적어 둬.** 그만둘 때 필요해.
 
    ```bash
