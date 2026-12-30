@@ -1,21 +1,27 @@
 //! Owner-only requests. No assistant text in the index or the navigation.
 
-use std::borrow::Cow;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Extension;
 use axum::extract::{Query, State, rejection::QueryRejection};
 use axum::response::Response;
 use maud::{Html, html};
 use nunchi_core::inbox::Action;
-use nunchi_core::relay::{Asked, request_message};
-use nunchi_core::request::{AgentRequest, RequestAction, RequestQuery, RequestState};
+use nunchi_core::request::{
+    AgentRequest, AgentRequests, RequestAction, RequestQuery, RequestState,
+};
+use tokio::time::timeout;
 
-use super::layout::{Section, shell};
+use super::layout::{Section, frame, navigation, shell};
 use super::{IdQuery, empty, fragment, query_value, unavailable};
-use crate::data::{self, RequestWork, Unavailable};
+use crate::data::Unavailable;
 use crate::{App, Lang};
+
+mod decision;
+mod settings;
+pub(super) use decision::{MAX_BYTES, decide};
+pub(super) use settings::{Reviews, apply, review};
 
 #[cfg(test)]
 #[path = "../tests/agent_requests/time.rs"]
@@ -69,33 +75,41 @@ fn timing(lang: Lang, row: &AgentRequest, now: i64) -> Html {
     }
 }
 
-async fn list(lang: Lang, app: &App) -> Result<Html, Unavailable> {
-    let page = app
-        .client
-        .agent_requests(RequestQuery::default())
-        .await?
-        .page;
+fn list(lang: Lang, app: &App, data: &AgentRequests) -> Html {
+    html! {
+        (rows(lang, app, data))
+        (settings::links(lang, app, data))
+    }
+}
+
+fn rows(lang: Lang, app: &App, data: &AgentRequests) -> Html {
+    let page = &data.page;
     if page.requests.is_empty() {
-        return Ok(empty(
+        let message = if !data.requesters.is_empty() && data.requesters.values().all(|on| !on) {
+            lang.bound(
+                "아직 부탁이 없어. 아래에서 비서를 고르고 부탁을 켜 줘.",
+                "No requests yet. Choose an assistant below to turn on requests.",
+            )
+        } else {
             lang.bound(
                 "비서가 다른 비서에게 부탁을 남기면 여기에 보여.",
                 "Requests from one assistant to another will appear here.",
-            ),
-            None,
-        ));
+            )
+        };
+        return empty(message, None);
     }
     let split = page
         .requests
         .partition_point(|r| r.state == RequestState::Pending);
     let (waiting, recent) = page.requests.split_at(split);
     let now = now_ms();
-    Ok(html! {
+    html! {
         @if page.more {
             p class="hint" data-partial {
                 @if recent.is_empty() {
                     (lang.bound("일부만 보여 줘. 대기 중인 부탁이 더 있을 수 있어.", "Some requests are not shown. More may be waiting."))
                 } @else {
-                    (lang.t("더 오래된 부탁은 뺐어.", "Older requests are not shown."))
+                    (lang.t("더 일찍 결정한 부탁은 뺐어.", "Requests decided earlier are not shown."))
                 }
             }
         }
@@ -118,7 +132,7 @@ async fn list(lang: Lang, app: &App) -> Result<Html, Unavailable> {
                 }
             }
         }
-    })
+    }
 }
 
 fn live(lang: Lang, url: String, body: Result<Html, Unavailable>) -> Html {
@@ -131,8 +145,14 @@ fn live(lang: Lang, url: String, body: Result<Html, Unavailable>) -> Html {
 }
 
 pub(crate) async fn page(Extension(lang): Extension<Lang>, State(app): State<Arc<App>>) -> Html {
-    let url = format!("{}/part/requests", app.secrets.base);
-    let body = live(lang, url, list(lang, &app).await);
+    let body = match app.client.agent_requests(RequestQuery::default()).await {
+        Ok(data) => index(lang, &app, &data),
+        Err(why) => live(
+            lang,
+            format!("{}/part/requests", app.secrets.base),
+            Err(why.into()),
+        ),
+    };
     shell(
         lang,
         &app,
@@ -143,11 +163,20 @@ pub(crate) async fn page(Extension(lang): Extension<Lang>, State(app): State<Arc
     .await
 }
 
+fn index(lang: Lang, app: &App, data: &AgentRequests) -> Html {
+    let url = format!("{}/part/requests", app.secrets.base);
+    live(lang, url, Ok(list(lang, app, data)))
+}
+
 pub(crate) async fn part(
     Extension(lang): Extension<Lang>,
     State(app): State<Arc<App>>,
 ) -> Response {
-    fragment(lang, list(lang, &app).await)
+    let data = app.client.agent_requests(RequestQuery::default()).await;
+    fragment(
+        lang,
+        data.map(|data| list(lang, &app, &data)).map_err(Into::into),
+    )
 }
 
 fn missing(lang: Lang, base: &str) -> Html {
@@ -160,18 +189,6 @@ fn missing(lang: Lang, base: &str) -> Html {
     )
 }
 
-fn message(lang: Lang, row: &AgentRequest) -> String {
-    request_message(
-        lang.into(),
-        Asked {
-            requester: &row.requester,
-            recipient: &row.recipient,
-            text: &row.text,
-            nonce: &row.nonce,
-        },
-    )
-}
-
 type Selection = Result<Query<IdQuery>, QueryRejection>;
 
 async fn detail(lang: Lang, app: &App, selection: Selection) -> Result<Option<Html>, Unavailable> {
@@ -181,53 +198,47 @@ async fn detail(lang: Lang, app: &App, selection: Selection) -> Result<Option<Ht
     if !Action::Request(RequestAction::Get(id.clone())).has_valid_id() {
         return Ok(None);
     }
+    match find(app, id).await? {
+        Some(row) => Ok(Some(decision::render(lang, app, &row).await)),
+        None => Ok(None),
+    }
+}
+
+async fn find(app: &App, id: String) -> Result<Option<AgentRequest>, Unavailable> {
     let query = RequestQuery {
         id: Some(id),
         state: None,
     };
-    let Some(row) = app.client.agent_requests(query).await?.page.requests.pop() else {
-        return Ok(None);
-    };
-    let (origin, heading, text) = match row.state {
-        RequestState::Pending => (
-            data::working_on_request(&app.client, &row.requester)
-                .await
-                .unwrap_or(RequestWork::Unknown),
-            lang.t("전달문 미리 보기", "Delivery preview"),
-            Cow::Owned(message(lang, &row)),
-        ),
-        RequestState::Confirmed | RequestState::Declined | RequestState::Expired => (
-            RequestWork::None,
-            lang.t("부탁 내용", "Request text"),
-            Cow::Borrowed(row.text.as_str()),
-        ),
-    };
-    Ok(Some(html! {
-        dl class="facts" {
-            dt { (lang.t("부탁한 비서", "From")) } dd { (row.requester) }
-            dt { (lang.t("받을 비서", "To")) } dd { (row.recipient) }
-            dt { (lang.t("상태", "Status")) } dd { (status(lang, &row)) " " (timing(lang, &row, now_ms())) }
-            dt { (lang.t("글 길이", "Length")) } dd { (length(lang, &row)) }
-            @if let Some(id) = &row.task_id {
-                dt { (lang.t("작업", "Task")) }
-                dd { a id="request-task" href={ (app.secrets.base) "/task?id=" (query_value(id)) } { (lang.t("작업 보기", "View task")) } }
+    Ok(app.client.agent_requests(query).await?.page.requests.pop())
+}
+
+fn unknown(lang: Lang, app: &App, id: Option<&str>) -> Html {
+    html! {
+        p class="notice error" role="alert" {
+            (lang.bound("결과를 확인하지 못했어. 데몬이 응답하면 부탁과 설정을 다시 확인해.",
+                "The result is unknown. Check requests and settings again when the daemon responds."))
+        }
+        @if let Some(id) = id {
+            a class="more" href={ (app.secrets.base) "/request?id=" (query_value(id)) } {
+                (lang.t("이 부탁 다시 확인하기", "Check this request again"))
             }
         }
-        @match origin {
-            RequestWork::Found => p class="notice warn" {
-                (lang.bound("부탁한 비서도 지금 다른 비서의 부탁을 처리하고 있어.", "The sender is also working on a request from another assistant."))
-            },
-            RequestWork::Unknown => p class="notice warn" {
-                (lang.bound("부탁한 비서가 다른 부탁을 처리 중인지 확인하지 못했어.", "Could not check whether the sender is working on another request."))
-            },
-            RequestWork::None => {},
-        }
-        h2 { (heading) }
-        @if row.cleaned {
-            p class="hint" { (lang.bound("보이지 않는 문자 등을 정리한 글이야.", "nunchi cleaned up the text, removing any hidden characters.")) }
-        }
-        div class="block text" { (text) }
-    }))
+        (settings::back(lang, app))
+    }
+}
+
+// A slow menu must not take the receipt past the page deadline.
+async fn result_page(lang: Lang, app: &App, body: Html) -> Html {
+    let section = Section::Requests;
+    let menu = timeout(Duration::from_secs(2), navigation(lang, app, section)).await;
+    frame(
+        lang,
+        app,
+        section,
+        lang.t("부탁", "Requests"),
+        menu.unwrap_or_default(),
+        body,
+    )
 }
 
 pub(crate) async fn detail_page(

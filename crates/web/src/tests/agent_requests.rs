@@ -1,5 +1,7 @@
 use super::harness::{Daemon, Web, unanswering};
+mod decisions;
 mod detail;
+mod receipts;
 use crate::Lang;
 use nunchi_core::inbox::{Action, Outcome};
 use nunchi_core::relay::{Asked, request_message};
@@ -7,7 +9,7 @@ use nunchi_core::request::{
     Decision, DecisionOutcome, RequestAction, RequestOutcome, RequestQuery,
 };
 
-async fn file(daemon: &Daemon, key: &str, text: &str) -> String {
+pub(super) async fn file(daemon: &Daemon, key: &str, text: &str) -> String {
     let client = daemon.client();
     client.set_requester("mailbox", true).await.unwrap();
     let action = Action::Request(RequestAction::File {
@@ -30,6 +32,77 @@ fn menu(page: &str) -> &str {
         .split_once("</a>")
         .unwrap()
         .0
+}
+
+#[tokio::test]
+async fn one_refresh_shows_both_the_request_and_the_current_switch() {
+    let daemon = Daemon::start().await;
+    let web = Web::start(daemon.socket()).await;
+    web.log_in().await;
+    for path in ["/requests", "/part/requests"] {
+        assert!(
+            web.page(path)
+                .await
+                .contains("agent=mailbox&amp;allowed=true")
+        );
+    }
+    let id = file(&daemon, "first", "new").await;
+    let page = web.page("/requests").await;
+    let fragment = web.page("/part/requests").await;
+    assert!(fragment.contains(&id) && fragment.contains("agent=mailbox&amp;allowed=false"));
+    let live = page
+        .split_once("id=\"live\"")
+        .unwrap()
+        .1
+        .split_once("</div>")
+        .unwrap()
+        .0;
+    assert!(live.contains("agent=mailbox&amp;allowed=false"));
+    daemon
+        .client()
+        .set_requester("mailbox", false)
+        .await
+        .unwrap();
+    let refreshed = web.page("/part/requests").await;
+    assert!(refreshed.contains("거절") && refreshed.contains("agent=mailbox&amp;allowed=true"));
+}
+
+#[tokio::test]
+async fn a_partial_waiting_list_still_offers_off_without_a_count() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("partial.sock");
+    super::harness::responding(&socket, |line| {
+        let wire: serde_json::Value = serde_json::from_str(line).unwrap();
+        let body = match wire["body"]["op"].as_str().unwrap() {
+            "agent_requests" => serde_json::json!({"type":"agent_requests","data":{
+                "requesters":{"mailbox":true},"page":{"more":true,"requests":[{
+                    "id":"one","requester":"mailbox","recipient":"helper","state":"pending",
+                    "created_ms":1,"expires_ms":10,"nonce":"frame","text":"sample","cleaned":false
+                }]}
+            }}),
+            _ => serde_json::json!({"type":"error","data":"unavailable"}),
+        };
+        Some(format!(
+            "{}\n",
+            serde_json::json!({"v":wire["v"],"body":body})
+        ))
+    });
+    let web = Web::start(socket).await;
+    web.log_in().await;
+    for lang in [Lang::Ko, Lang::En] {
+        let page = web
+            .get("/requester?agent=mailbox&allowed=false")
+            .header("Accept-Language", lang.code())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(page.contains("name=\"allowed\" value=\"false\""));
+        assert!(page.contains(lang.t("모두 거절", "declines all")));
+        assert!(!page.contains(lang.t("1건", "Waiting now: 1")));
+    }
 }
 
 #[tokio::test]
@@ -71,8 +144,10 @@ async fn only_detail_has_the_complete_escaped_delivery_in_the_page_language() {
         );
         let escaped = maud::html! { (shown) }.into_string();
         assert!(detail.contains(&format!("class=\"block text\">{escaped}</div>")));
-        assert_eq!(detail.matches("not a control").count(), 1);
-        assert!(!detail.contains("<button") && !detail.contains('\u{200b}'));
+        assert_eq!(detail.matches("not a control").count(), 2);
+        assert!(detail.contains(&format!("name=\"text\" value=\"{escaped}\"")));
+        assert_eq!(detail.matches("<button").count(), 2);
+        assert!(!detail.contains("<button>not") && !detail.contains('\u{200b}'));
     }
 }
 

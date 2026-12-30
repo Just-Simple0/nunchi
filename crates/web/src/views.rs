@@ -51,8 +51,19 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route("/task", get(tasks::detail_page))
         .route("/rooms", get(rooms::page))
         .route("/approvals", get(approvals::page))
-        .route("/requests", get(requests::page))
-        .route("/request", get(requests::detail_page))
+        .merge(
+            Router::new()
+                .route("/requests", get(requests::page).post(requests::apply))
+                .route("/requester", get(requests::review))
+                .layer(axum::Extension(requests::Reviews::default()))
+                .layer(DefaultBodyLimit::max(MAX_ROOM_FORM_BYTES)),
+        )
+        .route(
+            "/request",
+            get(requests::detail_page)
+                .post(requests::decide)
+                .layer(DefaultBodyLimit::max(requests::MAX_BYTES)),
+        )
         .route("/search", get(search::page))
         .route("/part/nav", get(layout::nav_part))
         .route("/part/agents", get(composer::agents_part))

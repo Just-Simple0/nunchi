@@ -97,7 +97,7 @@ pub fn message(
 }
 
 /// A request one agent makes of another, on its way to the recipient.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Asked<'a> {
     /// The agent that filed the request, as nunchi's configuration names it.
     pub requester: &'a str,

@@ -286,15 +286,29 @@ impl Write for Captured {
 
 #[tokio::test]
 async fn logs_hold_no_secrets_prompts_or_replies() {
+    // Callsite interest is shared across threads. Capture the very first event in a
+    // process where no parallel test can register a competing subscriber.
+    const CHILD: &str = "NUNCHI_WEB_LOG_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(CHILD, "1")
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "isolated log capture failed");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
     let captured = Captured::default();
     let writer = captured.clone();
-    let _guard = tracing::subscriber::set_default(
+    tracing::subscriber::set_global_default(
         tracing_subscriber::fmt()
             // The test's own HTTP client is not the server.
             .with_env_filter("trace,reqwest=off,hyper_util::client=off")
             .with_writer(move || writer.clone())
             .finish(),
-    );
+    )
+    .unwrap();
     let daemon = Daemon::start().await;
     let web = Web::start(daemon.socket()).await;
     web.login_request("wrong-code-guess").send().await.unwrap();
@@ -305,6 +319,31 @@ async fn logs_hold_no_secrets_prompts_or_replies() {
     daemon.record(&task.id, ProviderEvent::Reply("private-reply".into()));
     web.page("/chat").await;
     web.page("/search?q=private-prompt").await;
+    let id = super::agent_requests::file(&daemon, "sample", "private-request").await;
+    let path = format!("/request?id={id}");
+    let page = web.page(&path).await;
+    let (shown, _) = page
+        .split_once("class=\"block text\">")
+        .unwrap()
+        .1
+        .split_once("</div>")
+        .unwrap();
+    let fields = [
+        ("csrf", web.app.secrets.csrf.as_str()),
+        ("id", &id),
+        ("language", "ko"),
+        ("text", shown),
+        ("step", "deliver"),
+    ];
+    let result = web
+        .post(&path, &fields)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(result.contains("request-task"));
     tracing::debug!(target: "nunchi_web", "marker");
     let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
     assert!(log.contains("marker"), "the capture works");
@@ -317,7 +356,8 @@ async fn logs_hold_no_secrets_prompts_or_replies() {
         &secrets.base,
         "private-prompt",
         "private-reply",
+        "private-request",
     ] {
-        assert!(!log.contains(secret), "logged {secret}: {log}");
+        assert!(!log.contains(secret), "private data in logs");
     }
 }

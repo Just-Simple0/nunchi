@@ -47,6 +47,7 @@ async fn poll(state: RequestState, source: Option<usize>, total: usize) -> ([Str
                     "requester":from,"id":id,"state":"working","text":"","claims":1
                 }}})
             }
+            "status" => json!({"type":"error","data":"unavailable"}),
             _ => panic!("unexpected request"),
         };
         Some(format!("{}\n", json!({"v":wire["v"],"body":body})))
@@ -80,13 +81,30 @@ async fn decisions_show_only_the_filed_text_and_skip_provenance() {
             assert!(
                 page.contains("class=\"block text\">&lt;button&gt;sample&lt;/button&gt;</div>")
             );
-            assert!(!page.contains("frame") && !page.contains("notice warn"));
+            assert!(!page.contains("frame"));
+            if state == RequestState::Confirmed {
+                assert!(page.contains(lang.t("진행 상황", "progress is unknown")));
+                assert!(
+                    !page
+                        .to_lowercase()
+                        .contains(lang.t("전달했어", "delivered"))
+                );
+            } else {
+                assert!(!page.contains("notice warn"));
+            }
             assert_eq!(
                 page.contains("/task?id=sent"),
                 state == RequestState::Confirmed
             );
         }
-        assert_eq!(calls, 2);
+        assert_eq!(
+            calls,
+            if state == RequestState::Confirmed {
+                4
+            } else {
+                2
+            }
+        );
     }
 }
 
