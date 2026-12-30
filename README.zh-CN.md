@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 脚本不需要管理员权限，也不会修改 `~/.nunchi`。如果安装目录不在 `PATH` 中，脚本会在 shell 启动文件（zsh：如果已导出 `ZDOTDIR` 变量，则为其中的 `.zshrc`，否则为 `~/.zshrc`；bash 为 `~/.bash_profile`、`~/.bash_login` 或 `~/.profile`）中添加一个以 `# >>> nunchi >>>` 标记的代码块，之后请打开新的终端。其他 shell 只会显示需要添加的那一行。如果不希望脚本修改 shell 文件，请设置 `NUNCHI_NO_MODIFY_PATH=1`。这些选项放在 `sh` 前面。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.2.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 **校验范围与局限：** 如果下载文件的 SHA-256 与同一发布中的 `SHA256SUMS` 不一致，脚本会拒绝安装。这能拦住传输损坏，但如果整个发布连同校验文件一起被篡改，脚本无法察觉，也不会校验安装脚本本身。通过 `curl` 下载的文件不会带有 macOS 的隔离（quarantine）标记，首次运行时系统不会做额外检查，因此校验和与下方的构建来源证明很重要。
@@ -42,20 +42,28 @@ gh auth login   # 仅首次需要
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.2.0   # 替换为实际下载的版本
+  --source-ref refs/tags/v0.3.0   # 替换为实际下载的版本
 ```
 
 这项验证不代表代码绝对安全，只说明二进制文件是在哪里、由哪个提交构建出来的。
 
-**更新：** 0.2.0 会在守护进程首次启动时升级历史数据库，之后 v0.1.0 将无法再打开它。请先备份：
+**更新：** 0.3.0 会在守护进程首次启动时升级历史数据库，之后旧版本将无法再打开它。请先让进行中的任务完成，然后备份：
 
 ```bash
 home="${NUNCHI_HOME:-$HOME/.nunchi}"
-test -s "$home/ledger.db" && test ! -e "$home/ledger-v0.1.0.db" &&
-  sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'" && echo "backup ok"
+backup="$home/ledger-before-0.3.0.db"
+if [ ! -s "$home/ledger.db" ]; then echo "backup failed: no ledger.db in $home"
+elif [ -e "$backup" ]; then echo "backup failed: $backup already exists and was not changed"
+elif sqlite3 "$home/ledger.db" ".backup '$backup.part'" && mv "$backup.part" "$backup"; then echo "backup ok"
+else echo "backup failed"
+fi
 ```
 
-如果没有显示 `backup ok`，请到此为止，不要更新。该命令不会覆盖已有的备份。重启守护进程会使进行中的任务失败，官方 Pickle 和 Duet inbox 中的任务除外。然后重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
+如果没有显示 `backup ok`，请到此为止，不要更新。该命令不会覆盖已有的备份；如果之前尝试时留下了 `ledger-before-0.3.0.db`，请改名后重新运行。
+
+如需回退，请停止守护进程和服务（使用自动启动时，先关闭公开地址并运行 `nunchi service uninstall`），把 `ledger.db`、`ledger.db-wal` 和 `ledger.db-shm` 移出该文件夹，将备份复制为 `ledger.db`，再用 `NUNCHI_VERSION` 安装原来的版本并启动。备份之后的记录会全部丢失，备份中未完成的 inbox 任务可能会再次下发，请先阅读[发布检查清单](docs/release-checklist.md)（韩语）第 5 节的第 3 步。
+
+重启守护进程会使进行中的任务失败，官方 Pickle 和 Duet inbox 中的任务除外。然后重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
 
 **卸载：** 如果开启了自动启动，先关闭公网地址再运行 `nunchi service uninstall`（如果指定过 `NUNCHI_HOME`，请使用相同的值）。然后执行：
 

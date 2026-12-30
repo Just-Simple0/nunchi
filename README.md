@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 The script doesn't ask for root privileges or touch `~/.nunchi`. If the install directory isn't on your `PATH`, it adds it in a block marked `# >>> nunchi >>>` to your shell's startup file (for zsh, `.zshrc` in `ZDOTDIR` if that variable is exported, otherwise `~/.zshrc`; `~/.bash_profile`, `~/.bash_login`, or `~/.profile` for bash), so open a new terminal afterwards. For other shells it prints the line to add. To keep it from editing shell files, set `NUNCHI_NO_MODIFY_PATH=1`. Set options before `sh` to override the defaults.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.2.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 **What this checks and what it doesn't:** The script aborts if the downloaded archive's SHA-256 doesn't match `SHA256SUMS` from the same release. That catches corrupted downloads, not a compromised release where both files were swapped, and it doesn't verify the install script itself. Files fetched with `curl` don't get macOS's quarantine flag, so macOS skips its first-run check. That makes the checksum and the provenance check below worth doing.
@@ -42,20 +42,28 @@ gh auth login   # first time only
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.2.0   # replace with the downloaded version
+  --source-ref refs/tags/v0.3.0   # replace with the downloaded version
 ```
 
 Attestation doesn't prove the code is safe. It only proves where and from which commit the binary was built.
 
-**Updating:** 0.2.0 upgrades the history database the first time the daemon starts, and v0.1.0 can't open it after that. Back it up first:
+**Updating:** 0.3.0 upgrades the history database the first time its daemon starts, and older versions can't open it after that. Let tasks in progress finish, then back it up first:
 
 ```bash
 home="${NUNCHI_HOME:-$HOME/.nunchi}"
-test -s "$home/ledger.db" && test ! -e "$home/ledger-v0.1.0.db" &&
-  sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'" && echo "backup ok"
+backup="$home/ledger-before-0.3.0.db"
+if [ ! -s "$home/ledger.db" ]; then echo "backup failed: no ledger.db in $home"
+elif [ -e "$backup" ]; then echo "backup failed: $backup already exists and was not changed"
+elif sqlite3 "$home/ledger.db" ".backup '$backup.part'" && mv "$backup.part" "$backup"; then echo "backup ok"
+else echo "backup failed"
+fi
 ```
 
-If it does not print `backup ok`, stop and do not update. It never overwrites an earlier backup. Restarting the daemon fails tasks in progress, except those in the official Pickle and Duet inboxes. Then run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
+If it does not print `backup ok`, stop and do not update. It never overwrites an earlier backup; if `ledger-before-0.3.0.db` is left over from an earlier try, rename it and run the commands again.
+
+To go back, stop the daemon and servers (with auto-start, close your public URLs and run `nunchi service uninstall`), move `ledger.db`, `ledger.db-wal` and `ledger.db-shm` out of the folder, copy the backup to `ledger.db`, then install the version you had with `NUNCHI_VERSION` and start it again. Everything recorded after the backup is lost, and unfinished inbox tasks in it may be handed out again, so read step 3 of section 5 in the [release checklist](docs/release-checklist.md) (Korean) first.
+
+Restarting the daemon fails tasks in progress, except those in the official Pickle and Duet inboxes. Then run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
 
 **Removing:** If you use auto-start, close any public URLs first and run `nunchi service uninstall` (with the same `NUNCHI_HOME` if you set one). Then run:
 

@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 管理者権限は不要で、`~/.nunchi` は変更しません。インストール先が `PATH` にない場合は、シェルの起動ファイル（zsh は `ZDOTDIR` が export されていればその中の `.zshrc`、なければ `~/.zshrc`、bash は `~/.bash_profile`、`~/.bash_login`、`~/.profile` のいずれか）に `# >>> nunchi >>>` で囲んだブロックを追加するので、新しいターミナルを開いてください。その他のシェルでは、追加する行を表示するだけです。シェルのファイルを変更させたくない場合は `NUNCHI_NO_MODIFY_PATH=1` を指定します。環境変数は `sh` の前に置きます。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.2.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 **検証される点とされない点:** スクリプトは取得したアーカイブの SHA-256 が同じリリースの `SHA256SUMS` と一致しない場合、インストールを中止します。転送中の破損は防げますが、チェックサムごとリリース全体が差し替えられた場合は検知できず、インストールスクリプト自体も検証しません。`curl` で取得したファイルには macOS の隔離（quarantine）属性が付かないため、初回起動時のシステム検査も行われません。そのためチェックサムと下の来歴確認が重要です。
@@ -42,20 +42,28 @@ gh auth login   # 初回のみ
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.2.0   # 取得したバージョンに変更
+  --source-ref refs/tags/v0.3.0   # 取得したバージョンに変更
 ```
 
 この確認はコードの安全性を保証するものではありません。どこでどのコミットからビルドされたかを示すだけです。
 
-**アップデート:** 0.2.0 は、デーモンを最初に起動したときに履歴データベースをアップグレードします。その後は v0.1.0 で開けなくなるため、先にバックアップしてください。
+**アップデート:** 0.3.0 は、デーモンを最初に起動したときに履歴データベースをアップグレードします。その後は以前のバージョンで開けなくなります。実行中のタスクを終わらせてから、先にバックアップしてください。
 
 ```bash
 home="${NUNCHI_HOME:-$HOME/.nunchi}"
-test -s "$home/ledger.db" && test ! -e "$home/ledger-v0.1.0.db" &&
-  sqlite3 "$home/ledger.db" ".backup '$home/ledger-v0.1.0.db'" && echo "backup ok"
+backup="$home/ledger-before-0.3.0.db"
+if [ ! -s "$home/ledger.db" ]; then echo "backup failed: no ledger.db in $home"
+elif [ -e "$backup" ]; then echo "backup failed: $backup already exists and was not changed"
+elif sqlite3 "$home/ledger.db" ".backup '$backup.part'" && mv "$backup.part" "$backup"; then echo "backup ok"
+else echo "backup failed"
+fi
 ```
 
-`backup ok` と表示されなければ、そこで止めてアップデートしないでください。既存のバックアップは上書きしません。デーモンを再起動すると実行中のタスクは失敗になります。ただし公式の Pickle と Duet の inbox にあるタスクは除きます。そのあとインストールコマンドをもう一度実行します。導入済みのバージョンが最新リリースより新しい場合は上書きせず通知します。あえてダウングレードするときは `NUNCHI_VERSION` を指定してください。ただし古いバージョンは新しいバージョンが書き込んだ履歴を開けないことがあります。更新後はターミナルで起動していたデーモン、サーバー、MCP クライアントを再起動してください。launchd の自動起動を使っている場合は、利用中の公式経路アシスタントをすべて並べて `nunchi service install <アシスタント一覧>` を再実行すると、新しいバージョンに切り替わります。
+`backup ok` と表示されなければ、そこで止めてアップデートしないでください。既存のバックアップは上書きしません。以前の試行で作った `ledger-before-0.3.0.db` が残っている場合は、名前を変えてから再実行してください。
+
+元に戻すには、デーモンとサーバーを停止し（自動起動を使っている場合は公開 URL を閉じて `nunchi service uninstall` を実行）、`ledger.db`、`ledger.db-wal`、`ledger.db-shm` をフォルダーの外へ移し、バックアップを `ledger.db` にコピーしてから、`NUNCHI_VERSION` で使っていたバージョンをインストールして起動します。バックアップ後の記録はすべて失われ、未完了の inbox タスクは再び引き渡されることがあるため、先に[リリースチェックリスト](docs/release-checklist.md)（韓国語）の 5 節の手順 3 を読んでください。
+
+デーモンを再起動すると実行中のタスクは失敗になります。ただし公式の Pickle と Duet の inbox にあるタスクは除きます。そのあとインストールコマンドをもう一度実行します。導入済みのバージョンが最新リリースより新しい場合は上書きせず通知します。あえてダウングレードするときは `NUNCHI_VERSION` を指定してください。ただし古いバージョンは新しいバージョンが書き込んだ履歴を開けないことがあります。更新後はターミナルで起動していたデーモン、サーバー、MCP クライアントを再起動してください。launchd の自動起動を使っている場合は、利用中の公式経路アシスタントをすべて並べて `nunchi service install <アシスタント一覧>` を再実行すると、新しいバージョンに切り替わります。
 
 **アンインストール:** 自動起動を使っている場合は、先に公開 URL を閉じてから `nunchi service uninstall` を実行します（`NUNCHI_HOME` を指定していた場合は同じ値で）。その後、次を実行します。
 
