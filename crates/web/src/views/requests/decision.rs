@@ -14,7 +14,7 @@ use nunchi_core::request::{AgentRequest, Decision, DecisionOutcome, RequestActio
 use serde::Deserialize;
 use tokio::time::timeout;
 
-use super::{Surface, View, find, length, missing, status};
+use super::{View, find, length, missing, status};
 use crate::auth::same;
 use crate::data::{self, RequestWork};
 use crate::send::line_feeds;
@@ -204,7 +204,7 @@ pub(in crate::views) async fn decide(
                 },
                 _ => receipt(lang, row.state, outcome),
             };
-            html! { (receipt) (render(View::new(lang, Surface::Page), &app, &row).await) }
+            html! { (receipt) (render(View::new(lang), &app, &row).await) }
         }
         Ok(Ok(None)) => missing(lang, &app.secrets.base),
         Ok(Err(_)) | Err(_) => super::unknown(lang, &app, Some(&id)),

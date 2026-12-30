@@ -128,8 +128,30 @@ class Element {
   }
 }
 
+// The fixtures use plain text inside time elements. Keep the rest of the markup
+// verbatim so the swap tests can also observe a change outside those elements.
+class Template {
+  set innerHTML(markup) {
+    this.content = new Element("fragment");
+    this.parts = [];
+    const source = markup ?? "";
+    let offset = 0;
+    for (const match of source.matchAll(/(<time ([^>]+)>)([^<]*)<\/time>/g)) {
+      const attrs = [...match[2].matchAll(/([\w-]+)="([^"]*)"/g)].map(([, k, v]) => [k, v]);
+      const node = new Element("time", Object.fromEntries(attrs), match[3]);
+      this.content.append(node);
+      this.parts.push(source.slice(offset, match.index), match[1], node, "</time>");
+      offset = match.index + match[0].length;
+    }
+    this.parts.push(source.slice(offset));
+  }
+  get innerHTML() {
+    return this.parts.map((part) => part.textContent ?? part).join("");
+  }
+}
+
 /** A chat page with the script running in it. */
-function page(lang = "ko", overview = false, { loaded = true, room = false, passing = false, arrived = false, hidden = false, section = "chat" } = {}) {
+function page(lang = "ko", overview = false, { loaded = true, room = false, passing = false, arrived = false, hidden = false, section = "chat", initial = "" } = {}) {
   const button = new Element("button", { type: "submit" });
   const result = new Element("div", { id: "send-result" });
   const prompt = new Element("textarea", { id: "prompt" });
@@ -143,6 +165,7 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
   composer.requestSubmit = () => {};
   prompt.form = composer;
   const live = new Element("div", { id: "live", "data-poll": "", "data-read": "" });
+  live.innerHTML = initial;
   if (overview) live.setAttribute("data-overview", "");
   const connection = new Element("div", { id: "connection" });
   const body = new Element("body", {}, connection, live, composer);
@@ -172,7 +195,7 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
     getElementById: (id) => body.querySelector("#" + id),
     querySelector: (selector) => body.querySelector(selector),
     querySelectorAll: (selector) => body.querySelectorAll(selector),
-    createElement: (tag) => (tag === "template" ? { innerHTML: "" } : new Element(tag)),
+    createElement: (tag) => (tag === "template" ? new Template() : new Element(tag)),
   };
   vm.runInNewContext(SOURCE, {
     document,
@@ -256,6 +279,28 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
     emit, paint, question, went, press, answer, poll, said, intervals,
   };
 }
+
+test("the first poll and later polls ignore only clock labels, not instants or other content", () => {
+  for (const section of ["requests", "chat", "tasks", "approvals"]) {
+    const markup = (left, ago, expiry = 4200000, at = 1000, text = "waiting") =>
+      `<time data-remaining="${expiry}">${left}</time><p>${text}</p><time data-ms="${at}">${ago}</time>`;
+    const ui = page("en", false, { section, initial: markup("2 min left", "Just now") });
+    const swap = (serverResponse) => {
+      const detail = {
+        requestConfig: { elt: ui.live }, target: ui.live, shouldSwap: true, serverResponse,
+      };
+      ui.emit("htmx:beforeSwap", { detail });
+      return detail.shouldSwap;
+    };
+    assert.equal(swap(markup("1 min left", "1 min ago")), false);
+    assert.equal(swap(markup("1 min left", "1 min ago", 4200001)), true);
+    assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001)), false);
+    assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001, 1001)), true);
+    assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001, 1001, "changed")), true);
+    assert.equal(swap('<time data-elapsed="1000"></time>'), true);
+    assert.equal(swap('<time data-elapsed="2000"></time>'), true);
+  }
+});
 
 test("waiting requests count down locally without swapping the preview or changing its state", () => {
   for (const lang of ["ko", "en"]) {

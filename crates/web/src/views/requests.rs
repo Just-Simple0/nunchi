@@ -50,34 +50,25 @@ fn now_ms() -> i64 {
 }
 
 #[derive(Clone, Copy)]
-enum Surface {
-    Page,
-    Poll,
-}
-
-#[derive(Clone, Copy)]
 struct View {
     lang: Lang,
-    surface: Surface,
     now: i64,
 }
 
 impl View {
-    fn new(lang: Lang, surface: Surface) -> Self {
+    fn new(lang: Lang) -> Self {
         Self {
             lang,
-            surface,
             now: now_ms(),
         }
     }
 
     fn timing(self, row: &AgentRequest) -> Html {
-        // Full pages work without JavaScript. Polls only carry the stable instant so
-        // neither a countdown nor a neighbouring decision can replace a live form.
+        // htmx can replace this fragment even if app.js never loaded.
         let remaining = row.decided_ms.is_none().then_some(row.expires_ms);
         html! {
             time data-ms=[row.decided_ms] data-remaining=[remaining] {
-                @if matches!(self.surface, Surface::Page) { (relative(self.lang, row, self.now)) }
+                (relative(self.lang, row, self.now))
             }
         }
     }
@@ -196,11 +187,7 @@ pub(crate) async fn page(Extension(lang): Extension<Lang>, State(app): State<Arc
 
 fn index(lang: Lang, app: &App, data: &AgentRequests) -> Html {
     let url = format!("{}/part/requests", app.secrets.base);
-    live(
-        lang,
-        url,
-        Ok(list(View::new(lang, Surface::Page), app, data)),
-    )
+    live(lang, url, Ok(list(View::new(lang), app, data)))
 }
 
 pub(crate) async fn part(
@@ -210,7 +197,7 @@ pub(crate) async fn part(
     let data = app.client.agent_requests(RequestQuery::default()).await;
     fragment(
         lang,
-        data.map(|data| list(View::new(lang, Surface::Poll), &app, &data))
+        data.map(|data| list(View::new(lang), &app, &data))
             .map_err(Into::into),
     )
 }
@@ -287,10 +274,7 @@ pub(crate) async fn detail_page(
         .as_ref()
         .ok()
         .map(|q| format!("{base}/part/request?id={}", query_value(&q.id)));
-    let body = match (
-        url,
-        detail(View::new(lang, Surface::Page), &app, selection).await,
-    ) {
+    let body = match (url, detail(View::new(lang), &app, selection).await) {
         (Some(url), Ok(Some(body))) => live(lang, url, Ok(body)),
         (Some(url), Err(why)) => live(lang, url, Err(why)),
         _ => missing(lang, base),
@@ -310,7 +294,7 @@ pub(crate) async fn detail_part(
     State(app): State<Arc<App>>,
     selection: Selection,
 ) -> Response {
-    let found = detail(View::new(lang, Surface::Poll), &app, selection).await;
+    let found = detail(View::new(lang), &app, selection).await;
     fragment(
         lang,
         found.map(|x| x.unwrap_or_else(|| missing(lang, &app.secrets.base))),

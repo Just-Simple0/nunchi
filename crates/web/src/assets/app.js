@@ -70,18 +70,16 @@ let scrolled = null;
 function normal(markup) {
   const template = document.createElement("template");
   template.innerHTML = markup;
+  // Ignore changing labels only in this comparison copy. The instant and every
+  // other attribute still participate, and the actual response stays readable.
+  for (const time of template.content.querySelectorAll("time[data-remaining], time[data-ms]")) {
+    time.textContent = "";
+  }
   return template.innerHTML;
 }
 
-// Match the first poll before writing local times. Only the full request page
-// includes fallback labels for readers without the script.
-const requestsPage = document.body.dataset.section === "requests";
+// Remember each initial fragment before writing local times.
 for (const region of document.querySelectorAll("[data-poll]")) {
-  if (requestsPage && region.id === "live") {
-    for (const time of region.querySelectorAll("time[data-remaining], time[data-ms]")) {
-      time.textContent = "";
-    }
-  }
   shown.set(region, normal(region.innerHTML));
 }
 
@@ -565,7 +563,7 @@ const arrived = document.querySelector("[data-ack]");
 if (arrived) arrived.dataset.state = "held";
 acknowledge();
 setInterval(refreshPicker, 3_000);
-if (requestsPage || document.querySelector("[data-overview]")) {
+if (document.body.dataset.section === "requests" || document.querySelector("[data-overview]")) {
   setInterval(() => {
     if (!document.hidden) writeDurations();
   }, 15_000);

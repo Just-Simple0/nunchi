@@ -1,4 +1,4 @@
-use super::{AgentRequest, AgentRequests, App, Lang, RequestState, Surface, View, decision, list};
+use super::{AgentRequest, AgentRequests, App, Lang, RequestState, View, decision, list};
 use nunchi_core::{ipc::Client, request::RequestPage};
 
 fn waiting() -> AgentRequest {
@@ -26,18 +26,14 @@ fn remaining_time_counts_down_to_expiry_not_filing() {
         (7_999_999, "1분 미만 남음", "Less than 1 min left"),
     ] {
         for (lang, label) in [(Lang::Ko, ko), (Lang::En, en)] {
-            let view = View {
-                lang,
-                surface: Surface::Page,
-                now,
-            };
+            let view = View { lang, now };
             assert!(view.timing(&row).into_string().contains(label));
         }
     }
 }
 
 #[tokio::test]
-async fn a_minute_change_keeps_the_entire_list_and_decision_form_identical() {
+async fn a_minute_changes_only_the_fallback_labels_in_the_list_and_detail() {
     let home = tempfile::tempdir().unwrap();
     let client = Client::new(home.path().join("absent.sock"));
     let (app, _) = App::new(client, 0, None).unwrap();
@@ -55,22 +51,26 @@ async fn a_minute_change_keeps_the_entire_list_and_decision_form_identical() {
         requesters: Default::default(),
     };
     for lang in [Lang::Ko, Lang::En] {
-        let poll = |now| View {
-            lang,
-            surface: Surface::Poll,
-            now,
-        };
+        let poll = |now| View { lang, now };
         let rows = |now| list(poll(now), &app, &data).into_string();
         let detail = async |now| {
             decision::render(poll(now), &app, &data.page.requests[0])
                 .await
                 .into_string()
         };
-        assert_eq!(rows(100_000), rows(160_000));
-        assert!(rows(100_000).contains("data-ms=\"100000\""));
-        assert!(rows(100_000).contains("data-remaining=\"8000000\""));
+        let before = lang.t("2시간 11분 남음", "2 hr 11 min left");
+        let after = lang.t("2시간 10분 남음", "2 hr 10 min left");
+        let recent = lang.t("방금", "Just now");
+        let older = lang.t("1분 전", "1 min ago");
+        let list = rows(100_000);
+        assert!(list.contains(&format!("data-ms=\"100000\">{recent}</time>")));
+        assert!(list.contains(&format!("data-remaining=\"8000000\">{before}</time>")));
+        assert_eq!(
+            list.replace(before, after).replace(recent, older),
+            rows(160_000)
+        );
         let first = detail(100_000).await;
-        assert!(first.contains("id=\"deliver\""));
-        assert!(first == detail(160_000).await);
+        assert!(first.contains("id=\"deliver\"") && first.contains(before));
+        assert!(first.replace(before, after) == detail(160_000).await);
     }
 }
