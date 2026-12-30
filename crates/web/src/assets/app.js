@@ -22,11 +22,20 @@ function elapsed(ms) {
   return t(`${days}일 전`, days === 1 ? "1 day ago" : `${days} days ago`);
 }
 
-function writeElapsed() {
+function remaining(ms) {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return t("1분 미만 남음", "Less than 1 min left");
+  if (minutes < 60) return t(`${minutes}분 남음`, `${minutes} min left`);
+  const hours = Math.floor(minutes / 60);
+  return t(`${hours}시간 ${minutes % 60}분 남음`, `${hours} hr ${minutes % 60} min left`);
+}
+
+function writeDurations() {
   const now = Date.now();
-  for (const element of document.querySelectorAll("time[data-elapsed]")) {
-    const ms = Number(element.dataset.elapsed);
-    const written = elapsed(now - ms);
+  for (const element of document.querySelectorAll("time[data-elapsed], time[data-remaining]")) {
+    const { elapsed: start, remaining: end } = element.dataset;
+    const ms = Number(start ?? end);
+    const written = end === undefined ? elapsed(now - ms) : remaining(ms - now);
     if (element.textContent === written) continue;
     element.dateTime = new Date(ms).toISOString();
     element.textContent = written;
@@ -34,7 +43,7 @@ function writeElapsed() {
 }
 
 function writeTimes(root) {
-  writeElapsed();
+  writeDurations();
   const today = new Date().toDateString();
   for (const element of root.querySelectorAll("time[data-ms]")) {
     const at = new Date(Number(element.dataset.ms));
@@ -64,9 +73,15 @@ function normal(markup) {
   return template.innerHTML;
 }
 
-// What the page arrived with counts as swapped, so an unchanged first answer keeps the
-// reader's selection. Read before the script writes anything into the regions.
+// Match the first poll before writing local times. Only the full request page
+// includes fallback labels for readers without the script.
+const requestsPage = document.body.dataset.section === "requests";
 for (const region of document.querySelectorAll("[data-poll]")) {
+  if (requestsPage && region.id === "live") {
+    for (const time of region.querySelectorAll("time[data-remaining], time[data-ms]")) {
+      time.textContent = "";
+    }
+  }
   shown.set(region, normal(region.innerHTML));
 }
 
@@ -535,7 +550,7 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
-  writeElapsed();
+  writeDurations();
   for (const element of document.querySelectorAll("[data-poll]")) {
     htmx.trigger(element, "refresh");
   }
@@ -550,9 +565,9 @@ const arrived = document.querySelector("[data-ack]");
 if (arrived) arrived.dataset.state = "held";
 acknowledge();
 setInterval(refreshPicker, 3_000);
-if (document.querySelector("[data-overview]")) {
+if (requestsPage || document.querySelector("[data-overview]")) {
   setInterval(() => {
-    if (!document.hidden) writeElapsed();
+    if (!document.hidden) writeDurations();
   }, 15_000);
 }
 document.querySelector("[data-keep-scroll] [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });

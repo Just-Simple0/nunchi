@@ -125,12 +125,24 @@ async fn only_detail_has_the_complete_escaped_delivery_in_the_page_language() {
         web.log_in().await;
         for path in ["/requests", "/part/requests"] {
             let list = web.page(path).await;
+            assert!(list.contains(&format!("data-remaining=\"{}\"", request.expires_ms)));
+            assert_eq!(
+                list.contains(lang.t("분 남음", "min left")),
+                path == "/requests"
+            );
             assert!(list.contains(&format!("/request?id={id}")));
             assert!(list.contains(count) && list.contains("mailbox") && list.contains("helper"));
             assert!(!list.contains("<form") && !list.contains("<button"));
             assert!(!list.contains("not a control") && !list.contains(&request.nonce));
         }
         let detail = web.page(&format!("/request?id={id}")).await;
+        assert!(detail.contains(lang.t("분 남음", "min left")));
+        let poll = web.page(&format!("/part/request?id={id}")).await;
+        assert!(poll.contains(&format!(
+            "data-remaining=\"{}\"></time>",
+            request.expires_ms
+        )));
+        assert!(poll.contains("id=\"deliver\""));
         assert!(menu(&detail).contains(title));
         assert!(detail.contains(count) && detail.contains(lang.t("보이지 않는", "hidden")));
         let shown = request_message(

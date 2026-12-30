@@ -1,8 +1,8 @@
-use super::{AgentRequest, Lang, RequestState, timing};
+use super::{AgentRequest, AgentRequests, App, Lang, RequestState, Surface, View, decision, list};
+use nunchi_core::{ipc::Client, request::RequestPage};
 
-#[test]
-fn remaining_time_counts_down_to_expiry_not_filing() {
-    let row = AgentRequest {
+fn waiting() -> AgentRequest {
+    AgentRequest {
         id: "id".into(),
         requester: "sender".into(),
         recipient: "receiver".into(),
@@ -14,13 +14,63 @@ fn remaining_time_counts_down_to_expiry_not_filing() {
         expires_ms: 8_000_000,
         decided_ms: None,
         task_id: None,
-    };
+    }
+}
+
+#[test]
+fn remaining_time_counts_down_to_expiry_not_filing() {
+    let row = waiting();
     for (now, ko, en) in [
         (3_800_000, "1시간 10분 남음", "1 hr 10 min left"),
         (7_880_000, "2분 남음", "2 min left"),
         (7_999_999, "1분 미만 남음", "Less than 1 min left"),
     ] {
-        assert!(timing(Lang::Ko, &row, now).into_string().contains(ko));
-        assert!(timing(Lang::En, &row, now).into_string().contains(en));
+        for (lang, label) in [(Lang::Ko, ko), (Lang::En, en)] {
+            let view = View {
+                lang,
+                surface: Surface::Page,
+                now,
+            };
+            assert!(view.timing(&row).into_string().contains(label));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_minute_change_keeps_the_entire_list_and_decision_form_identical() {
+    let home = tempfile::tempdir().unwrap();
+    let client = Client::new(home.path().join("absent.sock"));
+    let (app, _) = App::new(client, 0, None).unwrap();
+    let decided = AgentRequest {
+        id: "other".into(),
+        state: RequestState::Declined,
+        decided_ms: Some(100_000),
+        ..waiting()
+    };
+    let data = AgentRequests {
+        page: RequestPage {
+            requests: vec![waiting(), decided],
+            more: false,
+        },
+        requesters: Default::default(),
+    };
+    for lang in [Lang::Ko, Lang::En] {
+        let poll = |now| View {
+            lang,
+            surface: Surface::Poll,
+            now,
+        };
+        let rows = |now| list(poll(now), &app, &data).into_string();
+        let detail = async |now| {
+            decision::render(poll(now), &app, &data.page.requests[0])
+                .await
+                .into_string()
+        };
+        assert_eq!(rows(100_000), rows(160_000));
+        assert!(rows(100_000).contains("data-ms=\"100000\""));
+        assert!(rows(100_000).contains("data-remaining=\"8000000\""));
+        let first = detail(100_000).await;
+        assert!(first.contains("id=\"deliver\""));
+        assert!(first == detail(160_000).await);
     }
 }

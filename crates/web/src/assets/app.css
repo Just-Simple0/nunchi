@@ -386,7 +386,7 @@ button[data-offline] { cursor: not-allowed; }
 .facts dt { color: var(--ink-soft); }
 .facts dd { margin: 0; }
 /* A duration can be longer than the value column with wider text spacing. */
-[data-section="requests"] time { white-space: normal; }
+time[data-remaining] { white-space: normal; }
 .block { padding: var(--s3) var(--s4); border-radius: var(--radius); background: var(--surface); }
 .block.failure { background: var(--bad-bg); }
 .approval { padding: var(--s3) var(--s4); border-radius: var(--radius); background: var(--surface); }

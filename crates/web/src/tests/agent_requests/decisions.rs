@@ -56,6 +56,25 @@ async fn only_the_shown_text_reaches_one_task_even_on_two_presses() {
         assert_eq!(hidden(&altered, "text"), shown);
         assert!(daemon.tasks().await.is_empty());
         let crlf = shown.replace('\n', "\r\n");
+        let mut other = fields(&crlf);
+        other[2] = ("language", lang.t("en", "ko"));
+        let refused = web
+            .post(&path, &other)
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(refused.contains(lang.t("글이 달라", "text differs")));
+        assert_eq!(hidden(&refused, "text"), shown);
+        assert!(daemon.tasks().await.is_empty());
+        let saved = daemon
+            .client()
+            .agent_requests(RequestQuery::default())
+            .await
+            .unwrap();
+        assert_eq!(saved.page.requests[0].state, RequestState::Pending);
         let submit = || web.post(&path, &fields(&crlf)).send();
         let (one, two) = tokio::join!(submit(), submit());
         let tasks = daemon.tasks().await;

@@ -129,7 +129,7 @@ class Element {
 }
 
 /** A chat page with the script running in it. */
-function page(lang = "ko", overview = false, { loaded = true, room = false, passing = false, arrived = false, hidden = false } = {}) {
+function page(lang = "ko", overview = false, { loaded = true, room = false, passing = false, arrived = false, hidden = false, section = "chat" } = {}) {
   const button = new Element("button", { type: "submit" });
   const result = new Element("div", { id: "send-result" });
   const prompt = new Element("textarea", { id: "prompt" });
@@ -146,6 +146,7 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
   if (overview) live.setAttribute("data-overview", "");
   const connection = new Element("div", { id: "connection" });
   const body = new Element("body", {}, connection, live, composer);
+  body.dataset.section = section;
   if (passing) {
     // The page that passes a reply on arrives with its question.
     body.append(
@@ -164,6 +165,7 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
   const listen = (type, listener) =>
     listeners.set(type, [...(listeners.get(type) ?? []), listener]);
   const document = {
+    body,
     hidden,
     documentElement: { lang, style: { setProperty() {} }, scrollHeight: 0 },
     addEventListener: listen,
@@ -254,6 +256,38 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
     emit, paint, question, went, press, answer, poll, said, intervals,
   };
 }
+
+test("waiting requests count down locally without swapping the preview or changing its state", () => {
+  for (const lang of ["ko", "en"]) {
+    const ui = page(lang, false, { section: "requests" });
+    const time = new Element("time", { "data-remaining": "4200000" });
+    const markup = '<time data-remaining="4200000"></time>';
+    const swap = (serverResponse) => {
+      const detail = {
+        requestConfig: { elt: ui.live }, target: ui.live, shouldSwap: true, serverResponse,
+      };
+      ui.emit("htmx:beforeSwap", { detail });
+      return detail.shouldSwap;
+    };
+    assert.equal(swap(markup), true);
+    ui.live.append(time);
+    ui.emit("htmx:afterSwap", { detail: { target: ui.live } });
+    assert.equal(time.textContent, lang === "ko" ? "1시간 10분 남음" : "1 hr 10 min left");
+    for (const [now, ko, en] of [
+      [600_000, "1시간 0분 남음", "1 hr 0 min left"],
+      [4_080_000, "2분 남음", "2 min left"],
+      [4_140_000, "1분 남음", "1 min left"],
+      [4_199_999, "1분 미만 남음", "Less than 1 min left"],
+      [4_260_000, "1분 미만 남음", "Less than 1 min left"],
+    ]) {
+      ui.clock.now = now;
+      for (const tick of ui.intervals) tick();
+      assert.equal(time.textContent, lang === "ko" ? ko : en);
+      assert.equal(swap(markup), false);
+    }
+    assert.equal(swap('<time data-ms="4200000"></time>'), true);
+  }
+});
 
 test("elapsed labels age locally without replacing an unchanged fragment", () => {
   for (const lang of ["ko", "en"]) {

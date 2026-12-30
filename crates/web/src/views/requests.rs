@@ -49,8 +49,41 @@ fn now_ms() -> i64 {
     i64::try_from(now.as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The script replaces relative decision times with the reader's local clock.
-fn timing(lang: Lang, row: &AgentRequest, now: i64) -> Html {
+#[derive(Clone, Copy)]
+enum Surface {
+    Page,
+    Poll,
+}
+
+#[derive(Clone, Copy)]
+struct View {
+    lang: Lang,
+    surface: Surface,
+    now: i64,
+}
+
+impl View {
+    fn new(lang: Lang, surface: Surface) -> Self {
+        Self {
+            lang,
+            surface,
+            now: now_ms(),
+        }
+    }
+
+    fn timing(self, row: &AgentRequest) -> Html {
+        // Full pages work without JavaScript. Polls only carry the stable instant so
+        // neither a countdown nor a neighbouring decision can replace a live form.
+        let remaining = row.decided_ms.is_none().then_some(row.expires_ms);
+        html! {
+            time data-ms=[row.decided_ms] data-remaining=[remaining] {
+                @if matches!(self.surface, Surface::Page) { (relative(self.lang, row, self.now)) }
+            }
+        }
+    }
+}
+
+fn relative(lang: Lang, row: &AgentRequest, now: i64) -> Html {
     let ms = row.decided_ms.map_or_else(
         || row.expires_ms.saturating_sub(now),
         |at| now.saturating_sub(at),
@@ -58,7 +91,7 @@ fn timing(lang: Lang, row: &AgentRequest, now: i64) -> Html {
     let minutes = ms.max(0) / 60_000;
     let duration = match (minutes, lang) {
         (0, _) if row.decided_ms.is_some() => {
-            return html! { time data-ms=[row.decided_ms] { (lang.t("방금", "Just now")) } };
+            return html! { (lang.t("방금", "Just now")) };
         }
         (0, Lang::Ko) => "1분 미만".into(),
         (0, Lang::En) => "Less than 1 min".into(),
@@ -68,21 +101,20 @@ fn timing(lang: Lang, row: &AgentRequest, now: i64) -> Html {
         (_, Lang::En) => format!("{} hr {} min", minutes / 60, minutes % 60),
     };
     html! {
-        time data-ms=[row.decided_ms] {
-            (duration)
-            @if row.decided_ms.is_none() { (lang.t(" 남음", " left")) } @else { (lang.t(" 전", " ago")) }
-        }
+        (duration)
+        @if row.decided_ms.is_none() { (lang.t(" 남음", " left")) } @else { (lang.t(" 전", " ago")) }
     }
 }
 
-fn list(lang: Lang, app: &App, data: &AgentRequests) -> Html {
+fn list(view: View, app: &App, data: &AgentRequests) -> Html {
     html! {
-        (rows(lang, app, data))
-        (settings::links(lang, app, data))
+        (rows(view, app, data))
+        (settings::links(view.lang, app, data))
     }
 }
 
-fn rows(lang: Lang, app: &App, data: &AgentRequests) -> Html {
+fn rows(view: View, app: &App, data: &AgentRequests) -> Html {
+    let lang = view.lang;
     let page = &data.page;
     if page.requests.is_empty() {
         let message = if !data.requesters.is_empty() && data.requesters.values().all(|on| !on) {
@@ -102,7 +134,6 @@ fn rows(lang: Lang, app: &App, data: &AgentRequests) -> Html {
         .requests
         .partition_point(|r| r.state == RequestState::Pending);
     let (waiting, recent) = page.requests.split_at(split);
-    let now = now_ms();
     html! {
         @if page.more {
             p class="hint" data-partial {
@@ -124,7 +155,7 @@ fn rows(lang: Lang, app: &App, data: &AgentRequests) -> Html {
                                 span class="meta" {
                                     @if row.state != RequestState::Pending { (status(lang, row)) }
                                     span { (length(lang, row)) }
-                                    (timing(lang, row, now))
+                                    (view.timing(row))
                                 }
                             }
                         }
@@ -165,7 +196,11 @@ pub(crate) async fn page(Extension(lang): Extension<Lang>, State(app): State<Arc
 
 fn index(lang: Lang, app: &App, data: &AgentRequests) -> Html {
     let url = format!("{}/part/requests", app.secrets.base);
-    live(lang, url, Ok(list(lang, app, data)))
+    live(
+        lang,
+        url,
+        Ok(list(View::new(lang, Surface::Page), app, data)),
+    )
 }
 
 pub(crate) async fn part(
@@ -175,7 +210,8 @@ pub(crate) async fn part(
     let data = app.client.agent_requests(RequestQuery::default()).await;
     fragment(
         lang,
-        data.map(|data| list(lang, &app, &data)).map_err(Into::into),
+        data.map(|data| list(View::new(lang, Surface::Poll), &app, &data))
+            .map_err(Into::into),
     )
 }
 
@@ -191,7 +227,7 @@ fn missing(lang: Lang, base: &str) -> Html {
 
 type Selection = Result<Query<IdQuery>, QueryRejection>;
 
-async fn detail(lang: Lang, app: &App, selection: Selection) -> Result<Option<Html>, Unavailable> {
+async fn detail(view: View, app: &App, selection: Selection) -> Result<Option<Html>, Unavailable> {
     let Ok(Query(IdQuery { id })) = selection else {
         return Ok(None);
     };
@@ -199,7 +235,7 @@ async fn detail(lang: Lang, app: &App, selection: Selection) -> Result<Option<Ht
         return Ok(None);
     }
     match find(app, id).await? {
-        Some(row) => Ok(Some(decision::render(lang, app, &row).await)),
+        Some(row) => Ok(Some(decision::render(view, app, &row).await)),
         None => Ok(None),
     }
 }
@@ -251,7 +287,10 @@ pub(crate) async fn detail_page(
         .as_ref()
         .ok()
         .map(|q| format!("{base}/part/request?id={}", query_value(&q.id)));
-    let body = match (url, detail(lang, &app, selection).await) {
+    let body = match (
+        url,
+        detail(View::new(lang, Surface::Page), &app, selection).await,
+    ) {
         (Some(url), Ok(Some(body))) => live(lang, url, Ok(body)),
         (Some(url), Err(why)) => live(lang, url, Err(why)),
         _ => missing(lang, base),
@@ -271,7 +310,7 @@ pub(crate) async fn detail_part(
     State(app): State<Arc<App>>,
     selection: Selection,
 ) -> Response {
-    let found = detail(lang, &app, selection).await;
+    let found = detail(View::new(lang, Surface::Poll), &app, selection).await;
     fragment(
         lang,
         found.map(|x| x.unwrap_or_else(|| missing(lang, &app.secrets.base))),

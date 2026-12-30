@@ -14,7 +14,7 @@ use nunchi_core::request::{AgentRequest, Decision, DecisionOutcome, RequestActio
 use serde::Deserialize;
 use tokio::time::timeout;
 
-use super::{find, length, missing, now_ms, status, timing};
+use super::{Surface, View, find, length, missing, status};
 use crate::auth::same;
 use crate::data::{self, RequestWork};
 use crate::send::line_feeds;
@@ -57,7 +57,8 @@ async fn progress(lang: Lang, app: &App, row: &AgentRequest) -> Html {
     }
 }
 
-pub(super) async fn render(lang: Lang, app: &App, row: &AgentRequest) -> Html {
+pub(super) async fn render(view: View, app: &App, row: &AgentRequest) -> Html {
+    let lang = view.lang;
     let pending = row.state == RequestState::Pending;
     let origin = if pending {
         match timeout(
@@ -89,7 +90,7 @@ pub(super) async fn render(lang: Lang, app: &App, row: &AgentRequest) -> Html {
         dl class="facts" {
             dt { (lang.t("부탁한 비서", "From")) } dd { (row.requester) }
             dt { (lang.t("받을 비서", "To")) } dd { (row.recipient) }
-            dt { (lang.t("상태", "Status")) } dd { (status(lang, row)) " " (timing(lang, row, now_ms())) }
+            dt { (lang.t("상태", "Status")) } dd { (status(lang, row)) " " (view.timing(row)) }
             dt { (lang.t("글 길이", "Length")) } dd { (length(lang, row)) }
             @if let Some(id) = &row.task_id {
                 dt { (lang.t("작업", "Task")) }
@@ -203,7 +204,7 @@ pub(in crate::views) async fn decide(
                 },
                 _ => receipt(lang, row.state, outcome),
             };
-            html! { (receipt) (render(lang, &app, &row).await) }
+            html! { (receipt) (render(View::new(lang, Surface::Page), &app, &row).await) }
         }
         Ok(Ok(None)) => missing(lang, &app.secrets.base),
         Ok(Err(_)) | Err(_) => super::unknown(lang, &app, Some(&id)),

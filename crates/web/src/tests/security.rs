@@ -5,7 +5,7 @@ use reqwest::header;
 use super::harness::{Daemon, Web};
 use crate::{bind, login_url};
 
-const PRIVATE: [&str; 22] = [
+const PRIVATE: [&str; 27] = [
     "/room?id=x",
     "/room/relay?id=x",
     "/room/stop?id=x",
@@ -18,6 +18,11 @@ const PRIVATE: [&str; 22] = [
     "/tasks",
     "/task?id=x",
     "/approvals",
+    "/requests",
+    "/requester?agent=mailbox&allowed=true",
+    "/request?id=00000000-0000-0000-0000-000000000001",
+    "/part/requests",
+    "/part/request?id=00000000-0000-0000-0000-000000000001",
     "/search?q=x",
     "/part/search?q=x",
     "/part/nav?at=chat",
