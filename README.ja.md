@@ -4,13 +4,34 @@
 
 # nunchi
 
+[![CI](https://github.com/Just-Simple0/nunchi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Just-Simple0/nunchi/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Just-Simple0/nunchi)](https://github.com/Just-Simple0/nunchi/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/Just-Simple0/nunchi)](LICENSE)
+
 すでに使っている AI アシスタントへ 1 か所から作業を依頼し、結果を受け取るための macOS 向けハブです。Pickle（pickle.com）、Meta の Muse、OpenAI の Dots、Anthropic の Claude Duet に対応しています。
 ターミナル、ローカルの Web ダッシュボード、Claude Code などの MCP クライアントから操作できます。
 名前の nunchi（눈치）は、韓国語で場の空気を静かに読む感覚を意味します。
 nunchi は独立したプロジェクトです。これらのアシスタントの提供元とは提携しておらず、公認も受けていません。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dashboard-en-dark.png">
+  <img src="docs/assets/dashboard-en-light.png" alt="nunchi のダッシュボード。Jeju trip というルームで dots と muse が返信し、pickle はまだ作業中" width="800">
+</picture>
+
+1 つのルームで複数のアシスタントに依頼できます。画面の会話はサンプルデータです。
+
 - **できること:** 各アシスタントにタスクを送り、返信や進捗をこの Mac のローカルデータベースに記録します。
 - **しないこと:** 独自の AI アシスタントは作りません。決済や送信、通話などの承認に、あなたの代わりに答えることもありません。承認は各アシスタントの公式アプリで本人が行います。
+
+## 仕組み
+
+```mermaid
+flowchart TD
+  you["ターミナル、ダッシュボード<br>MCP クライアント"] -->|タスク| hub["Mac 上の<br>nunchi デーモン"]
+  hub -->|タスク| assistants["Pickle, Muse<br>Dots, Duet"]
+  assistants -->|返信| hub
+  hub --- history[("ローカル履歴")]
+```
 
 ## 始める前に
 - **利用規約のリスク:** Muse の非公式経路は Meta の規約が禁じる自動アクセスに該当し、アカウント制限や停止の可能性があります。Pickle の非公式経路も規約に反しており、2026-12-19 以降は新規ログインが遮断されています。自分のアカウントでリスクを引き受けられる場合のみ利用してください。
@@ -29,64 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 
 管理者権限は不要で、`~/.nunchi` は変更しません。インストール先が `PATH` にない場合は、シェルの起動ファイル（zsh は `ZDOTDIR` が export されていればその中の `.zshrc`、なければ `~/.zshrc`、bash は `~/.bash_profile`、`~/.bash_login`、`~/.profile` のいずれか）に `# >>> nunchi >>>` で囲んだブロックを追加するので、新しいターミナルを開いてください。その他のシェルでは、追加する行を表示するだけです。シェルのファイルを変更させたくない場合は `NUNCHI_NO_MODIFY_PATH=1` を指定します。環境変数は `sh` の前に置きます。
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
-```
-
-**検証される点とされない点:** スクリプトは取得したアーカイブの SHA-256 が同じリリースの `SHA256SUMS` と一致しない場合、インストールを中止します。転送中の破損は防げますが、チェックサムごとリリース全体が差し替えられた場合は検知できず、インストールスクリプト自体も検証しません。`curl` で取得したファイルには macOS の隔離（quarantine）属性が付かないため、初回起動時のシステム検査も行われません。そのためチェックサムと下の来歴確認が重要です。
-
-アーカイブがこのリポジトリのリリースワークフローから生成されたことまで確認したい場合は、インストールスクリプトの代わりに [GitHub CLI](https://cli.github.com) で取得・検証してから手動で展開してください。GitHub へのログインが必要です。ブラウザでダウンロードすると、未署名ファイルとして macOS に実行を止められることがあります。Intel Mac の場合はファイル名の `aarch64` を `x86_64` に置き換えてください。
-
-```bash
-gh auth login   # 初回のみ
-gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
-gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
-  --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.0   # 取得したバージョンに変更
-```
-
-この確認はコードの安全性を保証するものではありません。どこでどのコミットからビルドされたかを示すだけです。
-
-**アップデート:** 0.3.0 は、デーモンを最初に起動したときに履歴データベースをアップグレードします。その後は以前のバージョンで開けなくなります。実行中のタスクを終わらせてから、先にバックアップしてください。
-
-```bash
-(
-  home="${NUNCHI_HOME:-$HOME/.nunchi}"
-  copy=ledger-before-0.3.0.db
-  if ! cd "$home" || [ ! -s ledger.db ]; then echo "backup failed: no ledger.db in $home"
-  elif [ "$(sqlite3 ledger.db 'PRAGMA user_version')" -gt 7 ]; then
-    echo "backup failed: 0.3.0 has already upgraded this ledger. Keep the backup you made before that"
-  elif [ -e "$copy" ]; then echo "backup failed: $copy already exists and was not changed"
-  elif : >| "$copy.part" && chmod 600 "$copy.part" &&
-    sqlite3 ledger.db ".backup '$copy.part'" &&
-    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA integrity_check')" = ok ] &&
-    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA user_version')" -le 7 ] &&
-    mv "$copy.part" "$copy"; then echo "backup ok"
-  else echo "backup failed: no usable copy was made"
-  fi
-)
-```
-
-`backup ok` と表示されなければ、そこで止めてアップデートしないでください。既存のバックアップは上書きしません。`ledger-before-0.3.0.db` がすでにある場合は、そのまま残してください。0.3.0 を一度でも起動した後は、それが元に戻す唯一の手段です。新しく作るのは、0.3.0 をまだ起動していないときだけにしてください。その場合は以前のファイルを安全な場所へ移してから再実行します。
-
-使っていたバージョンに戻すには、[リリースチェックリスト](docs/release-checklist.md#예전-버전으로-되돌리기)（韓国語）に従ってください。書かれたとおりに進まない手順があれば、何も起動せず、同じ文書の[中止の手順](docs/release-checklist.md#그만두기)に進んでください。要点は次のとおりです。
-
-1. 開いている公開 URL を控えてから閉じ、デーモンとサーバーを停止します（自動起動を使っている場合は `nunchi service uninstall` を実行）。
-2. データフォルダーで `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'` を実行します。`ok` に続いて 0.2.0 の番号である `7` が表示され（0.1.0 はそれより小さい数字です）、`ls -l` の日付が戻したい時点のものである場合だけ先へ進んでください。
-3. `ledger.db`、`ledger.db-wal`、`ledger.db-shm` をフォルダーの外へ移し、バックアップを `ledger.db` にコピーしてから、`NUNCHI_VERSION` で使っていたバージョンをインストールし、以前と同じ方法で起動します。
-4. `nunchi --version` と `nunchi ask --wait echo "hello"` で確認し、アシスタントに追加した依頼用の指示を外します。その後、以前開いていた公開 URL だけを開き直し、害のないタスクを 1 つ試してください。
-
-バックアップ後の記録はすべて失われ、バックアップ時に未完了だった inbox タスクは再び引き渡されることがあります。
-
-デーモンを再起動すると実行中のタスクは失敗になります。ただし公式の Pickle と Duet の inbox にあるタスクは除きます。そのあとインストールコマンドをもう一度実行します。導入済みのバージョンが最新リリースより新しい場合は上書きせず通知します。あえてダウングレードするときは `NUNCHI_VERSION` を指定してください。ただし古いバージョンは新しいバージョンが書き込んだ履歴を開けないことがあります。更新後はターミナルで起動していたデーモン、サーバー、MCP クライアントを再起動してください。launchd の自動起動を使っている場合は、利用中の公式経路アシスタントをすべて並べて `nunchi service install <アシスタント一覧>` を再実行すると、新しいバージョンに切り替わります。
-
-**アンインストール:** 自動起動を使っている場合は、先に公開 URL を閉じてから `nunchi service uninstall` を実行します（`NUNCHI_HOME` を指定していた場合は同じ値で）。その後、次を実行します。
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh -s -- --uninstall
-```
-
-バイナリと、スクリプトが追加した `PATH` のブロックを削除します。インストール先に他のファイルがある場合はブロックを残し、手動で削除する方法を表示します。別のフォルダーにインストールした場合は、`sh` の前に `NUNCHI_INSTALL_DIR` でそのフォルダーを指定してください。設定と履歴（`~/.nunchi`）および Keychain の認証情報は残ります。
+オプション、ダウンロードの検証、アップデート、元に戻す手順、アンインストールは [install.ja.md](docs/install.ja.md) にあります。**0.3.0 へアップデートする前に必ずバックアップしてください。** その後は以前のバージョンで履歴を開けません。
 
 ### ソースからビルド
 Rust 1.89 以降が必要です。Apple Silicon Mac で動作確認しています。
@@ -118,30 +82,7 @@ kill %1
 unset NUNCHI_HOME
 ```
 
-スクリプトからは終了コードで結果を判定できます。`nunchi ask --wait` と `nunchi wait` で共通です。
-
-| 終了コード | 意味 |
-|---|---|
-| 0 | タスクが完了した |
-| 1 | タスクが失敗した、またはデーモン未起動などのエラーが起きた |
-| 2 | コマンドの使い方が誤っている |
-| 3 | 待機時間（`--timeout`、既定 60 秒）内に終わらなかった。アシスタントアプリ側で返信待ちのタスクも含む |
-
-1 または 3 の場合、タスクはすでに受け付けられている可能性があります。スクリプトで再送する前に、`nunchi status <タスク id>`（id がなければ `nunchi history`）で必ず状態を確認してください。
-
-### 同じタスクを二重に送らない
-依頼時に `--idempotency-key` でリクエスト名を指定しておくと、安全に再試行できます。MCP の `send_task` では `idempotency_key` です。
-
-```bash
-nunchi ask --wait --idempotency-key trip-0412 echo "こんにちは"
-```
-
-- 同じアシスタントに同じキーと同じ本文で再送すると、新規送信せず既存のタスクを返します。失敗したタスクもそのまま返るため、やり直したい場合は新しいキーを使ってください。経路が無効になっていても既存のタスクは返ります。
-- 既存タスクが返った場合、CLI は標準エラーに、MCP は応答の `note` にその旨を示します。今回は新規送信しておらず、表示されているのは以前依頼したタスクの現在状態です。
-- 同じキーに異なる本文を渡すとエラーになり、何も送信しません。
-- 受け付けられずに拒否されたリクエスト（無効な経路など）はキーを消費しません。あとから同じキーで再送できます。
-- キーは 1〜128 文字の空白を含まない印字可能 ASCII 文字のみ使えます。キーはアシスタントごとに独立して扱われます。元帳へそのまま残るため、パスワードなどは入れないでください。
-- 終了コードは新規タスクと同じです。`--wait` があれば返却されたタスクの状態を上表どおりに返し、なければ状態に関係なく 0 です。
+スクリプト向けの終了コードと安全な再試行は [usage.ja.md](docs/usage.ja.md) にあります。
 
 ## アシスタントを接続する
 設定は `~/.nunchi/config.toml` に書きます。ファイルがない場合は `echo` のみ起動します。アシスタントごとに経路を 1 つ選び、設定を変更したらデーモンを再起動してください。公式経路はそのアシスタントのサーバー（`serve`）も再起動が必要です。`nunchi service` を使っている場合は同じ `install` コマンドを再実行すれば反映されます。ポート変更前は [pickle-inbox.md](docs/providers/pickle-inbox.md) を、Slack への移行前は [slack.md](docs/providers/slack.md) を先に確認してください。リンク先の各ガイドは韓国語で書かれています。
@@ -173,9 +114,7 @@ JSON 設定を使うクライアントには次のように記述します。
 
 提供するツールは `list_agents`、`send_task`、`get_status`、`get_result`、`get_history`、`list_approvals` の 6 つです。承認に回答するツールは意図的に用意していません。ツールを呼ぶときはデーモンが起動している必要があります。
 
-長いテキストは先頭部分のみ返します。タスクの指示・返信・失敗理由はそれぞれ最大 20,000 文字、`get_history` の履歴は 1 件につき最大 2,000 文字です。切り詰めた末尾には `[truncated]` の行が付きます。返信と失敗理由の全文はターミナルで `nunchi status <タスク id>` から、指示の全文も含めて見る場合は Web ダッシュボードのタスク詳細から確認してください。`list_approvals` は既定 20 件・最大 100 件を返し、未回答の承認を優先して並べます。
-
-デーモンの応答が指定した待機時間より 8 秒を超えて遅れると、ツール呼び出しはエラーになります。ただし `send_task` がタスクを受け付けたあとに遅れた場合はエラーだけにせず、タスク id と再送しないよう求める案内を返します。タスク id も受け取れなかった場合は最初に使った `idempotency_key` で再試行してください。再ビルド後に `restart the daemon` エラーが出た場合は、同じビルドでデーモンを再起動してください。
+文字数の上限、タイムアウト、安全な再試行は [usage.ja.md](docs/usage.ja.md#mcp-の上限とタイムアウト) にあります。
 
 ## Web ダッシュボード
 デーモンが動いている状態でターミナルから起動します。
@@ -236,4 +175,5 @@ Keychain の項目は macOS の `/usr/bin/security` で作成・読み取りし�
 ## さらに詳しく
 - 方針とマイルストーン: [plan.md](docs/plan.md)
 - ライセンス: [MIT](LICENSE)。流用コードの出典は [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) に記載しています。
-- ドキュメントへの貢献: `README.md` を基準とします。内容を変更した際は、他の 4 言語の README にも同じ変更を反映してください。
+- 貢献する: [CONTRIBUTING.md](CONTRIBUTING.md)（英語）
+- セキュリティ問題の報告: [SECURITY.md](SECURITY.md)（英語）

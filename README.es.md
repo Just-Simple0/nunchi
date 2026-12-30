@@ -4,13 +4,34 @@
 
 # nunchi
 
+[![CI](https://github.com/Just-Simple0/nunchi/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Just-Simple0/nunchi/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Just-Simple0/nunchi)](https://github.com/Just-Simple0/nunchi/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/Just-Simple0/nunchi)](LICENSE)
+
 Un hub para macOS que permite delegar tareas a los asistentes de IA que ya usas y recoger sus respuestas en un solo lugar. Funciona con Pickle (pickle.com), Muse de Meta, Dots de OpenAI y Claude Duet de Anthropic.
 Puedes usarlo desde la terminal, desde un panel web local o desde un cliente MCP como Claude Code.
 Su nombre, nunchi (눈치), viene del coreano y significa leer el ambiente en silencio.
 nunchi es un proyecto independiente: no está afiliado a los creadores de estos asistentes ni cuenta con su respaldo.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/dashboard-en-dark.png">
+  <img src="docs/assets/dashboard-en-light.png" alt="El panel de nunchi: en la sala Jeju trip, dots y muse ya respondieron y pickle sigue trabajando" width="800">
+</picture>
+
+Una sala, varios asistentes. La conversación de la imagen es de ejemplo.
+
 - **Qué hace:** Envía tareas a tus asistentes y guarda sus respuestas y progreso en una base de datos local en tu Mac.
 - **Qué no hace:** No crea un asistente de IA propio ni responde en tu nombre a solicitudes de aprobación, como las de pagos, envíos o llamadas. Esas aprobaciones las das tú directamente en la aplicación de cada asistente.
+
+## Cómo funciona
+
+```mermaid
+flowchart TD
+  you["Terminal, panel<br>o cliente MCP"] -->|tarea| hub["Daemon de nunchi<br>en tu Mac"]
+  hub -->|tarea| assistants["Pickle, Muse<br>Dots, Duet"]
+  assistants -->|respuesta| hub
+  hub --- history[("Historial local")]
+```
 
 ## Antes de empezar
 - **Riesgo de términos de uso:** La ruta no oficial de Muse entra en el acceso automatizado que prohíben los términos de Meta, lo que puede limitar o suspender tu cuenta. La ruta no oficial de Pickle también incumple sus términos y bloquea los inicios de sesión nuevos desde el 2026-12-19. Usa rutas no oficiales solo si aceptas ese riesgo en tu propia cuenta.
@@ -29,64 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 
 No pide permisos de administrador ni modifica `~/.nunchi`. Si la carpeta de instalación no está en tu `PATH`, la añade en un bloque marcado con `# >>> nunchi >>>` en el archivo de inicio de tu shell (en zsh, `.zshrc` dentro de `ZDOTDIR` si esa variable está exportada y, si no, `~/.zshrc`; `~/.bash_profile`, `~/.bash_login` o `~/.profile` en bash); después abre una terminal nueva. En otros shells solo muestra la línea que debes añadir. Para que no edite archivos del shell, usa `NUNCHI_NO_MODIFY_PATH=1`. Indica las opciones antes de `sh`.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
-```
-
-**Qué verifica y qué no:** El script cancela la instalación si el SHA-256 del archivo descargado no coincide con `SHA256SUMS` de la misma publicación. Eso detecta archivos dañados en tránsito, pero no una publicación comprometida en la que se hayan reemplazado ambos archivos, y tampoco verifica el propio script de instalación. Los archivos bajados con `curl` no llevan la marca de cuarentena de macOS, así que el sistema omite su comprobación inicial. Por eso importan la suma de verificación y la comprobación de procedencia que se explica a continuación.
-
-Si quieres comprobar que el archivo salió del flujo de publicación de este repositorio, descárgalo y verifícalo con [GitHub CLI](https://cli.github.com) en lugar del script y descomprímelo manualmente. Necesitas iniciar sesión en GitHub. Si lo bajas con el navegador, macOS puede bloquear el binario sin firma. En Mac con Intel, cambia `aarch64` por `x86_64`.
-
-```bash
-gh auth login   # solo la primera vez
-gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
-gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
-  --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.0   # cambia por la versión descargada
-```
-
-Esta verificación no garantiza que el código sea seguro. Solo confirma dónde y desde qué commit se compiló el binario.
-
-**Actualizar:** 0.3.0 actualiza la base de datos del historial la primera vez que arranca su daemon, y a partir de entonces las versiones anteriores ya no pueden abrirla. Deja que terminen las tareas en curso y haz antes una copia de seguridad:
-
-```bash
-(
-  home="${NUNCHI_HOME:-$HOME/.nunchi}"
-  copy=ledger-before-0.3.0.db
-  if ! cd "$home" || [ ! -s ledger.db ]; then echo "backup failed: no ledger.db in $home"
-  elif [ "$(sqlite3 ledger.db 'PRAGMA user_version')" -gt 7 ]; then
-    echo "backup failed: 0.3.0 has already upgraded this ledger. Keep the backup you made before that"
-  elif [ -e "$copy" ]; then echo "backup failed: $copy already exists and was not changed"
-  elif : >| "$copy.part" && chmod 600 "$copy.part" &&
-    sqlite3 ledger.db ".backup '$copy.part'" &&
-    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA integrity_check')" = ok ] &&
-    [ "$(sqlite3 "file:$copy.part?immutable=1" 'PRAGMA user_version')" -le 7 ] &&
-    mv "$copy.part" "$copy"; then echo "backup ok"
-  else echo "backup failed: no usable copy was made"
-  fi
-)
-```
-
-Si no aparece `backup ok`, detente y no actualices. Nunca sobrescribe una copia anterior. Si `ledger-before-0.3.0.db` ya existe, consérvalo: una vez que 0.3.0 ha arrancado, es tu única forma de volver atrás. Haz una copia nueva solo si 0.3.0 todavía no ha arrancado: mueve el archivo anterior a un lugar seguro y vuelve a ejecutar los comandos.
-
-Para volver a la versión que tenías, sigue la [lista de publicación](docs/release-checklist.md#예전-버전으로-되돌리기) (en coreano). Si un paso no sale como está escrito, no arranques nada y sigue allí la parte [para abandonar](docs/release-checklist.md#그만두기). En resumen:
-
-1. Anota qué URL públicas están abiertas y ciérralas; luego detén el daemon y los servidores (con inicio automático, ejecuta `nunchi service uninstall`).
-2. En tu carpeta de datos, ejecuta `sqlite3 'file:ledger-before-0.3.0.db?immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`. Continúa solo si muestra `ok` y después `7`, el número de 0.2.0 (el de 0.1.0 es menor), y si `ls -l` muestra la fecha que esperas.
-3. Saca `ledger.db`, `ledger.db-wal` y `ledger.db-shm` de la carpeta, copia la copia de seguridad como `ledger.db`, instala con `NUNCHI_VERSION` la versión que tenías y arráncala como lo hacías antes.
-4. Comprueba `nunchi --version` y `nunchi ask --wait echo "hola"`, y quita de tus asistentes las instrucciones sobre peticiones. Después vuelve a abrir solo las URL públicas que estaban abiertas y prueba con una tarea inofensiva.
-
-Se pierde todo lo registrado después de la copia, y las tareas de inbox que estaban sin terminar pueden entregarse otra vez.
-
-Reiniciar el daemon hace fallar las tareas en curso, excepto las que están en los inboxes oficiales de Pickle y Duet. Después, ejecuta de nuevo el comando de instalación. Si tu versión instalada es más reciente que la última publicación, el script no la reemplaza y te avisa. Para bajar de versión de todos modos, define `NUNCHI_VERSION`. Ten en cuenta que una versión anterior puede no abrir el historial escrito por una más nueva. Tras actualizar, reinicia cualquier demonio, servidor o cliente MCP iniciado en terminal. Si usas inicio automático con launchd, vuelve a ejecutar `nunchi service install <asistentes>` con todos los asistentes que usan una ruta oficial para cambiar al nuevo binario.
-
-**Desinstalar:** Si usas inicio automático, cierra primero las URLs públicas y ejecuta `nunchi service uninstall` (con el mismo `NUNCHI_HOME` si definiste uno). Después ejecuta:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | sh -s -- --uninstall
-```
-
-Esto borra el binario y el bloque de `PATH` que añadió el script. Si hay otros archivos en la carpeta de instalación, el bloque se conserva y el script explica cómo borrarlo. Si instalaste en otra carpeta, indícala con `NUNCHI_INSTALL_DIR` antes de `sh`. Tu configuración, el historial (`~/.nunchi`) y las credenciales en Keychain se conservan.
+Las opciones, la verificación de la descarga, la actualización, la vuelta atrás y la desinstalación están en [install.es.md](docs/install.es.md). **Haz una copia de seguridad antes de actualizar a 0.3.0.** Después, las versiones anteriores ya no pueden abrir el historial.
 
 ### Compilar desde el código fuente
 Requiere Rust 1.89 o superior. Probado en Mac con Apple Silicon.
@@ -118,30 +82,7 @@ kill %1
 unset NUNCHI_HOME
 ```
 
-En scripts puedes distinguir el resultado por el código de salida. Tanto `nunchi ask --wait` como `nunchi wait` usan los mismos códigos.
-
-| Código de salida | Significado |
-|---|---|
-| 0 | La tarea se completó |
-| 1 | La tarea falló o ocurrió un error (por ejemplo, el demonio no está activo) |
-| 2 | Uso incorrecto del comando |
-| 3 | La tarea no terminó dentro de `--timeout` (60 segundos por defecto), incluidas las tareas que esperan tu respuesta en la app del asistente |
-
-Si recibes 1 o 3, es posible que la tarea ya haya sido aceptada. Revisa `nunchi status <id-de-tarea>` (o `nunchi history` si no tienes el id) antes de volver a enviarla desde un script.
-
-### Evitar tareas duplicadas
-Indica `--idempotency-key` al enviar una tarea para poder reintentar con seguridad. En `send_task` de MCP el campo es `idempotency_key`.
-
-```bash
-nunchi ask --wait --idempotency-key trip-0412 echo "hola"
-```
-
-- Si vuelves a enviar la misma clave y el mismo texto al mismo asistente, devuelve la tarea existente sin enviar otra. Las tareas fallidas también se devuelven tal cual; usa una clave nueva si de verdad quieres repetirla. Incluso con la ruta desactivada, se devuelve la tarea existente.
-- Cuando se devuelve una tarea existente, la CLI lo avisa por stderr y MCP lo indica en `note`. Eso significa que no se envió nada nuevo y estás viendo el estado actual de la tarea anterior.
-- Reutilizar una clave con un texto distinto devuelve error y no envía nada.
-- Una solicitud rechazada sin llegar a aceptarse (por ejemplo, en una ruta desactivada) no consume la clave; podrás usarla después.
-- La clave debe tener entre 1 y 128 caracteres ASCII imprimibles sin espacios. Se lleva por separado para cada asistente y se guarda tal cual en la base de datos local, así que no incluyas contraseñas ni secretos.
-- Los códigos de salida coinciden con los de una tarea nueva: con `--wait` reflejan el estado de la tarea devuelta según la tabla anterior; sin `--wait` siempre sale con 0.
+Los códigos de salida para scripts y los reintentos seguros están en [usage.es.md](docs/usage.es.md).
 
 ## Conectar asistentes
 La configuración va en `~/.nunchi/config.toml`. Si el archivo no existe, solo se habilita `echo`. Elige una ruta por asistente y reinicia el demonio tras editar el archivo. Las rutas oficiales también requieren reiniciar su proceso `serve`. Si usas `nunchi service`, basta con repetir el mismo comando `install`. Lee [pickle-inbox.md](docs/providers/pickle-inbox.md) antes de cambiar puertos y [slack.md](docs/providers/slack.md) antes de pasar a Slack. Las guías enlazadas están escritas en coreano.
@@ -173,9 +114,7 @@ En clientes con configuración JSON:
 
 Expone seis herramientas: `list_agents`, `send_task`, `get_status`, `get_result`, `get_history` y `list_approvals`. No hay ninguna herramienta para responder aprobaciones a propósito. El demonio debe estar en ejecución al llamarlas.
 
-Los textos largos se recortan al final: hasta 20.000 caracteres para la instrucción, la respuesta y el motivo de fallo de una tarea, y hasta 2.000 caracteres por entrada de `get_history`. Al texto recortado le sigue una línea `[truncated]`. Para ver la respuesta o el motivo de fallo completos, ejecuta `nunchi status <id-de-tarea>` en la terminal; para ver también la instrucción completa, abre el detalle de la tarea en el panel web. `list_approvals` devuelve 20 elementos por defecto (máximo 100), mostrando primero los pendientes.
-
-Si el demonio tarda más de 8 segundos por encima del tiempo de espera pedido, la llamada falla con error. Sin embargo, si `send_task` ya aceptó la tarea antes de vencer el plazo, devuelve el id de la tarea con una nota para no reenviarla. Si tampoco recibiste un id, reintenta con el mismo `idempotency_key`. Si aparece `restart the daemon` tras recompilar, reinicia el demonio con la misma compilación.
+Los límites de texto, los tiempos de espera y los reintentos seguros están en [usage.es.md](docs/usage.es.md#límites-y-tiempos-de-espera-por-mcp).
 
 ## Panel web
 Ejecútalo en una terminal mientras el demonio está activo:
@@ -236,4 +175,5 @@ Si defines `NUNCHI_HOME` con una ruta absoluta, nunchi usará esa carpeta en lug
 ## Más información
 - Dirección y etapas: [plan.md](docs/plan.md)
 - Licencia: [MIT](LICENSE). Las atribuciones del código reutilizado están en [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-- Contribuciones a la documentación: `README.md` es la fuente principal. Cualquier cambio debe llevarse también a las otras cuatro traducciones del README.
+- Contribuir: [CONTRIBUTING.md](CONTRIBUTING.md) (en inglés)
+- Informar de un problema de seguridad: [SECURITY.md](SECURITY.md) (en inglés)
