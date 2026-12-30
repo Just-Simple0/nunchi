@@ -154,52 +154,74 @@ async fn requests_start_off_on_a_0_2_0_ledger_and_survive_kills_as_one_task_each
         }
         drop(daemon);
 
-        let daemon = Daemon::start(home);
+        let mut daemon = Daemon::start(home);
         let waiting = rows().await;
         assert_eq!(waiting.len(), 2);
         assert!(waiting.iter().all(|r| r.state == RequestState::Pending));
-        let request = &waiting[0];
-        let confirm = || Decision::Confirm {
-            language: Language::En,
-            shown: request_message(
-                Language::En,
-                Asked {
-                    requester: &request.requester,
-                    recipient: &request.recipient,
-                    text: &request.text,
-                    nonce: &request.nonce,
-                },
-            ),
-        };
-        let delivered = client.decide_request(&request.id, confirm()).await.unwrap();
-        let DecisionOutcome::Delivered(id) = &delivered else {
-            panic!("{delivered:?}")
-        };
-        let task = client.status(id).await.unwrap();
-        drop(daemon);
+        for (delivered, request) in waiting.iter().enumerate() {
+            let confirm = || Decision::Confirm {
+                language: Language::En,
+                shown: request_message(
+                    Language::En,
+                    Asked {
+                        requester: &request.requester,
+                        recipient: &request.recipient,
+                        text: &request.text,
+                        nonce: &request.nonce,
+                    },
+                ),
+            };
+            let outcome = client.decide_request(&request.id, confirm()).await.unwrap();
+            let DecisionOutcome::Delivered(id) = &outcome else {
+                panic!("{outcome:?}")
+            };
+            let task = client.status(id).await.unwrap();
+            drop(daemon);
 
-        let _daemon = Daemon::start(home);
-        assert_eq!(client.status(id).await.unwrap(), task);
+            daemon = Daemon::start(home);
+            assert_eq!(client.status(id).await.unwrap(), task);
+            assert_eq!(
+                client.decide_request(&request.id, confirm()).await.unwrap(),
+                outcome
+            );
+            let query = TaskQuery {
+                limit: 10,
+                ..Default::default()
+            };
+            assert_eq!(
+                client.tasks(query).await.unwrap().tasks.len(),
+                delivered + 2
+            );
+            // Nothing was added or lost, and only the delivered ones are no longer waiting.
+            let mut after: Vec<_> = rows().await.into_iter().map(|r| (r.id, r.state)).collect();
+            let mut expected: Vec<_> = waiting
+                .iter()
+                .enumerate()
+                .map(|(i, r)| match i <= delivered {
+                    true => (r.id.clone(), RequestState::Confirmed),
+                    false => (r.id.clone(), RequestState::Pending),
+                })
+                .collect();
+            after.sort_by(|a, b| a.0.cmp(&b.0));
+            expected.sort_by(|a, b| a.0.cmp(&b.0));
+            assert_eq!(after, expected);
+            assert!(matches!(
+                client
+                    .inbox("duet", Action::Claim(id.clone()))
+                    .await
+                    .unwrap(),
+                Outcome::Claimed { claims: 1, .. }
+            ));
+        }
+        let requesters = client
+            .agent_requests(RequestQuery::default())
+            .await
+            .unwrap()
+            .requesters;
         assert_eq!(
-            client.decide_request(&request.id, confirm()).await.unwrap(),
-            delivered
+            requesters,
+            [("duet".into(), false), ("pickle".into(), true)].into()
         );
-        let query = TaskQuery {
-            limit: 10,
-            ..Default::default()
-        };
-        assert_eq!(client.tasks(query).await.unwrap().tasks.len(), 2);
-        let after = rows().await;
-        let state = |id: &str| after.iter().find(|r| r.id == id).unwrap().state;
-        assert_eq!(state(&request.id), RequestState::Confirmed);
-        assert_eq!(state(&waiting[1].id), RequestState::Pending);
-        assert!(matches!(
-            client
-                .inbox("duet", Action::Claim(id.clone()))
-                .await
-                .unwrap(),
-            Outcome::Claimed { claims: 1, .. }
-        ));
     })
     .await
     .expect("the daemon stopped answering");
