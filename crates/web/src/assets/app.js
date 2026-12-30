@@ -548,7 +548,7 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
-  writeDurations();
+  writeTimes(document);
   for (const element of document.querySelectorAll("[data-poll]")) {
     htmx.trigger(element, "refresh");
   }
@@ -563,10 +563,9 @@ const arrived = document.querySelector("[data-ack]");
 if (arrived) arrived.dataset.state = "held";
 acknowledge();
 setInterval(refreshPicker, 3_000);
-if (document.body.dataset.section === "requests" || document.querySelector("[data-overview]")) {
-  setInterval(() => {
-    if (!document.hidden) writeDurations();
-  }, 15_000);
-}
+// Durations age, and a clock time gets its date after midnight, with nothing to swap.
+setInterval(() => {
+  if (!document.hidden) writeTimes(document);
+}, 15_000);
 document.querySelector("[data-keep-scroll] [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 if (document.querySelector("[data-stick]")) toBottom();
