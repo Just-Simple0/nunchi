@@ -2,6 +2,7 @@ mod api;
 mod auth;
 mod mcp;
 mod refusals;
+mod requests;
 mod serve;
 pub(crate) mod token;
 
@@ -151,14 +152,20 @@ impl Inbox {
 }
 
 /// What nunchi itself tells the agent about a task: where it came from and what needs approval.
-fn notice(approval: &str, state: TaskState, claims: u32) -> String {
+/// `requester` is the agent whose request the owner confirmed, if the task came from one.
+fn notice(approval: &str, requester: Option<&str>, state: TaskState, claims: u32) -> String {
+    let asked = requester.map_or_else(String::new, |id| {
+        format!(
+            "\n다른 비서(nunchi 설정에 적힌 ID: {id})가 부탁한 일입니다. 사용자는 이 부탁을 전달하는 것만 확인했습니다. 결제, 메시지 발송, 통화, 예약, 삭제는 실행 전에 반드시 사용자에게 직접 확인받으세요."
+        )
+    });
     // While a task waits in the queue, every claim it has is an earlier delivery.
     let warning = if claims >= 2 || (claims == 1 && state == TaskState::Submitted) {
         "\n이전에 수령한 작업입니다. 통화·메시지 발송·예약·결제 내역을 먼저 확인하고 이미 처리한 일은 반복하지 마세요."
     } else {
         ""
     };
-    format!("다른 에이전트가 nunchi를 통해 위임한 작업입니다. {approval}{warning}")
+    format!("다른 에이전트가 nunchi를 통해 위임한 작업입니다. {approval}{asked}{warning}")
 }
 
 async fn router(token: Token, settings: Settings, client: Client) -> anyhow::Result<Router> {
@@ -196,6 +203,13 @@ fn rest_routes(reply_limit: usize) -> Router<Arc<Inbox>> {
             "/v1/tasks/{id}/reply",
             post(api::reply).layer(DefaultBodyLimit::max(reply_limit)),
         )
+        .route(
+            "/v1/requests",
+            get(api::requests)
+                .post(api::file_request)
+                .layer(DefaultBodyLimit::max(requests::BODY_LIMIT)),
+        )
+        .route("/v1/requests/{id}", get(api::request))
         .route(BOOTSTRAP, get(api::bootstrap))
 }
 

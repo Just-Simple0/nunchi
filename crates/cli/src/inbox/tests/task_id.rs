@@ -22,6 +22,7 @@ async fn rest_routes_answer_404_for_a_malformed_task_id_without_the_daemon() {
             let answer = json!({"text":"x","final":true,"idempotency_key":"k"});
             for request in [
                 p.http.get(&url),
+                p.http.get(format!("{}/v1/requests/{id}", p.base)),
                 p.http.post(format!("{url}/claim")).json(&json!({})),
                 p.http.post(format!("{url}/reply")).json(&answer),
             ] {

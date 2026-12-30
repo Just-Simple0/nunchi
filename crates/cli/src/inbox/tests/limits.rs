@@ -99,12 +99,18 @@ struct Route {
     invalid: u16,
 }
 
-fn routes() -> [Route; 2] {
+fn routes() -> [Route; 3] {
     [
         Route {
             settings: rest(POLICY),
             path: REPLY,
             body_limit: POLICY.reply_body_limit(),
+            invalid: 422,
+        },
+        Route {
+            settings: rest(POLICY),
+            path: "/v1/requests",
+            body_limit: 256 * 1024,
             invalid: 422,
         },
         Route {
@@ -186,7 +192,8 @@ async fn chunked_body_is_refused_once_it_passes_the_limit() {
                 let framing = "Transfer-Encoding: chunked";
                 let mut io = p.open(route.path, &p.bearer, framing).await;
                 assert_eq!(status(&mut io).await, 100);
-                let chunk = format!("{size:x}\r\n{:size$}{end}", "{}");
+                let padding = " ".repeat(size - 2);
+                let chunk = format!("{size:x}\r\n{{}}{padding}{end}");
                 io.write_all(chunk.as_bytes()).await.unwrap();
                 assert_eq!(status(&mut io).await, expected, "{}", route.path);
             }
@@ -197,7 +204,7 @@ async fn chunked_body_is_refused_once_it_passes_the_limit() {
 
 #[tokio::test(start_paused = true)]
 async fn mcp_requests_stop_at_the_authenticated_rate_limit() {
-    let [_, route] = routes();
+    let [.., route] = routes();
     exercise_limits(route.settings, async |p| {
         for _ in 0..120 {
             let mut io = p.post(route.path, &p.bearer).await;
@@ -213,8 +220,9 @@ async fn mcp_requests_stop_at_the_authenticated_rate_limit() {
 
 #[tokio::test(start_paused = true)]
 async fn invalid_bearer_is_rejected_before_reading_the_body() {
-    let [reply, mcp] = routes().map(|route| (route.settings, route.path, route.body_limit + 1));
-    for (settings, path, size) in [(rest(POLICY), CLAIM, 2), reply, mcp] {
+    let [reply, file, mcp] =
+        routes().map(|route| (route.settings, route.path, route.body_limit + 1));
+    for (settings, path, size) in [(rest(POLICY), CLAIM, 2), reply, file, mcp] {
         exercise_limits(settings, async |p| {
             let start = Instant::now();
             let framing = format!("Content-Length: {size}");
@@ -228,7 +236,7 @@ async fn invalid_bearer_is_rejected_before_reading_the_body() {
 
 #[tokio::test(start_paused = true)]
 async fn eight_pending_bodies_block_the_next_request_until_one_finishes() {
-    for (route, next) in routes().into_iter().zip([CLAIM, mcp::PATH]) {
+    for (route, next) in routes().into_iter().zip([CLAIM, CLAIM, mcp::PATH]) {
         exercise_limits(route.settings, async |p| {
             let start = Instant::now();
             let mut pending = p.fill_slots(route.path).await;

@@ -84,8 +84,10 @@ impl Tools {
     )]
     async fn claim_task(&self, Parameters(args): Parameters<ClaimArgs>) -> CallToolResult {
         // Read first: a failed read must not use up a claim or lock the task.
-        let text = match self.0.call(Action::Get(args.task_id.clone())).await {
-            Some(Outcome::Task { text, .. }) => text,
+        let (text, requester) = match self.0.call(Action::Get(args.task_id.clone())).await {
+            Some(Outcome::Task {
+                text, requester, ..
+            }) => (text, requester),
             other => return failure(other),
         };
         match self.0.call(Action::Claim(args.task_id)).await {
@@ -94,7 +96,8 @@ impl Tools {
                 lease,
                 claims,
             }) => {
-                let notice = notice(self.0.settings.approval, TaskState::Working, claims);
+                let approval = self.0.settings.approval;
+                let notice = notice(approval, requester.as_deref(), TaskState::Working, claims);
                 // The task comes last, so a client that cuts a long result still shows the rest.
                 success(&json!({
                     "claims": claims,
