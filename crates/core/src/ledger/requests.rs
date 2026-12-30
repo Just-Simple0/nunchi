@@ -146,7 +146,7 @@ fn owner_page(conn: &Connection, query: &RequestQuery) -> Result<RequestPage<Age
     let mut stmt = conn.prepare(
         "SELECT id, requester, recipient, text, nonce, state, created_ms, expires_ms, decided_ms, task_id, cleaned
          FROM agent_requests WHERE (?1 IS NULL OR id=?1) AND (?2 IS NULL OR state=?2)
-         ORDER BY (state='pending') DESC, created_ms DESC, id DESC LIMIT ?3"
+         ORDER BY (state='pending') DESC, COALESCE(decided_ms, created_ms) DESC, id DESC LIMIT ?3"
     )?;
     let rows = stmt.query_map(params![query.id, query.state, OWNER_LIMIT + 1], owner_row)?;
     Ok(page(rows.collect::<rusqlite::Result<_>>()?, OWNER_LIMIT))
@@ -765,6 +765,49 @@ mod tests {
         let rows = page.requests;
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].id, id);
+    }
+
+    #[test]
+    fn owner_page_keeps_the_last_decision_even_when_filed_first() {
+        let db = ledger();
+        let first = one(file(&db, new("first"), 0)).id;
+        for now in 1..=10 {
+            let key = now.to_string();
+            let req = NewRequest {
+                requester: "c",
+                ..new(&key)
+            };
+            let id = one(file(&db, req, now)).id;
+            db.with_requests(|| now, |tx| tx.decline(&id)).unwrap();
+        }
+        let query = RequestQuery::default();
+        let before = db.agent_requests(&query, 11).unwrap();
+        let row = &before.requests[0];
+        assert_eq!(row.id, first);
+        let shown = request_message(
+            Language::Ko,
+            Asked {
+                requester: &row.requester,
+                recipient: &row.recipient,
+                text: &row.text,
+                nonce: &row.nonce,
+            },
+        );
+        let route = (crate::model::Transport::Local, None);
+        let ((decision, _), _) = db
+            .with_requests(|| 12, |tx| tx.confirm(row, route, (Language::Ko, &shown)))
+            .unwrap();
+        assert!(matches!(decision, D::Delivered(_)));
+        let after = db.agent_requests(&query, 13).unwrap();
+        assert!(after.more);
+        assert_eq!(after.requests[0].id, first);
+        assert!(
+            after
+                .requests
+                .iter()
+                .filter_map(|r| r.decided_ms)
+                .eq([12, 10, 9, 8, 7, 6, 5, 4, 3, 2])
+        );
     }
 
     #[test]
