@@ -385,6 +385,8 @@ button[data-offline] { cursor: not-allowed; }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--s1) var(--s4); margin: 0 0 var(--s4); }
 .facts dt { color: var(--ink-soft); }
 .facts dd { margin: 0; }
+/* A duration can be longer than the value column with wider text spacing. */
+time[data-remaining] { white-space: normal; }
 .block { padding: var(--s3) var(--s4); border-radius: var(--radius); background: var(--surface); }
 .block.failure { background: var(--bad-bg); }
 .approval { padding: var(--s3) var(--s4); border-radius: var(--radius); background: var(--surface); }
@@ -407,7 +409,6 @@ body.login { display: flex; flex-direction: column; }
   /* A short page still ends with the composer at the bottom. */
   body { display: flex; flex-direction: column; }
   nav { position: static; align-self: stretch; height: auto; padding: var(--s2); }
-  /* Keeps the four destinations on one row at 320px. */
   /* Room for the focus ring when tabbing back up to a link at the top edge. */
   nav a { padding-inline: var(--s2); scroll-margin-block: var(--s2); }
   .filters { gap: var(--s2); }

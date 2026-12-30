@@ -128,8 +128,32 @@ class Element {
   }
 }
 
-/** A chat page with the script running in it. */
-function page(lang = "ko", overview = false, { loaded = true, room = false, passing = false, arrived = false, hidden = false } = {}) {
+// The fixtures use plain text inside time elements. Keep the rest of the markup
+// verbatim so the swap tests can also observe a change outside those elements.
+class Template {
+  set innerHTML(markup) {
+    this.content = new Element("fragment");
+    this.parts = [];
+    const source = markup ?? "";
+    let offset = 0;
+    for (const match of source.matchAll(/(<time ([^>]+)>)([^<]*)<\/time>/g)) {
+      const attrs = [...match[2].matchAll(/([\w-]+)="([^"]*)"/g)].map(([, k, v]) => [k, v]);
+      const node = new Element("time", Object.fromEntries(attrs), match[3]);
+      this.content.append(node);
+      this.parts.push(source.slice(offset, match.index), match[1], node, "</time>");
+      offset = match.index + match[0].length;
+    }
+    this.parts.push(source.slice(offset));
+  }
+  get innerHTML() {
+    return this.parts.map((part) => part.textContent ?? part).join("");
+  }
+}
+
+const box = (value) => Object.assign(new Element("input"), { value, checked: false });
+
+/** A chat page with the script running in it. A room has a box for each agent in `room`. */
+function page(lang = "ko", overview = false, { loaded = true, room, passing = false, arrived = false, hidden = false, section = "chat", initial = "" } = {}) {
   const button = new Element("button", { type: "submit" });
   const result = new Element("div", { id: "send-result" });
   const prompt = new Element("textarea", { id: "prompt" });
@@ -138,14 +162,21 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
   const composer = new Element(
     "form", { id: "composer", action: "/s/key/send" }, formId, prompt, note, result, button,
   );
-  if (room) composer.append(new Element("div", { id: "agents", "data-poll": "" }));
+  if (room) {
+    // The script reads each region as it starts, so the boxes and their markup are there first.
+    const group = new Element("div", { id: "agents", "data-poll": "" }, ...room.map(box));
+    group.innerHTML = room.join();
+    composer.append(group);
+  }
   composer.elements = { prompt };
   composer.requestSubmit = () => {};
   prompt.form = composer;
   const live = new Element("div", { id: "live", "data-poll": "", "data-read": "" });
+  live.innerHTML = initial;
   if (overview) live.setAttribute("data-overview", "");
   const connection = new Element("div", { id: "connection" });
   const body = new Element("body", {}, connection, live, composer);
+  body.dataset.section = section;
   if (passing) {
     // The page that passes a reply on arrives with its question.
     body.append(
@@ -164,18 +195,20 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
   const listen = (type, listener) =>
     listeners.set(type, [...(listeners.get(type) ?? []), listener]);
   const document = {
+    body,
     hidden,
     documentElement: { lang, style: { setProperty() {} }, scrollHeight: 0 },
     addEventListener: listen,
     getElementById: (id) => body.querySelector("#" + id),
     querySelector: (selector) => body.querySelector(selector),
     querySelectorAll: (selector) => body.querySelectorAll(selector),
-    createElement: (tag) => (tag === "template" ? { innerHTML: "" } : new Element(tag)),
+    createElement: (tag) => (tag === "template" ? new Template() : new Element(tag)),
   };
   vm.runInNewContext(SOURCE, {
     document,
     addEventListener: listen,
     Date: class extends Date {
+      constructor(...args) { super(...(args.length ? args : [clock.now])); }
       static now() { return clock.now; }
     },
     setInterval: (callback) => intervals.push(callback),
@@ -255,6 +288,60 @@ function page(lang = "ko", overview = false, { loaded = true, room = false, pass
   };
 }
 
+test("the first poll and later polls ignore only clock labels, not instants or other content", () => {
+  for (const section of ["requests", "chat", "tasks", "approvals"]) {
+    const markup = (left, ago, expiry = 4200000, at = 1000, text = "waiting") =>
+      `<time data-remaining="${expiry}">${left}</time><p>${text}</p><time data-ms="${at}">${ago}</time>`;
+    const ui = page("en", false, { section, initial: markup("2 min left", "Just now") });
+    const swap = (serverResponse) => {
+      const detail = {
+        requestConfig: { elt: ui.live }, target: ui.live, shouldSwap: true, serverResponse,
+      };
+      ui.emit("htmx:beforeSwap", { detail });
+      return detail.shouldSwap;
+    };
+    assert.equal(swap(markup("1 min left", "1 min ago")), false);
+    assert.equal(swap(markup("1 min left", "1 min ago", 4200001)), true);
+    assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001)), false);
+    assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001, 1001)), true);
+    assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001, 1001, "changed")), true);
+    assert.equal(swap('<time data-elapsed="1000"></time>'), true);
+    assert.equal(swap('<time data-elapsed="2000"></time>'), true);
+  }
+});
+
+test("waiting requests count down locally without swapping the preview or changing its state", () => {
+  for (const lang of ["ko", "en"]) {
+    const ui = page(lang, false, { section: "requests" });
+    const time = new Element("time", { "data-remaining": "4200000" });
+    const markup = '<time data-remaining="4200000"></time>';
+    const swap = (serverResponse) => {
+      const detail = {
+        requestConfig: { elt: ui.live }, target: ui.live, shouldSwap: true, serverResponse,
+      };
+      ui.emit("htmx:beforeSwap", { detail });
+      return detail.shouldSwap;
+    };
+    assert.equal(swap(markup), true);
+    ui.live.append(time);
+    ui.emit("htmx:afterSwap", { detail: { target: ui.live } });
+    assert.equal(time.textContent, lang === "ko" ? "1시간 10분 남음" : "1 hr 10 min left");
+    for (const [now, ko, en] of [
+      [600_000, "1시간 0분 남음", "1 hr 0 min left"],
+      [4_080_000, "2분 남음", "2 min left"],
+      [4_140_000, "1분 남음", "1 min left"],
+      [4_199_999, "1분 미만 남음", "Less than 1 min left"],
+      [4_260_000, "1분 미만 남음", "Less than 1 min left"],
+    ]) {
+      ui.clock.now = now;
+      for (const tick of ui.intervals) tick();
+      assert.equal(time.textContent, lang === "ko" ? ko : en);
+      assert.equal(swap(markup), false);
+    }
+    assert.equal(swap('<time data-ms="4200000"></time>'), true);
+  }
+});
+
 test("elapsed labels age locally without replacing an unchanged fragment", () => {
   for (const lang of ["ko", "en"]) {
     const ui = page(lang, true);
@@ -281,6 +368,49 @@ test("elapsed labels age locally without replacing an unchanged fragment", () =>
       assert.equal(swap(), false);
     }
     assert.deepEqual(ui.triggered, []);
+  }
+});
+
+test("a clock time gets its date over midnight without a swap, on the timer or on return", () => {
+  const written = Object.getOwnPropertyDescriptor(Element.prototype, "textContent");
+  for (const [lang, today, later] of [
+    ["ko", "오후 3:51", "12. 30. 오후 3:51"], ["en", "3:51 PM", "12/30, 3:51 PM"],
+  ]) {
+    for (const catchUp of ["timer", "return"]) {
+      const ui = page(lang);
+      const tick = () => ui.intervals.forEach((run) => run());
+      const back = () => ui.emit("visibilitychange", {});
+      // Local times, so the day changes at the same point in every time zone.
+      ui.clock.now = new Date(2026, 11, 30, 23, 59, 50).getTime();
+      const at = new Date(2026, 11, 30, 15, 51).getTime();
+      const time = new Element("time", { "data-ms": String(at) });
+      let writes = 0;
+      Object.defineProperty(time, "textContent", {
+        get: written.get,
+        set(value) {
+          writes += 1;
+          written.set.call(this, value);
+        },
+      });
+      const text = () => time.textContent.replace(/\s/g, " ");
+      ui.live.append(time);
+      ui.emit("htmx:afterSwap", { detail: { target: ui.live } });
+      assert.equal(text(), today);
+      tick();
+      back();
+      assert.equal(writes, 1, "an unchanged time is not written again");
+
+      ui.clock.now = new Date(2026, 11, 31, 0, 0, 5).getTime();
+      ui.document.hidden = true;
+      tick();
+      back();
+      assert.equal(text(), today, "nothing is written while nobody is looking");
+      ui.document.hidden = false;
+      if (catchUp === "timer") tick();
+      else back();
+      assert.equal(text(), later);
+      assert.equal(writes, 2);
+    }
   }
 });
 
@@ -552,14 +682,12 @@ function picking(agents, chosen, lang) {
 
 /** A room's page: a box for each of `agents`, with a draft and `wanted` ticked by the reader. */
 function ticking(agents, wanted, lang) {
-  const ui = page(lang, false, { room: true });
+  const ui = page(lang, false, { room: agents });
   const group = ui.document.getElementById("agents");
   /** New markup, in which no box is ever ticked. */
-  const fill = (now) => group.replaceChildren(
-    ...now.map((value) => Object.assign(new Element("input"), { value, checked: false })));
+  const fill = (now) => group.replaceChildren(...now.map(box));
   const prompt = ui.composer.elements.prompt;
   prompt.value = "draft";
-  fill(agents);
   const form = ui.document.getElementById("form-id");
   const refresh = (...now) => {
     const detail = {
@@ -570,10 +698,10 @@ function ticking(agents, wanted, lang) {
     fill(now);
     ui.emit("htmx:afterSwap", { detail: { target: group } });
   };
-  const box = (agent) => group.children.find((box) => box.value === agent);
+  const boxOf = (agent) => group.children.find((box) => box.value === agent);
   const tick = (agent, on = true) => {
-    box(agent).checked = on;
-    ui.emit("change", { target: box(agent) });
+    boxOf(agent).checked = on;
+    ui.emit("change", { target: boxOf(agent) });
   };
   for (const agent of wanted) tick(agent);
   const now = () => group.children.filter((box) => box.checked).map((box) => box.value);
@@ -597,7 +725,7 @@ function ticking(agents, wanted, lang) {
     };
   };
   const note = () => ui.document.getElementById("agent-note").textContent.replaceAll("\u00a0", " ");
-  return { ...ui, group, form, prompt, refresh, box, tick, now, told, ways, note };
+  return { ...ui, group, form, prompt, refresh, box: boxOf, tick, now, told, ways, note };
 }
 
 const SHUT = { button: false, shortcut: false, request: false };

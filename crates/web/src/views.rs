@@ -9,6 +9,7 @@ mod chat;
 mod composer;
 mod layout;
 mod pass;
+mod requests;
 mod rooms;
 mod search;
 mod tasks;
@@ -50,6 +51,19 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route("/task", get(tasks::detail_page))
         .route("/rooms", get(rooms::page))
         .route("/approvals", get(approvals::page))
+        .merge(
+            Router::new()
+                .route("/requests", get(requests::page).post(requests::apply))
+                .route("/requester", get(requests::review))
+                .layer(axum::Extension(requests::Reviews::default()))
+                .layer(DefaultBodyLimit::max(MAX_ROOM_FORM_BYTES)),
+        )
+        .route(
+            "/request",
+            get(requests::detail_page)
+                .post(requests::decide)
+                .layer(DefaultBodyLimit::max(requests::MAX_BYTES)),
+        )
         .route("/search", get(search::page))
         .route("/part/nav", get(layout::nav_part))
         .route("/part/agents", get(composer::agents_part))
@@ -59,6 +73,8 @@ pub(crate) fn routes(app: &Arc<App>) -> Router<Arc<App>> {
         .route("/part/tasks", get(tasks::part))
         .route("/part/task", get(tasks::detail_part))
         .route("/part/approvals", get(approvals::part))
+        .route("/part/requests", get(requests::part))
+        .route("/part/request", get(requests::detail_part))
         .route("/part/search", get(search::part))
         .route("/app.js", get(layout::app_js))
         .route("/htmx.js", get(layout::htmx_js))

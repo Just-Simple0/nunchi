@@ -22,11 +22,20 @@ function elapsed(ms) {
   return t(`${days}일 전`, days === 1 ? "1 day ago" : `${days} days ago`);
 }
 
-function writeElapsed() {
+function remaining(ms) {
+  const minutes = Math.floor(ms / 60_000);
+  if (minutes < 1) return t("1분 미만 남음", "Less than 1 min left");
+  if (minutes < 60) return t(`${minutes}분 남음`, `${minutes} min left`);
+  const hours = Math.floor(minutes / 60);
+  return t(`${hours}시간 ${minutes % 60}분 남음`, `${hours} hr ${minutes % 60} min left`);
+}
+
+function writeDurations() {
   const now = Date.now();
-  for (const element of document.querySelectorAll("time[data-elapsed]")) {
-    const ms = Number(element.dataset.elapsed);
-    const written = elapsed(now - ms);
+  for (const element of document.querySelectorAll("time[data-elapsed], time[data-remaining]")) {
+    const { elapsed: start, remaining: end } = element.dataset;
+    const ms = Number(start ?? end);
+    const written = end === undefined ? elapsed(now - ms) : remaining(ms - now);
     if (element.textContent === written) continue;
     element.dateTime = new Date(ms).toISOString();
     element.textContent = written;
@@ -34,7 +43,7 @@ function writeElapsed() {
 }
 
 function writeTimes(root) {
-  writeElapsed();
+  writeDurations();
   const today = new Date().toDateString();
   for (const element of root.querySelectorAll("time[data-ms]")) {
     const at = new Date(Number(element.dataset.ms));
@@ -61,11 +70,15 @@ let scrolled = null;
 function normal(markup) {
   const template = document.createElement("template");
   template.innerHTML = markup;
+  // Ignore changing labels only in this comparison copy. The instant and every
+  // other attribute still participate, and the actual response stays readable.
+  for (const time of template.content.querySelectorAll("time[data-remaining], time[data-ms]")) {
+    time.textContent = "";
+  }
   return template.innerHTML;
 }
 
-// What the page arrived with counts as swapped, so an unchanged first answer keeps the
-// reader's selection. Read before the script writes anything into the regions.
+// Remember each initial fragment before writing local times.
 for (const region of document.querySelectorAll("[data-poll]")) {
   shown.set(region, normal(region.innerHTML));
 }
@@ -535,7 +548,7 @@ document.addEventListener("keydown", (event) => {
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) return;
-  writeElapsed();
+  writeTimes(document);
   for (const element of document.querySelectorAll("[data-poll]")) {
     htmx.trigger(element, "refresh");
   }
@@ -550,10 +563,9 @@ const arrived = document.querySelector("[data-ack]");
 if (arrived) arrived.dataset.state = "held";
 acknowledge();
 setInterval(refreshPicker, 3_000);
-if (document.querySelector("[data-overview]")) {
-  setInterval(() => {
-    if (!document.hidden) writeElapsed();
-  }, 15_000);
-}
+// Durations age, and a clock time gets its date after midnight, with nothing to swap.
+setInterval(() => {
+  if (!document.hidden) writeTimes(document);
+}, 15_000);
 document.querySelector("[data-keep-scroll] [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
 if (document.querySelector("[data-stick]")) toBottom();

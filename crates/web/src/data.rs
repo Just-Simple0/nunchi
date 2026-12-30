@@ -1,8 +1,9 @@
 //! What the pages read from the daemon.
 
 use nunchi_core::Error;
+use nunchi_core::inbox::{Action, Outcome};
 use nunchi_core::ipc::{ApprovalPage, Client};
-use nunchi_core::model::{Event, HistoryQuery, Task, TaskPage, TaskQuery};
+use nunchi_core::model::{Event, HistoryQuery, Task, TaskPage, TaskQuery, TaskState};
 use nunchi_core::room::{Room, RoomPage, RoomQuery};
 
 /// Why the daemon could not answer.
@@ -82,4 +83,41 @@ pub(crate) async fn task(client: &Client, id: &str) -> Result<Option<Task>, Unav
 
 pub(crate) async fn tasks(client: &Client, query: TaskQuery) -> Result<TaskPage, Unavailable> {
     Ok(client.tasks(query).await?)
+}
+
+pub(crate) enum RequestWork {
+    Found,
+    None,
+    Unknown,
+}
+
+/// Only inbox metadata establishes provenance. Bound the work on each detail refresh.
+pub(crate) async fn working_on_request(
+    client: &Client,
+    agent: &str,
+) -> Result<RequestWork, Unavailable> {
+    let query = TaskQuery {
+        agent: Some(agent.to_owned()),
+        states: vec![TaskState::Working],
+        limit: 20,
+        ..Default::default()
+    };
+    let page = tasks(client, query).await?;
+    for task in page.tasks {
+        if matches!(
+            client.inbox(agent, Action::Get(task.id)).await?,
+            Outcome::Task {
+                requester: Some(_),
+                state: TaskState::Working,
+                ..
+            }
+        ) {
+            return Ok(RequestWork::Found);
+        }
+    }
+    Ok(if page.next.is_some() {
+        RequestWork::Unknown
+    } else {
+        RequestWork::None
+    })
 }

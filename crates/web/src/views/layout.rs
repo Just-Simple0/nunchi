@@ -7,6 +7,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use maud::{DOCTYPE, Html, html};
 use nunchi_core::model::{AgentInfo, Route};
+use nunchi_core::request::{RequestQuery, RequestState};
 use nunchi_core::room::RoomQuery;
 use serde::Deserialize;
 
@@ -28,6 +29,7 @@ pub(super) enum Section<'a> {
     NewRoom,
     Tasks,
     Approvals,
+    Requests,
     Search,
 }
 
@@ -104,6 +106,7 @@ pub(super) fn frame(
         Section::NewRoom => ("new-room", format!("{base}/part/nav?at=new-room")),
         Section::Tasks => ("tasks", format!("{base}/part/nav?at=tasks")),
         Section::Approvals => ("approvals", format!("{base}/part/nav?at=approvals")),
+        Section::Requests => ("requests", format!("{base}/part/nav?at=requests")),
         Section::Search => ("search", format!("{base}/part/nav?at=search")),
     };
     html! {
@@ -128,12 +131,36 @@ pub(super) fn frame(
     }
 }
 
+fn count(lang: Lang, result: Result<(usize, bool), &Unavailable>) -> Html {
+    html! {
+        @match result {
+            Ok((n, more)) => @if n > 0 {
+                span class="count" {
+                    (n) @if more { "+" }
+                    span class="sr" { (lang.t("건 대기", " pending")) }
+                }
+            },
+            Err(Unavailable::NotRunning) => {},
+            Err(_) => span class="count" { "?" span class="sr" { (lang.t(" 대기 건수를 못 읽었어", " Pending count unavailable")) } },
+        }
+    }
+}
+
 /// The navigation, and how reading it went if that failed: "off" when the daemon is off.
 async fn nav(lang: Lang, app: &App, section: Section<'_>) -> (Html, Option<&'static str>) {
     let base = &app.secrets.base;
     let agents = Agents::read(app).await;
     let waiting = data::approvals(&app.client, false, None).await;
     let rooms = data::rooms(&app.client, RoomQuery::default()).await;
+    // An older daemon can still refresh the rest of the menu.
+    let requests = app
+        .client
+        .agent_requests(RequestQuery {
+            id: None,
+            state: Some(RequestState::Pending),
+        })
+        .await
+        .map_err(Unavailable::from);
     let current = |here: bool| here.then_some("page");
     let failed = agents
         .as_ref()
@@ -151,17 +178,11 @@ async fn nav(lang: Lang, app: &App, section: Section<'_>) -> (Html, Option<&'sta
             li { a id="nav-tasks" href={ (base) "/tasks?filter=now" } aria-current=[current(section == Section::Tasks)] { (lang.t("작업", "Tasks")) } }
             li { a id="nav-approvals" href={ (base) "/approvals" } aria-current=[current(section == Section::Approvals)] {
                 (lang.t("승인함", "Approvals"))
-                @match &waiting {
-                    Ok(waiting) => @if !waiting.list.is_empty() {
-                        span class="count" {
-                            (waiting.list.len()) @if waiting.partial { "+" }
-                            span class="sr" { (lang.t("건 대기", " pending")) }
-                        }
-                    },
-                    // The page body says that the daemon is off.
-                    Err(Unavailable::NotRunning) => {},
-                    Err(_) => span class="count" { "?" span class="sr" { (lang.t(" 대기 건수를 못 읽었어", " Pending count unavailable")) } },
-                }
+                (count(lang, waiting.as_ref().map(|p| (p.list.len(), p.partial))))
+            } }
+            li { a id="nav-requests" href={ (base) "/requests" } aria-current=[current(section == Section::Requests)] {
+                (lang.t("부탁", "Requests"))
+                (count(lang, requests.as_ref().map(|r| (r.page.requests.len(), r.page.more))))
             } }
             li { a id="nav-search" href={ (base) "/search" } aria-current=[current(section == Section::Search)] { (lang.t("검색", "Search")) } }
         }
@@ -226,6 +247,7 @@ pub(crate) async fn nav_part(
         "new-room" => Section::NewRoom,
         "tasks" => Section::Tasks,
         "approvals" => Section::Approvals,
+        "requests" => Section::Requests,
         "search" => Section::Search,
         _ => Section::Chat,
     };
