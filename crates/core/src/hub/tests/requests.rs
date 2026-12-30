@@ -15,6 +15,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
+mod configuration;
 mod recovery;
 mod socket;
 
@@ -211,7 +212,7 @@ async fn memory_and_stored_blocks_precede_preview_and_allow_later_delivery() {
 }
 
 #[tokio::test]
-async fn missing_agents_and_short_inbox_refuse_but_unrelated_failure_does_not() {
+async fn missing_recipient_and_short_inbox_refuse_but_unrelated_failure_does_not() {
     let rig = Rig::new().await;
     let path = crate::ledger_path(rig._dir.path());
     let a = agent("a", Some(POLICY));
@@ -225,7 +226,6 @@ async fn missing_agents_and_short_inbox_refuse_but_unrelated_failure_does_not() 
     );
     for (agents, why) in [
         (vec![a.clone()], D::Unregistered),
-        (vec![b.clone()], D::Unregistered),
         (vec![a.clone(), short], D::TooLong),
     ] {
         let hub = Hub::new(

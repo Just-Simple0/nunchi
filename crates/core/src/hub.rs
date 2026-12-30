@@ -67,6 +67,7 @@ impl Hub {
             .collect();
         let ledger = ledger.with_pickup_limits(pickup_limits)?;
         ledger.sweep()?;
+        requests::turn_off_without_inbox(&ledger, &by_id);
         let mut blocks = block::MemoryRoutes::default();
         for (id, provider) in &by_id {
             let transport = provider.capabilities().transport;
