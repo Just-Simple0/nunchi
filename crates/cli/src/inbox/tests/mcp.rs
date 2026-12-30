@@ -440,7 +440,7 @@ async fn a_request_is_filed_followed_and_answered_over_mcp() {
         assert_eq!(filed["state"], "pending");
         assert!(filed["next"].is_string());
         let id = json!({"request_id":filed["id"]});
-        for (name, arguments) in [("request_task", new), ("get_request", id.clone())] {
+        for (name, arguments) in [("request_task", new.clone()), ("get_request", id.clone())] {
             assert_eq!(p.tool(name, arguments).await.unwrap(), filed);
         }
         let listed = p.tool("list_requests", json!({})).await.unwrap();
@@ -463,8 +463,7 @@ async fn a_request_is_filed_followed_and_answered_over_mcp() {
         let done: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(done["state"], "completed");
         assert_eq!((&done["answer"], done.get("next")), (&json!(fake), None));
-        let listed = p.tool("list_requests", json!({})).await.unwrap();
-        assert_eq!(listed["requests"][0].get("answer"), None);
+        assert_eq!(p.text("request_task", new).await.unwrap(), text);
         let waiting = p.tool("list_tasks", json!({})).await.unwrap();
         assert_eq!(waiting, json!({"tasks":[]}));
     })
@@ -573,6 +572,47 @@ async fn the_longest_request_and_answer_fit_in_one_tool_result() {
         let done: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(done["truncated"], true);
         assert!(done["answer"] == "\"".repeat(50_000));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_call_that_never_reaches_a_tool_is_refused_without_repeating_it() {
+    exercise_hub(async |_, client, p| {
+        client.set_requester("alpha", true).await.unwrap();
+        let new = json!({"to":"beta","text":"private-text","idempotency_key":"private-key"});
+        let refused = async |method: &str, params: Value, code: i64| {
+            for id in [json!(7), json!("seven")] {
+                let call = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+                let request = p.rpc(method, json!({})).bearer_auth(&p.value);
+                let response = request.body(call.to_string()).send().await.unwrap();
+                let text = response.text().await.unwrap();
+                assert!(!text.contains("private"), "{text}");
+                let reply: Value = serde_json::from_str(&text).unwrap();
+                assert_eq!((&reply["id"], &reply["error"]["code"]), (&id, &json!(code)));
+                assert!(!reply["error"]["message"].as_str().unwrap().is_empty());
+            }
+        };
+        let tools = ["request_task", "list_requests", "get_request", "claim_task"];
+        for tool in tools {
+            let twice_encoded = json!({"name":tool,"arguments":new.to_string()});
+            refused("tools/call", twice_encoded, -32602).await;
+        }
+        let elsewhere = json!({"name":"request_task","arguments":{},"inputResponses":"private"});
+        refused("tools/call", elsewhere, -32602).await;
+        refused("private/method", json!({}), -32601).await;
+
+        assert_eq!(
+            client
+                .agent_requests(Default::default())
+                .await
+                .unwrap()
+                .page
+                .requests
+                .len(),
+            0
+        );
+        p.tool("request_task", new).await.unwrap();
     })
     .await;
 }

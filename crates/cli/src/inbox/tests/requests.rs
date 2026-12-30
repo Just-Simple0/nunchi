@@ -605,6 +605,58 @@ async fn logs_name_the_route_and_nothing_of_the_request() {
 }
 
 #[tokio::test]
+async fn a_list_has_no_answers_whatever_became_of_the_requests() {
+    for settings in [rest(POLICY), mcp::settings()] {
+        let front_end = settings.front_end;
+        let dir = tempfile::tempdir().unwrap();
+        with_daemon(dir.path(), async |client| {
+            client.set_requester("alpha", true).await.unwrap();
+            exercise_with(client.clone(), settings, async |p| {
+                let ask = async |ask: Ask| p.ask(front_end, ask).await.unwrap();
+                let file = async |key: &str| {
+                    let filed = ask(Ask::File(body(key))).await;
+                    filed["id"].as_str().unwrap().to_owned()
+                };
+                let completed = file("1").await;
+                let task = deliver(&client).await;
+                answer(&client, "beta", &task, "the answer").await;
+                let failed = file("2").await;
+                deliver(&client).await;
+                // It was not claimed in time, which the next look at an inbox notices.
+                let db = rusqlite::Connection::open(nunchi_core::ledger_path(dir.path())).unwrap();
+                db.execute("UPDATE inbox SET deadline=1 WHERE deadline>1", [])
+                    .unwrap();
+                client.inbox("beta", Action::List).await.unwrap();
+                let declined = file("3").await;
+                let decline = Decision::Decline;
+                client.decide_request(&declined, decline).await.unwrap();
+                let pending = file("4").await;
+
+                let expected = [
+                    (pending, "pending", None),
+                    (declined, "declined", None),
+                    (failed, "failed", Some("The task failed.")),
+                    (completed, "completed", Some("the answer")),
+                ];
+                let listed = ask(Ask::List).await;
+                let rows = listed["requests"].as_array().unwrap();
+                assert_eq!(rows.len(), expected.len());
+                for (row, (id, state, answer)) in rows.iter().zip(expected) {
+                    assert_eq!((&row["id"], &row["state"]), (&json!(id), &json!(state)));
+                    assert_eq!((row.get("answer"), row.get("truncated")), (None, None));
+                    let one = ask(Ask::Get(id)).await;
+                    assert_eq!(one["state"], state);
+                    assert_eq!(one.get("answer").and_then(Value::as_str), answer);
+                    assert_eq!(one.get("truncated"), answer.map(|_| &json!(false)));
+                }
+            })
+            .await;
+        })
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn a_full_list_is_a_small_tool_result() {
     let dir = tempfile::tempdir().unwrap();
     with_daemon(dir.path(), async |client| {

@@ -74,6 +74,16 @@ impl From<RequestView> for Filed {
     }
 }
 
+impl Filed {
+    /// A failed request has nunchi's own answer, which is left out like any other.
+    fn listed(view: RequestView) -> Self {
+        Self {
+            result: None,
+            ..view.into()
+        }
+    }
+}
+
 impl Overview {
     fn new(page: RequestPage<RequestView>, recipients: Vec<String>) -> Self {
         // The ledger never leaves a waiting request out of the page.
@@ -83,7 +93,7 @@ impl Overview {
             recipients,
             remaining_open: waiting.fold(MAX_PENDING, |left, _| left.saturating_sub(1)),
             more: page.more,
-            requests: page.requests.into_iter().map(Filed::from).collect(),
+            requests: page.requests.into_iter().map(Filed::listed).collect(),
         }
     }
 }
