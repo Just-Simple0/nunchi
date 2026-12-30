@@ -18,7 +18,7 @@ nunchi es un proyecto independiente: no está afiliado a los creadores de estos 
   <img src="docs/assets/dashboard-en-light.png" alt="El panel de nunchi: en la sala Jeju trip, dots y muse ya respondieron y pickle sigue trabajando" width="800">
 </picture>
 
-Una sala, varios asistentes. La conversación de la imagen son datos de ejemplo.
+Una sala, varios asistentes. La conversación de la imagen es de ejemplo.
 
 - **Qué hace:** Envía tareas a tus asistentes y guarda sus respuestas y progreso en una base de datos local en tu Mac.
 - **Qué no hace:** No crea un asistente de IA propio ni responde en tu nombre a solicitudes de aprobación, como las de pagos, envíos o llamadas. Esas aprobaciones las das tú directamente en la aplicación de cada asistente.
