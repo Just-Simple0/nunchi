@@ -3,8 +3,22 @@
 use nunchi_core::Error;
 use nunchi_core::inbox::{Action, Outcome};
 use nunchi_core::ipc::{ApprovalPage, Client};
-use nunchi_core::model::{Event, HistoryQuery, Task, TaskPage, TaskQuery, TaskState};
+use nunchi_core::model::{
+    AgentInfo, Event, HistoryQuery, Task, TaskPage, TaskQuery, TaskState, Transport,
+};
 use nunchi_core::room::{Room, RoomPage, RoomQuery};
+
+/// Only a known local route for every recipient warrants the local-only notice.
+pub(crate) fn all_local<'a>(
+    agents: &[AgentInfo],
+    recipients: impl IntoIterator<Item = &'a String>,
+) -> bool {
+    recipients.into_iter().all(|id| {
+        agents
+            .iter()
+            .any(|agent| agent.id == *id && agent.capabilities.transport == Transport::Local)
+    })
+}
 
 /// Why the daemon could not answer.
 #[derive(Debug)]

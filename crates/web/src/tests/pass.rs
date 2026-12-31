@@ -86,6 +86,23 @@ async fn newest(daemon: &Daemon) -> Task {
 }
 
 #[tokio::test]
+async fn only_local_recipients_keep_the_reply_on_this_computer() {
+    for lang in [Lang::Ko, Lang::En] {
+        let (mut daemon, web) = start(lang).await;
+        let source = answered(&daemon, "helper", "answer").await;
+        let company = lang.t("만든 회사로", "company behind");
+        let local = lang.t("컴퓨터 안에서만", "only on this computer");
+        let mixed = preview(&web, &source, &[HOSTILE, "helper"], "").await;
+        assert!(mixed.contains(company) && !mixed.contains(local));
+        let page = preview(&web, &source, &[HOSTILE], "").await;
+        assert!(page.contains(local) && !page.contains(company));
+        daemon.stop().await;
+        let retry = text(submit(&web, &path(&source), &form(&page)).await, 200).await;
+        assert!(retry.contains(company) && !retry.contains(local));
+    }
+}
+
+#[tokio::test]
 async fn what_is_sent_is_the_preview_and_both_tasks_link_to_each_other() {
     for lang in [Lang::Ko, Lang::En] {
         let (daemon, web) = start(lang).await;

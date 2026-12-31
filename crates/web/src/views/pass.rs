@@ -13,7 +13,7 @@ use nunchi_core::model::{AgentInfo, Task, TaskState};
 use nunchi_core::relay::{Language, Passed, message};
 
 use super::composer::{check_the_list, full, none_sent, question, results, said, seen};
-use super::layout::{Section, frame, navigation, shell};
+use super::layout::{Section, frame, nav, shell};
 use super::{IdQuery, empty, query_value, rooms, unavailable};
 use crate::auth::{random, same};
 use crate::data::{self, Unavailable};
@@ -366,7 +366,7 @@ async fn preview(
     };
     let body = html! {
         @if let Some(problem) = problem { (problem) }
-        (exactly(lang, app, &ready, &form, Some(&source.task.agent)))
+        (exactly(lang, app, &ready, &form, Some(&source.task.agent), &source.agents))
     };
     let page = shell(lang, app, section(ready.room.as_deref()), title(lang), body).await;
     match failed {
@@ -377,7 +377,14 @@ async fn preview(
 
 /// The text of `press` as it will be sent, who gets it, and the button that sends it.
 /// `author` where the page does not go on from an earlier preview that named it.
-fn exactly(lang: Lang, app: &App, press: &Press, form: &str, author: Option<&str>) -> Html {
+fn exactly(
+    lang: Lang,
+    app: &App,
+    press: &Press,
+    form: &str,
+    author: Option<&str>,
+    agents: &[AgentInfo],
+) -> Html {
     let (source, note) = match &press.relayed {
         Some(relayed) => (relayed.source.as_str(), relayed.note.as_str()),
         None => ("", ""),
@@ -389,8 +396,13 @@ fn exactly(lang: Lang, app: &App, press: &Press, form: &str, author: Option<&str
             dd id="pass-to" { (press.agents.join(", ")) }
         }
         p class="notice" {
-            (lang.bound("아래 글이 한 글자도 바뀌지 않고, 고른 비서를 만든 회사로 보내져.",
-                "The text below is sent exactly as shown to the company behind each assistant you chose."))
+            @if data::all_local(agents, &press.agents) {
+                (lang.bound("아래 글이 한 글자도 바뀌지 않고, 고른 비서에게 전달돼. 고른 비서는 이 컴퓨터 안에서만 동작해.",
+                    "The text below is sent exactly as shown to the assistants you chose. They run only on this computer."))
+            } @else {
+                (lang.bound("아래 글이 한 글자도 바뀌지 않고, 고른 비서를 만든 회사로 보내져.",
+                    "The text below is sent exactly as shown to the company behind each assistant you chose."))
+            }
         }
         h2 { (lang.t("보낼 글", "Text to send")) }
         div id="pass-text" class="text block" { (press.text) }
@@ -418,7 +430,9 @@ async fn deliver(lang: Lang, app: &Arc<App>, pressed: Press) -> Option<Response>
     // Before the question gets its id, whose time to read runs from then on.
     let at = left.room.clone();
     let at = section(at.as_deref());
-    let menu = tokio::time::timeout(MENU_WITHIN, navigation(lang, app, at)).await;
+    let menu = tokio::time::timeout(MENU_WITHIN, nav(lang, app, at))
+        .await
+        .unwrap_or_default();
     let mut confirm = None;
     let said = match answer {
         Answer::Stale | Answer::Used(_) => return None,
@@ -469,9 +483,9 @@ async fn deliver(lang: Lang, app: &Arc<App>, pressed: Press) -> Option<Response>
     };
     let body = html! {
         (said)
-        @if let Some(form) = &again { (exactly(lang, app, &left, form, None)) }
+        @if let Some(form) = &again { (exactly(lang, app, &left, form, None, &menu.agents)) }
     };
-    let page = frame(lang, app, at, title(lang), menu.unwrap_or_default(), body);
+    let page = frame(lang, app, at, title(lang), menu.markup, body);
     Some(page.into_response())
 }
 

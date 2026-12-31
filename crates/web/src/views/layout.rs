@@ -80,7 +80,7 @@ pub(super) async fn shell(
 
 /// What the frame of a page reads from the daemon.
 pub(super) async fn navigation(lang: Lang, app: &App, section: Section<'_>) -> Html {
-    nav(lang, app, section).await.0
+    nav(lang, app, section).await.markup
 }
 
 pub(super) fn frame(
@@ -146,8 +146,15 @@ fn count(lang: Lang, result: Result<(usize, bool), &Unavailable>) -> Html {
     }
 }
 
-/// The navigation, and how reading it went if that failed: "off" when the daemon is off.
-async fn nav(lang: Lang, app: &App, section: Section<'_>) -> (Html, Option<&'static str>) {
+#[derive(Default)]
+pub(super) struct Menu {
+    pub markup: Html,
+    pub agents: Vec<AgentInfo>,
+    unread: Option<&'static str>,
+}
+
+/// Keep the same directory for notices on the page as for the menu.
+pub(super) async fn nav(lang: Lang, app: &App, section: Section<'_>) -> Menu {
     let base = &app.secrets.base;
     let agents = Agents::read(app).await;
     let waiting = data::approvals(&app.client, false, None).await;
@@ -225,7 +232,11 @@ async fn nav(lang: Lang, app: &App, section: Section<'_>) -> (Html, Option<&'sta
             Err(_) => p class="nav-note" { (lang.bound("비서 목록을 못 읽었어", "Assistant list unavailable")) },
         }
     };
-    (markup, unread)
+    Menu {
+        markup,
+        unread,
+        agents: agents.map(|a| a.list).unwrap_or_default(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -251,9 +262,10 @@ pub(crate) async fn nav_part(
         "search" => Section::Search,
         _ => Section::Chat,
     };
-    match nav(lang, &app, section).await {
-        (markup, Some(how)) => ([(UNREAD, how)], markup).into_response(),
-        (markup, None) => markup.into_response(),
+    let menu = nav(lang, &app, section).await;
+    match menu.unread {
+        Some(how) => ([(UNREAD, how)], menu.markup).into_response(),
+        None => menu.markup.into_response(),
     }
 }
 

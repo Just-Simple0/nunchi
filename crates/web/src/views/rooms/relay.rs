@@ -18,7 +18,7 @@ use super::run::is_running;
 use crate::auth::same;
 use crate::data;
 use crate::send::{Switched, issue_switch, switch};
-use crate::views::layout::{Section, shell};
+use crate::views::layout::{Section, frame, nav, shell};
 use crate::views::{IdQuery, query_value, unavailable};
 use crate::{App, Lang};
 
@@ -113,6 +113,9 @@ async fn review(
     };
     let failed = problem.is_some();
     let tasks = u16::from(relay.hand_overs) + 1;
+    let section = Section::Room(&room.id);
+    let menu = nav(lang, app, section).await;
+    let receivers = (1..=relay.hand_overs).filter_map(|step| relay.receiver(step));
     let body = html! {
         @if let Some(problem) = problem { (problem) }
         dl class="facts" {
@@ -129,8 +132,15 @@ async fn review(
         ul class="options" {
             li { (lang.bound("답에 숨은 지시가 있으면 다음 비서가 따를 수 있어. 따르지 말라는 안내를 붙이지만 완전히 막지는 못해.",
                 "A reply can carry hidden instructions to the next assistant. nunchi adds a warning, but that cannot fully prevent it.")) }
-            li { (lang.bound("네가 먼저 읽지 않은 글이 다음 비서를 만든 회사로 보내져.",
-                "The text goes to the company behind the next assistant before you have read it.")) }
+            li {
+                @if data::all_local(&menu.agents, receivers) {
+                    (lang.bound("네가 먼저 읽지 않은 글이 다음 비서에게 전달돼. 답을 넘겨받는 비서는 모두 이 컴퓨터 안에서만 동작해.",
+                        "The text goes to the next assistant before you have read it. Every assistant that gets a passed-on reply runs only on this computer."))
+                } @else {
+                    (lang.bound("네가 먼저 읽지 않은 글이 다음 비서를 만든 회사로 보내져.",
+                        "The text goes to the company behind the next assistant before you have read it."))
+                }
+            }
             li {
                 @match lang {
                     Lang::Ko => { (lang.bound("일을 한 번 맡기면 작업이 ", "")) (tasks) (lang.bound("개까지 생기고, 그만큼 비서의 사용 한도를 써.", "")) },
@@ -154,7 +164,7 @@ async fn review(
         }
     };
     let title = lang.t("자동으로 넘기기", "Automatic mode");
-    let page = shell(lang, app, Section::Room(&room.id), title, body).await;
+    let page = frame(lang, app, section, title, menu.markup, body);
     match failed {
         true => refused(page),
         false => page.into_response(),

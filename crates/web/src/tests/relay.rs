@@ -84,6 +84,30 @@ async fn send(web: &Web, fields: &[(String, String)]) -> String {
 }
 
 #[tokio::test]
+async fn only_the_receivers_of_unread_replies_count() {
+    for lang in [Lang::Ko, Lang::En] {
+        let (daemon, web) = start(lang).await;
+        let order = ["helper", HOSTILE];
+        daemon.room("trip", "Trip", &order).await;
+        for (path, steps, local) in [
+            (order, "1", true),
+            ([HOSTILE, "helper"], "1", false),
+            (order, "2", false),
+        ] {
+            let page = review(&web, &path, steps).await;
+            assert_eq!(
+                page.contains(lang.t("컴퓨터 안에서만", "only on this computer")),
+                local
+            );
+            assert_eq!(
+                page.contains(lang.t("회사로 보내져", "company behind")),
+                !local
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn automatic_mode_is_turned_on_only_from_the_page_that_says_what_can_go_wrong() {
     for lang in [Lang::Ko, Lang::En] {
         let (daemon, web) = start(lang).await;
@@ -400,7 +424,7 @@ async fn a_refused_switch_back_shows_the_stored_order() {
             "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"disk full\"}}\n"
         })
     });
-    let web = Web::with_language(socket, Some(Lang::En), None).await;
+    let web = Web::with_language(socket.clone(), Some(Lang::En), None).await;
     web.log_in().await;
     let refused = post(&web, SETTINGS, &[("step", "off")]).await;
     assert_eq!(refused.status(), 422);
@@ -409,6 +433,15 @@ async fn a_refused_switch_back_shows_the_stored_order() {
     for chosen in ["mailbox", "helper", "5"] {
         let option = format!(r#"<option value="{chosen}" selected"#);
         assert!(refused.contains(&option), "{chosen}: {refused}");
+    }
+    for lang in [Lang::Ko, Lang::En] {
+        let web = Web::with_language(socket.clone(), Some(lang), None).await;
+        web.log_in().await;
+        assert!(
+            review(&web, &BOTH, "1")
+                .await
+                .contains(lang.t("회사로 보내져", "company behind"))
+        );
     }
 }
 

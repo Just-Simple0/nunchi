@@ -10,10 +10,14 @@ use nunchi_core::request::{
 };
 
 pub(super) async fn file(daemon: &Daemon, key: &str, text: &str) -> String {
+    file_to(daemon, key, ("helper", text)).await
+}
+
+async fn file_to(daemon: &Daemon, key: &str, (recipient, text): (&str, &str)) -> String {
     let client = daemon.client();
     client.set_requester("mailbox", true).await.unwrap();
     let action = Action::Request(RequestAction::File {
-        to: "helper".into(),
+        to: recipient.into(),
         text: text.into(),
         idempotency_key: key.into(),
     });
@@ -23,6 +27,29 @@ pub(super) async fn file(daemon: &Daemon, key: &str, text: &str) -> String {
         panic!("filing failed")
     };
     row.id
+}
+
+#[tokio::test]
+async fn only_a_local_recipient_changes_the_delivery_warning() {
+    let daemon = Daemon::start().await;
+    for (agent, local) in [(super::harness::HOSTILE, true), ("helper", false)] {
+        let key = if local { "local" } else { "remote" };
+        let id = file_to(&daemon, key, (agent, "sample")).await;
+        for lang in [Lang::Ko, Lang::En] {
+            let web = Web::with_language(daemon.socket(), Some(lang), None).await;
+            web.log_in().await;
+            let page = web.page(&format!("/part/request?id={id}")).await;
+            assert_eq!(
+                page.contains(lang.t("컴퓨터 안에서만", "only on this computer")),
+                local
+            );
+            assert_eq!(
+                page.contains(lang.t("만든 회사로", "company behind")),
+                !local
+            );
+            assert!(page.contains(lang.t("그 회사가", "its company")));
+        }
+    }
 }
 
 fn menu(page: &str) -> &str {
