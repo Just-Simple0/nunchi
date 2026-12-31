@@ -31,7 +31,8 @@ use crate::send::{MAX_FORM_BYTES, acknowledge, forget, send};
 use crate::{App, Lang, guard};
 
 pub(crate) use composer::{
-    check_the_list, full, none_sent, question, results, said, send_failed, sent, way_back,
+    check_the_list, full, none_sent, question, results, said, send_again, send_failed, sent,
+    way_back,
 };
 #[cfg(test)]
 pub(crate) use pass::MAX_PASS_FORM_BYTES;

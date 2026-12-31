@@ -47,7 +47,7 @@ async fn poll(state: RequestState, source: Option<usize>, total: usize) -> ([Str
                     "requester":from,"id":id,"state":"working","text":"","claims":1
                 }}})
             }
-            "status" => json!({"type":"error","data":"unavailable"}),
+            "status" | "agents" => json!({"type":"error","data":"unavailable"}),
             _ => panic!("unexpected request"),
         };
         Some(format!("{}\n", json!({"v":wire["v"],"body":body})))
@@ -119,6 +119,7 @@ async fn pending_checks_only_twenty_newest_and_distinguishes_unknown_from_both_a
         let (pages, calls) = poll(RequestState::Pending, source, total).await;
         for (page, lang) in pages.iter().zip([Lang::Ko, Lang::En]) {
             assert!(page.contains(lang.t("전달문 미리 보기", "Delivery preview")));
+            assert!(page.contains(lang.t("만든 회사로", "company behind")));
             assert!(page.contains("frame"));
             match source {
                 Some(1 | 20) => assert!(page.contains(lang.t("처리하고 있어", "is also working"))),
@@ -126,6 +127,7 @@ async fn pending_checks_only_twenty_newest_and_distinguishes_unknown_from_both_a
                 _ => assert!(!page.contains("notice warn")),
             }
         }
-        assert_eq!(calls, 2 * per_poll);
+        // One additional directory read per pending detail, never per working task.
+        assert_eq!(calls, 2 * (per_poll + 1));
     }
 }

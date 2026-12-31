@@ -327,6 +327,8 @@ fn a_key_belongs_to_one_room() {
     };
     let first = ask(Some("r1")).unwrap();
     assert!(!first.existing);
+    let legacy: RoomRef = serde_json::from_str(r#"{"id":"r1","name":"x"}"#).unwrap();
+    assert_eq!(first.task.room.as_ref(), Some(&legacy));
     for other in [Some("r2"), None] {
         let refused = ask(other);
         assert!(
@@ -338,7 +340,9 @@ fn a_key_belongs_to_one_room() {
     archive(&ledger, "r1", true).unwrap();
     let again = ask(Some("r1")).unwrap();
     assert!(again.existing);
-    assert_eq!((again.task, count(&ledger, "tasks")), (first.task, 1));
+    let mut expected = first.task;
+    expected.room.as_mut().unwrap().archived = true;
+    assert_eq!((again.task, count(&ledger, "tasks")), (expected, 1));
 }
 
 #[test]

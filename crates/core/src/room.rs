@@ -33,6 +33,9 @@ pub struct Room {
 pub struct RoomRef {
     pub id: String,
     pub name: String,
+    /// Current when read, not when the task was sent.
+    #[serde(default)]
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

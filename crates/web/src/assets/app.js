@@ -567,5 +567,10 @@ setInterval(refreshPicker, 3_000);
 setInterval(() => {
   if (!document.hidden) writeTimes(document);
 }, 15_000);
-document.querySelector("[data-keep-scroll] [aria-current]")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+const revealRoom = (link) => link.scrollIntoView({ block: "nearest", inline: "nearest" });
+document.addEventListener("focusin", ({ target }) => {
+  if (target.matches(".nav-rooms .scroll a")) revealRoom(target);
+});
+const currentRoom = document.querySelector("[data-keep-scroll] [aria-current]");
+if (currentRoom) revealRoom(currentRoom);
 if (document.querySelector("[data-stick]")) toBottom();

@@ -115,16 +115,27 @@ pub(super) async fn render(view: View, app: &App, row: &AgentRequest) -> Html {
         }
         div class="block text" { (preview.as_deref().unwrap_or(&row.text)) }
         @if let Some(text) = &preview {
-            (controls(lang, app, (row, text)))
+            (controls(lang, app, (row, text)).await)
         }
     }
 }
 
-fn controls(lang: Lang, app: &App, (row, text): (&AgentRequest, &str)) -> Html {
+async fn controls(lang: Lang, app: &App, (row, text): (&AgentRequest, &str)) -> Html {
+    let local = matches!(
+        timeout(Duration::from_secs(2), app.client.agents()).await,
+        Ok(Ok(agents)) if data::all_local(&agents, [&row.recipient])
+    );
     html! {
         ul class="options" {
-            li { (lang.bound("이 글은 받을 비서를 만든 회사로 가. 일반 작업으로 남아서 코딩 에이전트도 읽을 수 있어.",
-                "This text goes to the company behind the recipient. It becomes a regular task that coding agents can read.")) }
+            li {
+                @if local {
+                    (lang.bound("받을 비서는 이 컴퓨터 안에서만 동작해. 글은 일반 작업으로 남아서 코딩 에이전트도 읽을 수 있어.",
+                        "The recipient runs only on this computer. The text becomes a regular task that coding agents can read."))
+                } @else {
+                    (lang.bound("이 글은 받을 비서를 만든 회사로 가. 일반 작업으로 남아서 코딩 에이전트도 읽을 수 있어.",
+                        "This text goes to the company behind the recipient. It becomes a regular task that coding agents can read."))
+                }
+            }
             li { (lang.bound("답이 오면 부탁한 비서와 그 회사가 바로 읽을 수 있어. 너보다 먼저 볼 수도 있어.",
                 "The requester and its company can read the answer as soon as it arrives, even before you do.")) }
             li { (lang.bound("전달만 하는 거야. 결제, 메시지 발송, 통화, 예약, 삭제는 따로 확인해야 해.",

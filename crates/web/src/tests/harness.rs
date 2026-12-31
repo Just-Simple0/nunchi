@@ -29,6 +29,7 @@ pub const HOSTILE: &str = r#"<script>alert(1)</script>"'><img src=x onerror=aler
 
 struct Fake {
     id: &'static str,
+    transport: Transport,
     inbox: bool,
     sent: mpsc::UnboundedSender<String>,
 }
@@ -46,7 +47,7 @@ impl Provider for Fake {
             } else {
                 Delivery::Sync
             },
-            transport: Transport::Private,
+            transport: self.transport,
             wakeable: !self.inbox,
             files: false,
             approvals: true,
@@ -95,14 +96,19 @@ impl Daemon {
         let ledger = Ledger::open(&self.home.path().join("ledger.db")).unwrap();
         let (sender, sent) = mpsc::unbounded_channel();
         self.sent = sent;
-        let agent = |id, inbox| -> Arc<dyn Provider> {
+        let agent = |id, inbox, transport| -> Arc<dyn Provider> {
             let sent = sender.clone();
-            Arc::new(Fake { id, inbox, sent })
+            Arc::new(Fake {
+                id,
+                inbox,
+                sent,
+                transport,
+            })
         };
         let providers = vec![
-            agent("helper", false),
-            agent("mailbox", true),
-            agent(HOSTILE, false),
+            agent("helper", false, Transport::Private),
+            agent("mailbox", true, Transport::Private),
+            agent(HOSTILE, false, Transport::Local),
         ];
         let hub = Arc::new(Hub::new(ledger, providers).unwrap());
         let server = Server::bind(&self.socket()).await.unwrap();

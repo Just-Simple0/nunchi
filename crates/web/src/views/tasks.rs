@@ -261,7 +261,9 @@ async fn detail(lang: Lang, app: &App, id: &str) -> Result<Option<Html>, Unavail
         @if let Some(result) = &task.result {
             h2 { (lang.t("답", "Reply")) }
             div class="text block" { (result) }
-            @if task.state == TaskState::Completed { (pass::link(lang, base, "pass-on", &task.id)) }
+            @if task.state == TaskState::Completed && !task.room.as_ref().is_some_and(|room| room.archived) {
+                (pass::link(lang, base, "pass-on", &task.id))
+            }
         }
         @if let Some(error) = &task.error {
             h2 { (lang.t("실패 이유", "Reason for failure")) }

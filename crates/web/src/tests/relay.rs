@@ -62,18 +62,24 @@ async fn automatic(lang: Lang) -> (Daemon, Web) {
 /// The fields of the composer on the room's page, with this text.
 fn composer(page: &str, prompt: &str) -> Vec<(String, String)> {
     let (_, form) = page.split_once(r#"id="composer""#).unwrap();
+    let mut fields = hidden(form);
+    fields.push(("prompt".into(), prompt.into()));
+    fields
+}
+
+pub(super) fn hidden(form: &str) -> Vec<(String, String)> {
     let (form, _) = form.split_once("</form>").unwrap();
-    let mut fields: Vec<(String, String)> = form
-        .split(r#"<input type="hidden" name=""#)
+    form.split(r#"<input type="hidden" name=""#)
         .skip(1)
         .map(|input| {
             let (name, rest) = input.split_once('"').unwrap();
             let (_, rest) = rest.split_once(r#"value=""#).unwrap();
-            (name.into(), rest.split_once('"').unwrap().0.into())
+            (
+                name.into(),
+                super::pass::decoded(rest.split_once('"').unwrap().0),
+            )
         })
-        .collect();
-    fields.push(("prompt".into(), prompt.into()));
-    fields
+        .collect()
 }
 
 async fn send(web: &Web, fields: &[(String, String)]) -> String {
@@ -81,6 +87,30 @@ async fn send(web: &Web, fields: &[(String, String)]) -> String {
     let answer = web.post("/send", &fields).send().await.unwrap();
     assert_eq!(answer.status(), 200);
     answer.text().await.unwrap()
+}
+
+#[tokio::test]
+async fn only_the_receivers_of_unread_replies_count() {
+    for lang in [Lang::Ko, Lang::En] {
+        let (daemon, web) = start(lang).await;
+        let order = ["helper", HOSTILE];
+        daemon.room("trip", "Trip", &order).await;
+        for (path, steps, local) in [
+            (order, "1", true),
+            ([HOSTILE, "helper"], "1", false),
+            (order, "2", false),
+        ] {
+            let page = review(&web, &path, steps).await;
+            assert_eq!(
+                page.contains(lang.t("컴퓨터 안에서만", "only on this computer")),
+                local
+            );
+            assert_eq!(
+                page.contains(lang.t("회사로 보내져", "company behind")),
+                !local
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -304,6 +334,9 @@ async fn the_next_id_and_a_confirmation_are_bound_to_the_same_order() {
         let answer = send(&web, &fields).await;
         assert_eq!(answer.contains("data-question"), question, "{answer}");
         fields = with(&fields, "form", Some(&field(&answer, "form")));
+        if question {
+            assert_eq!(hidden(&answer), fields);
+        }
         let other = send(&web, &with(&fields, "hand_overs", Some("4"))).await;
         assert!(other.contains("out of date"), "{other}");
         let run = room(&daemon).await.run.unwrap();
@@ -400,7 +433,7 @@ async fn a_refused_switch_back_shows_the_stored_order() {
             "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"disk full\"}}\n"
         })
     });
-    let web = Web::with_language(socket, Some(Lang::En), None).await;
+    let web = Web::with_language(socket.clone(), Some(Lang::En), None).await;
     web.log_in().await;
     let refused = post(&web, SETTINGS, &[("step", "off")]).await;
     assert_eq!(refused.status(), 422);
@@ -409,6 +442,15 @@ async fn a_refused_switch_back_shows_the_stored_order() {
     for chosen in ["mailbox", "helper", "5"] {
         let option = format!(r#"<option value="{chosen}" selected"#);
         assert!(refused.contains(&option), "{chosen}: {refused}");
+    }
+    for lang in [Lang::Ko, Lang::En] {
+        let web = Web::with_language(socket.clone(), Some(lang), None).await;
+        web.log_in().await;
+        assert!(
+            review(&web, &BOTH, "1")
+                .await
+                .contains(lang.t("회사로 보내져", "company behind"))
+        );
     }
 }
 

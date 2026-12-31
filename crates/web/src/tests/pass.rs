@@ -28,7 +28,7 @@ fn path(task: &Task) -> String {
 }
 
 /// What the browser makes of a value or text on a page.
-fn decoded(markup: &str) -> String {
+pub(super) fn decoded(markup: &str) -> String {
     markup
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -83,6 +83,23 @@ async fn preview(web: &Web, task: &Task, agents: &[&str], note: &str) -> String 
 async fn newest(daemon: &Daemon) -> Task {
     let id = daemon.tasks().await.remove(0).id;
     daemon.client().status(&id).await.unwrap()
+}
+
+#[tokio::test]
+async fn only_local_recipients_keep_the_reply_on_this_computer() {
+    for lang in [Lang::Ko, Lang::En] {
+        let (mut daemon, web) = start(lang).await;
+        let source = answered(&daemon, "helper", "answer").await;
+        let company = lang.t("만든 회사로", "company behind");
+        let local = lang.t("컴퓨터 안에서만", "only on this computer");
+        let mixed = preview(&web, &source, &[HOSTILE, "helper"], "").await;
+        assert!(mixed.contains(company) && !mixed.contains(local));
+        let page = preview(&web, &source, &[HOSTILE], "").await;
+        assert!(page.contains(local) && !page.contains(company));
+        daemon.stop().await;
+        let retry = text(submit(&web, &path(&source), &form(&page)).await, 200).await;
+        assert!(retry.contains(company) && !retry.contains(local));
+    }
 }
 
 #[tokio::test]
@@ -303,6 +320,18 @@ async fn a_reply_in_a_room_stays_in_it_and_an_archived_room_refuses() {
     let again = web.page(&path(&source)).await;
     assert!(again.contains("Restore the room") && !again.contains("checkbox"));
     assert!(!web.page("/part/room?id=trip").await.contains("/pass?id="));
+    let detail = format!("/part/task?id={}", source.id);
+    for archived in [true, false] {
+        if !archived {
+            let restore = post(&web, "/room?id=trip", &[("archived", "false")]).await;
+            assert_eq!(restore.status(), 303);
+        }
+        for view in ["/part/chat", "/part/chat?agent=helper", &detail] {
+            let body = web.page(view).await;
+            assert!(body.contains("a hotel"), "{view}");
+            assert_eq!(body.contains(&path(&source)), !archived, "{view}");
+        }
+    }
     assert_eq!(daemon.tasks().await.len(), 2);
 }
 

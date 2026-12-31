@@ -129,6 +129,7 @@ pub(crate) enum Answer {
 
 /// A question on its way to the reader.
 pub(crate) struct Asked {
+    pub input: Arc<Press>,
     /// The agents that may already have the words.
     pub about: Vec<String>,
     press: u64,
@@ -194,6 +195,7 @@ pub(crate) async fn press(app: &Arc<App>, press: Press) -> Answer {
         Ok(Err(Stop::Refused(results))) => Answer::Refused(results),
         Ok(Err(Stop::Full)) => Answer::Full,
         Ok(Err(Stop::Ask(covers, about))) => Answer::Ask(Asked {
+            input: press,
             about,
             press: pressed,
             covers,
@@ -327,9 +329,11 @@ pub(crate) async fn send(
     Form(fields): Form<Vec<(String, String)>>,
 ) -> Response {
     let room = fields.iter().find(|(field, _)| field == "room");
-    let back = views::way_back(lang, &app.secrets.base, room.map(|(_, id)| &**id));
-    let answer = answer(lang, app, fields).await;
-    if headers.contains_key("hx-request") || answer.status() != StatusCode::OK {
+    let mut back = (!headers.contains_key("hx-request"))
+        .then(|| views::way_back(lang, &app.secrets.base, room.map(|(_, id)| &**id)));
+    let answer = answer(lang, app, fields, &mut back).await;
+    let Some(back) = back else { return answer };
+    if answer.status() != StatusCode::OK {
         return answer;
     }
     let (parts, body) = answer.into_parts();
@@ -340,7 +344,12 @@ pub(crate) async fn send(
     Response::from_parts(parts, body.into())
 }
 
-async fn answer(lang: Lang, app: Arc<App>, fields: Vec<(String, String)>) -> Response {
+async fn answer(
+    lang: Lang,
+    app: Arc<App>,
+    fields: Vec<(String, String)>,
+    back: &mut Option<maud::Html>,
+) -> Response {
     let mut allowed = false;
     let mut input = Press::default();
     let mut receivers = Ok(());
@@ -434,6 +443,10 @@ async fn answer(lang: Lang, app: Arc<App>, fields: Vec<(String, String)>) -> Res
         Answer::Ask(asked) => {
             let named = if chosen > 1 { &asked.about[..] } else { &[] };
             let confirm = asked.confirm(&app);
+            if let Some(id) = &confirm && let Some(back) = back.take() {
+                let question = views::question(lang, &app.secrets.base, named, None);
+                return views::send_again(lang, &app.secrets, &asked.input, id, question, back).into_response();
+            }
             views::question(lang, &app.secrets.base, named, confirm.as_deref()).into_response()
         }
         Answer::Full => views::full(lang, &app.secrets.base).into_response(),

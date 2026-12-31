@@ -15,10 +15,12 @@ const SOURCE = readFileSync(new URL("../src/assets/app.js", import.meta.url), "u
 function fits(element, part) {
   const tag = part.match(/^[a-z]+/)?.[0];
   const id = part.match(/#([\w-]+)/)?.[1];
+  const className = part.match(/\.([\w-]+)/)?.[1];
   const attributes = [...part.matchAll(/\[([\w-]+)\]/g)].map((found) => found[1]);
   return (
     (!tag || element.tag === tag) &&
     (!id || element.id === id) &&
+    (!className || element.className.split(/\s+/).includes(className)) &&
     attributes.every((name) => element.hasAttribute(name))
   );
 }
@@ -287,6 +289,22 @@ function page(lang = "ko", overview = false, { loaded = true, room, passing = fa
     emit, paint, question, went, press, answer, poll, said, intervals,
   };
 }
+
+test("focus reveals a room in the scrolling list without moving other links", () => {
+  const { body, emit } = page("en");
+  const rooms = new Element("div", { class: "nav-rooms" });
+  const list = new Element("ul", { class: "scroll" });
+  const other = new Element("a");
+  rooms.append(other, list);
+  body.append(rooms);
+  const revealed = [];
+  for (const link of [other, new Element("a"), new Element("a")]) {
+    if (link !== other) list.replaceChildren(new Element("li", {}, link));
+    link.scrollIntoView = ({ block, inline }) => revealed.push([link === other, block, inline]);
+    emit("focusin", { target: link });
+  }
+  assert.deepEqual(revealed, [[false, "nearest", "nearest"], [false, "nearest", "nearest"]]);
+});
 
 test("the first poll and later polls ignore only clock labels, not instants or other content", () => {
   for (const section of ["requests", "chat", "tasks", "approvals"]) {

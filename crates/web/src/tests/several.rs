@@ -12,6 +12,14 @@ use crate::send::{EACH_WITHIN, lock};
 
 const BOTH: [&str; 2] = ["helper", "mailbox"];
 
+fn recipients(form: &str) -> Vec<String> {
+    super::relay::hidden(form)
+        .into_iter()
+        .filter(|(name, _)| name == "agent")
+        .map(|(_, id)| id)
+        .collect()
+}
+
 fn issue(web: &Web) -> String {
     lock(&web.app).issue().unwrap()
 }
@@ -142,6 +150,8 @@ async fn if_one_may_have_the_text_nothing_goes_and_the_question_covers_that_set_
     let (question, sent) = press(&web, &issue(&web), &BOTH, "once").await;
     assert!(question.contains("data-question") && !sent);
     assert!(question.contains("<strong>mailbox</strong>"), "{question}");
+    assert_eq!(recipients(&question), BOTH);
+    assert_eq!(field(&question, "room"), "trip");
     assert_eq!(daemon.tasks().await.len(), 1);
     leap(Duration::from_secs(1));
 
@@ -239,8 +249,10 @@ async fn one_that_never_answers_is_unconfirmed_and_the_other_is_still_reported()
     // Showing this answer settles what went, not what nobody knows.
     assert_eq!(post(&web, "/ack", &[("form", &form)]).await.status(), 204);
     let (question, _) = press(&web, &issue(&web), &BOTH, "find").await;
+    let (question, form) = question.split_once("<form ").unwrap();
     assert!(question.contains("data-question"), "{question}");
     assert!(question.contains("<strong>mailbox</strong>") && !question.contains("helper"));
+    assert_eq!(recipients(form), BOTH);
 }
 
 #[tokio::test]
