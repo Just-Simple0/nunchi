@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 
 The script doesn't ask for root privileges or touch `~/.nunchi`. If the install directory isn't on your `PATH`, it adds it in a block marked `# >>> nunchi >>>` to your shell's startup file (for zsh, `.zshrc` in `ZDOTDIR` if that variable is exported, otherwise `~/.zshrc`; `~/.bash_profile`, `~/.bash_login`, or `~/.profile` for bash), so open a new terminal afterwards. For other shells it prints the line to add. To keep it from editing shell files, set `NUNCHI_NO_MODIFY_PATH=1`. Set options before `sh` to override the defaults.
 
-Options, download verification, updating, going back and removing: [install.md](docs/install.md). **Back up before you update to 0.3.0.** Older versions can't open the history after that.
+Options, download verification, updating, going back and removing: [install.md](docs/install.md). **Coming from 0.2.0 or older? Back up before you update.** Versions older than 0.3.0 can't open the history after that.
 
 ### Build from source
 Requires Rust 1.89 or later. Verified on Apple Silicon Macs.

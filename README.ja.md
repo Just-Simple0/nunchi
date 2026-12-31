@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 
 管理者権限は不要で、`~/.nunchi` は変更しません。インストール先が `PATH` にない場合は、シェルの起動ファイル（zsh は `ZDOTDIR` が export されていればその中の `.zshrc`、なければ `~/.zshrc`、bash は `~/.bash_profile`、`~/.bash_login`、`~/.profile` のいずれか）に `# >>> nunchi >>>` で囲んだブロックを追加するので、新しいターミナルを開いてください。その他のシェルでは、追加する行を表示するだけです。シェルのファイルを変更させたくない場合は `NUNCHI_NO_MODIFY_PATH=1` を指定します。環境変数は `sh` の前に置きます。
 
-オプション、ダウンロードの検証、アップデート、元に戻す手順、アンインストールは [install.ja.md](docs/install.ja.md) にあります。**0.3.0 へアップデートする前に必ずバックアップしてください。** その後は以前のバージョンで履歴を開けません。
+オプション、ダウンロードの検証、アップデート、元に戻す手順、アンインストールは [install.ja.md](docs/install.ja.md) にあります。**0.2.0 以前からアップデートする場合は、必ず先にバックアップしてください。** アップデート後は、0.3.0 より前のバージョンで履歴を開けません。
 
 ### ソースからビルド
 Rust 1.89 以降が必要です。Apple Silicon Mac で動作確認しています。

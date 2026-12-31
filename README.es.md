@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 
 No pide permisos de administrador ni modifica `~/.nunchi`. Si la carpeta de instalación no está en tu `PATH`, la añade en un bloque marcado con `# >>> nunchi >>>` en el archivo de inicio de tu shell (en zsh, `.zshrc` dentro de `ZDOTDIR` si esa variable está exportada y, si no, `~/.zshrc`; `~/.bash_profile`, `~/.bash_login` o `~/.profile` en bash); después abre una terminal nueva. En otros shells solo muestra la línea que debes añadir. Para que no edite archivos del shell, usa `NUNCHI_NO_MODIFY_PATH=1`. Indica las opciones antes de `sh`.
 
-Las opciones, la verificación de la descarga, la actualización, la vuelta atrás y la desinstalación están en [install.es.md](docs/install.es.md). **Haz una copia de seguridad antes de actualizar a 0.3.0.** Después, las versiones anteriores ya no pueden abrir el historial.
+Las opciones, la verificación de la descarga, la actualización, la vuelta atrás y la desinstalación están en [install.es.md](docs/install.es.md). **Si actualizas desde 0.2.0 o anterior, haz antes una copia de seguridad.** Después, las versiones anteriores a 0.3.0 ya no pueden abrir el historial.
 
 ### Compilar desde el código fuente
 Requiere Rust 1.89 o superior. Probado en Mac con Apple Silicon.

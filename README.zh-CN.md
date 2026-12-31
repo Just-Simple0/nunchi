@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 
 脚本不需要管理员权限，也不会修改 `~/.nunchi`。如果安装目录不在 `PATH` 中，脚本会在 shell 启动文件（zsh：如果已导出 `ZDOTDIR` 变量，则为其中的 `.zshrc`，否则为 `~/.zshrc`；bash 为 `~/.bash_profile`、`~/.bash_login` 或 `~/.profile`）中添加一个以 `# >>> nunchi >>>` 标记的代码块，之后请打开新的终端。其他 shell 只会显示需要添加的那一行。如果不希望脚本修改 shell 文件，请设置 `NUNCHI_NO_MODIFY_PATH=1`。这些选项放在 `sh` 前面。
 
-安装选项、下载校验、更新、回退和卸载见 [install.zh-CN.md](docs/install.zh-CN.md)。**更新到 0.3.0 之前请务必备份。** 更新后旧版本将无法打开历史记录。
+安装选项、下载校验、更新、回退和卸载见 [install.zh-CN.md](docs/install.zh-CN.md)。**如果从 0.2.0 或更早版本更新，请务必先备份。** 更新后，早于 0.3.0 的版本将无法打开历史记录。
 
 ### 从源码编译
 需要 Rust 1.89 或更高版本。已在 Apple Silicon Mac 上验证。

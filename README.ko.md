@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 
 관리자 권한을 쓰지 않고 `~/.nunchi`도 건드리지 않아. 설치 폴더가 `PATH`에 없으면 셸 시작 파일(zsh는 `ZDOTDIR`을 export했으면 그 안의 `.zshrc`, 아니면 `~/.zshrc`, bash는 `~/.bash_profile`, `~/.bash_login`, `~/.profile` 중 하나)에 `# >>> nunchi >>>` 표시가 붙은 블록을 넣으니 터미널을 새로 열어. 다른 셸이면 넣을 줄만 알려 줘. 셸 파일을 고치지 않게 하려면 `NUNCHI_NO_MODIFY_PATH=1`을 써. 버전, 폴더 같은 값은 `sh` 앞에 적어.
 
-설치 옵션, 받은 파일 확인, 업데이트, 되돌리기, 삭제는 [install.ko.md](docs/install.ko.md)에 있어. **0.3.0으로 업데이트하기 전에 꼭 백업해.** 그 뒤에는 예전 버전으로 기록을 열 수 없어.
+설치 옵션, 받은 파일 확인, 업데이트, 되돌리기, 삭제는 [install.ko.md](docs/install.ko.md)에 있어. **0.2.0 이하에서 업데이트한다면 먼저 꼭 백업해.** 업데이트한 뒤에는 0.3.0보다 예전 버전으로 기록을 열 수 없어.
 
 ### 직접 빌드
 Rust 1.89 이상이 필요해. Apple Silicon Mac에서 확인했어.
