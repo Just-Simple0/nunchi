@@ -395,7 +395,7 @@ time[data-remaining] { white-space: normal; }
 .options { margin: var(--s2) 0; padding-left: var(--s5); list-style: disc; }
 
 /* Login */
-body.login { display: flex; flex-direction: column; }
+body.login, body.standalone { display: flex; flex-direction: column; }
 .login main { flex: 1; margin: 0 auto; max-width: 24rem; justify-content: center; text-align: center; }
 
 @media (max-width: 45rem) {
@@ -423,7 +423,15 @@ body.login { display: flex; flex-direction: column; }
   .nav-rooms { display: flex; gap: var(--s2); margin-top: var(--s1); padding-top: var(--s1); border-top: 1px solid var(--line); }
   .nav-rooms ul { flex-wrap: nowrap; flex: none; }
   /* One row that scrolls sideways: many rooms must not push the page down. */
-  .nav-rooms .scroll { flex: 1; min-width: 0; max-height: none; overflow: auto hidden; }
+  .nav-rooms .scroll {
+    flex: 1;
+    min-width: 0;
+    max-height: none;
+    overflow: auto hidden;
+    /* Leave room for fractional link edges when scrolling to focus. */
+    padding-inline: var(--s1);
+    scroll-padding-inline: var(--s1);
+  }
   .nav-rooms li { flex: none; }
   .nav-rooms .name { max-width: 10rem; }
   .nav-rooms + .nav-label + ul { margin-top: var(--s1); padding-top: var(--s1); border-top: 1px solid var(--line); }

@@ -123,7 +123,7 @@ SELECT e.seq, e.task_id, t.agent, e.kind, e.text, e.ts_ms, r.id, r.name, s.id, s
     CASE WHEN e.kind = 'reply' AND t.state = 'completed' THEN NOT EXISTS (
         SELECT 1 FROM events WHERE task_id = e.task_id AND kind = 'reply' AND seq < e.seq)
     ELSE 0 END,
-    coalesce(t.run_step, 0) > 0
+    coalesce(t.run_step, 0) > 0, r.archived_ms IS NOT NULL
 FROM events e JOIN tasks t ON t.id = e.task_id
 LEFT JOIN rooms r ON r.id = t.room_id
 LEFT JOIN tasks s ON s.id = t.source_task_id WHERE 1 = 1";
@@ -605,6 +605,7 @@ fn event_from_row(row: &Row<'_>) -> rusqlite::Result<Event> {
         Some(id) => Some(RoomRef {
             id,
             name: row.get(7)?,
+            archived: row.get(12)?,
         }),
         None => None,
     };

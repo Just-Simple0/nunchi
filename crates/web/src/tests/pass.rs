@@ -28,7 +28,7 @@ fn path(task: &Task) -> String {
 }
 
 /// What the browser makes of a value or text on a page.
-fn decoded(markup: &str) -> String {
+pub(super) fn decoded(markup: &str) -> String {
     markup
         .replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -320,6 +320,18 @@ async fn a_reply_in_a_room_stays_in_it_and_an_archived_room_refuses() {
     let again = web.page(&path(&source)).await;
     assert!(again.contains("Restore the room") && !again.contains("checkbox"));
     assert!(!web.page("/part/room?id=trip").await.contains("/pass?id="));
+    let detail = format!("/part/task?id={}", source.id);
+    for archived in [true, false] {
+        if !archived {
+            let restore = post(&web, "/room?id=trip", &[("archived", "false")]).await;
+            assert_eq!(restore.status(), 303);
+        }
+        for view in ["/part/chat", "/part/chat?agent=helper", &detail] {
+            let body = web.page(view).await;
+            assert!(body.contains("a hotel"), "{view}");
+            assert_eq!(body.contains(&path(&source)), !archived, "{view}");
+        }
+    }
     assert_eq!(daemon.tasks().await.len(), 2);
 }
 

@@ -108,6 +108,62 @@ fn count(asked: &mut tokio::sync::mpsc::UnboundedReceiver<()>) -> usize {
 }
 
 #[tokio::test]
+async fn without_the_script_only_the_confirming_form_sends_again_after_a_second() {
+    for lang in [crate::Lang::Ko, crate::Lang::En] {
+        let (daemon, web) = super::rooms::start(lang).await;
+        let prompt = "a \"quote\" & <button>\nnext";
+        assert!(elsewhere(&web, "helper", prompt).await.sent);
+        let fragment = web
+            .post_form(&[
+                ("csrf", &web.app.secrets.csrf),
+                ("form", &issue(&web)),
+                ("agent", "helper"),
+                ("prompt", prompt),
+            ])
+            .header("hx-request", "true")
+            .send()
+            .await
+            .unwrap();
+        let fragment = Answer::of(fragment).await;
+        assert!(fragment.asks() && fragment.body.contains("hx-swap-oob"));
+        assert!(!fragment.body.contains("<form"));
+        let post = |body: &str| {
+            let (_, form) = body.split_once("<form ").unwrap();
+            assert!(form.contains(&format!(
+                r#"method="post" action="{}/send""#,
+                web.app.secrets.base
+            )));
+            assert!(form.contains(lang.t("그래도 맡기기", "Send anyway")));
+            assert!(!form.contains("<button>") && !form.contains("<script"));
+            let fields = super::relay::hidden(form);
+            let fields: Vec<_> = fields
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            web.post_form(&fields).send()
+        };
+        let still = freeze();
+        let question = elsewhere(&web, "helper", prompt).await;
+        let early = Answer::of(post(&question.body).await.unwrap()).await;
+        assert!(early.asks() && !early.sent);
+        assert_eq!(daemon.tasks().await.len(), 1);
+        drop(still);
+        read_the_question();
+        let sent = Answer::of(post(&early.body).await.unwrap()).await;
+        assert!(sent.sent && !sent.asks());
+        assert!(
+            Answer::of(post(&early.body).await.unwrap())
+                .await
+                .body
+                .contains("data-repeat")
+        );
+        let tasks = daemon.tasks().await;
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].preview, prompt);
+    }
+}
+
+#[tokio::test]
 async fn the_same_text_from_another_form_is_asked_about_first() {
     let (daemon, web) = start().await;
     assert!(elsewhere(&web, "helper", "once").await.sent);

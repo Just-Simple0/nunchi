@@ -335,7 +335,8 @@ fn message(
         EventKind::Approval | EventKind::ApprovalResolved => return html! {},
     };
     // An archived room takes no new task, so its replies cannot be passed on.
-    let archived = matches!(scope, Scope::Room(room) if room.archived_ms.is_some());
+    let archived = event.room.as_ref().is_some_and(|room| room.archived)
+        || matches!(scope, Scope::Room(room) if room.archived_ms.is_some());
     html! {
         li id={ "event-" (event.seq) } class=(class) {
             @if event.kind == EventKind::Failed {

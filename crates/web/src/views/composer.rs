@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use crate::auth::Secrets;
 use crate::data::{self, Unavailable};
-use crate::send::{Results, Sent};
+use crate::send::{Press, Results, Sent};
 use crate::{App, Lang};
 use axum::Extension;
 
@@ -358,6 +358,43 @@ pub(crate) fn question(lang: Lang, base: &str, named: &[String], confirm: Option
             }
         }
         @if let Some(confirm) = confirm { (next_form(confirm)) }
+    }
+}
+
+/// A normal POST leaves the composer behind. Only its confirming id can answer this question.
+pub(crate) fn send_again(
+    lang: Lang,
+    secrets: &Secrets,
+    input: &Press,
+    id: &str,
+    question: Html,
+    back: Html,
+) -> Html {
+    let label = lang.t("그래도 맡기기", "Send anyway");
+    html! {
+        (maud::DOCTYPE)
+        html lang=(lang.code()) {
+            (super::layout::head(label))
+            body class="standalone" {
+                main {
+                    h1 { (lang.t("다시 맡길까?", "Send again?")) }
+                    p class="notice warn" { (question) }
+                    form class="actions" method="post" action={ (secrets.base) "/send" } {
+                        input type="hidden" name="csrf" value=(secrets.csrf);
+                        input type="hidden" name="form" id="form-id" value=(id);
+                        @if let Some(room) = &input.room { input type="hidden" name="room" value=(room); }
+                        @for agent in &input.agents { input type="hidden" name="agent" value=(agent); }
+                        @if let Some(run) = &input.run {
+                            @for agent in &run.order { input type="hidden" name="path" value=(agent); }
+                            input type="hidden" name="hand_overs" value=(run.hand_overs);
+                        }
+                        input type="hidden" name="prompt" value=(input.text);
+                        button type="submit" { (label) }
+                    }
+                    (back)
+                }
+            }
+        }
     }
 }
 

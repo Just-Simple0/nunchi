@@ -312,6 +312,7 @@ pub(super) fn assign(conn: &Connection, task: &mut Task, room_id: &str) -> Resul
     task.room = Some(RoomRef {
         id: room.id,
         name: room.name,
+        archived: false,
     });
     Ok(())
 }
@@ -319,13 +320,15 @@ pub(super) fn assign(conn: &Connection, task: &mut Task, room_id: &str) -> Resul
 pub(super) fn of_task(conn: &Connection, task_id: &str) -> Result<Option<RoomRef>> {
     Ok(conn
         .query_row(
-            "SELECT rooms.id, rooms.name FROM tasks JOIN rooms ON rooms.id = tasks.room_id
+            "SELECT rooms.id, rooms.name, rooms.archived_ms IS NOT NULL
+             FROM tasks JOIN rooms ON rooms.id = tasks.room_id
              WHERE tasks.id = ?1",
             [task_id],
             |row| {
                 Ok(RoomRef {
                     id: row.get(0)?,
                     name: row.get(1)?,
+                    archived: row.get(2)?,
                 })
             },
         )

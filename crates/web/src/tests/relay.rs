@@ -62,18 +62,24 @@ async fn automatic(lang: Lang) -> (Daemon, Web) {
 /// The fields of the composer on the room's page, with this text.
 fn composer(page: &str, prompt: &str) -> Vec<(String, String)> {
     let (_, form) = page.split_once(r#"id="composer""#).unwrap();
+    let mut fields = hidden(form);
+    fields.push(("prompt".into(), prompt.into()));
+    fields
+}
+
+pub(super) fn hidden(form: &str) -> Vec<(String, String)> {
     let (form, _) = form.split_once("</form>").unwrap();
-    let mut fields: Vec<(String, String)> = form
-        .split(r#"<input type="hidden" name=""#)
+    form.split(r#"<input type="hidden" name=""#)
         .skip(1)
         .map(|input| {
             let (name, rest) = input.split_once('"').unwrap();
             let (_, rest) = rest.split_once(r#"value=""#).unwrap();
-            (name.into(), rest.split_once('"').unwrap().0.into())
+            (
+                name.into(),
+                super::pass::decoded(rest.split_once('"').unwrap().0),
+            )
         })
-        .collect();
-    fields.push(("prompt".into(), prompt.into()));
-    fields
+        .collect()
 }
 
 async fn send(web: &Web, fields: &[(String, String)]) -> String {
@@ -328,6 +334,9 @@ async fn the_next_id_and_a_confirmation_are_bound_to_the_same_order() {
         let answer = send(&web, &fields).await;
         assert_eq!(answer.contains("data-question"), question, "{answer}");
         fields = with(&fields, "form", Some(&field(&answer, "form")));
+        if question {
+            assert_eq!(hidden(&answer), fields);
+        }
         let other = send(&web, &with(&fields, "hand_overs", Some("4"))).await;
         assert!(other.contains("out of date"), "{other}");
         let run = room(&daemon).await.run.unwrap();
