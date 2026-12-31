@@ -22,7 +22,7 @@ async function logIn(code) {
 
   // The automatically opened tab may already have used this address.
   const base = localStorage.getItem(STORED);
-  if (base) {
+  if (base && /^\/s\/[0-9a-f]{64}$/.test(base)) {
     const response = await fetch(base + "/part/agents");
     // 503 and 504 mean logged in while the daemon is off or not answering.
     if (response.ok || [503, 504].includes(response.status)) {

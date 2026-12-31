@@ -143,7 +143,7 @@ mod tests {
             r#"#!/bin/sh
 set -eu
 printf '%s\n' "$@" > "$0.args"
-/usr/bin/env > "$0.env"
+/usr/bin/env | /usr/bin/awk -F= '/test-marker/ { print "test-marker" } /^CARGO_MANIFEST_DIR=/ { print $1 }' > "$0.env"
 /bin/cat > "$0.stdin"
 "#,
         )
@@ -151,10 +151,14 @@ printf '%s\n' "$@" > "$0.args"
         fs::set_permissions(&stub, fs::Permissions::from_mode(0o700)).unwrap();
         // Never send a real login code to a recording stub.
         let address = crate::login_url(4321, "test-marker");
+        // Cargo supplies this variable; the shell does not create it on startup.
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
         assert!(open(&stub, &address));
         let recorded = |ext| fs::read_to_string(stub.with_extension(ext)).unwrap();
         assert!(recorded("args") == "-\n");
-        assert!(!recorded("env").contains("test-marker"));
+        let environment = recorded("env");
+        assert!(!environment.contains("test-marker"));
+        assert!(!environment.contains("CARGO_MANIFEST_DIR"));
         assert!(
             recorded("stdin") == format!("open location \"{address}\" without error reporting\n")
         );

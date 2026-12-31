@@ -8,15 +8,21 @@ fn web_refuses_to_print_the_login_address_into_a_pipe() {
         ("en", "ko_KR.UTF-8", "interactive terminal"),
         ("ko", "C", "터미널에서"),
     ] {
-        refuses_pipe(lang, locale, expected);
+        let web = || {
+            let mut command = Command::new(env!("CARGO_BIN_EXE_nunchi"));
+            command.args(["web", "--port", "0", "--lang", lang]);
+            command.env("LC_ALL", locale);
+            command
+        };
+        refuses_pipe(web().arg("--no-open"), expected);
+        // Even if the terminal check regresses, never open the user's browser.
+        refuses_pipe(web().env("SSH_CONNECTION", "x"), expected);
     }
 }
 
-fn refuses_pipe(lang: &str, locale: &str, expected: &str) {
+fn refuses_pipe(command: &mut Command, expected: &str) {
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nunchi"))
-        .args(["web", "--no-open", "--port", "0", "--lang", lang])
-        .env("LC_ALL", locale)
+    let mut child = command
         .env("NUNCHI_HOME", home.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
