@@ -123,7 +123,9 @@ Run this in a terminal while the daemon is up:
 nunchi web
 ```
 
-It prints a one-time login URL to open in your Mac's browser. The dashboard includes chat, a task list, an approvals inbox, and search. See [web.md](docs/web.md) for details. It follows your browser's language (Korean or English); use `nunchi web --lang ko` or `nunchi web --lang en` to choose.
+It prints a one-time login URL and opens the dashboard in your Mac's default browser. Signing in uses up the URL. To use another browser, press `Ctrl-C`, run `nunchi web --no-open`, and open the new URL there. Over SSH, nunchi skips opening the browser. If the browser doesn't open, open the printed URL on that Mac within 10 minutes.
+
+The dashboard includes chat, a task list, an approvals inbox, and search. See [web.md](docs/web.md) for details. It follows your browser's language (Korean or English); use `nunchi web --lang ko` or `nunchi web --lang en` to choose.
 
 New in 0.2.0:
 

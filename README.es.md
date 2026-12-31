@@ -123,7 +123,9 @@ Ejecútalo en una terminal mientras el demonio está activo:
 nunchi web
 ```
 
-Muestra una URL de inicio de sesión de un solo uso para abrir en el navegador de tu Mac. Incluye chat, lista de tareas, bandeja de aprobaciones y búsqueda. Consulta [web.md](docs/web.md) para más detalles. Se muestra en coreano o en inglés según el idioma del navegador; puedes elegirlo con `nunchi web --lang ko` o `nunchi web --lang en`.
+Muestra una URL de un solo uso y abre el panel en el navegador predeterminado de tu Mac. Al iniciar sesión se consume la URL. Para usar otro navegador, pulsa `Ctrl-C`, ejecuta `nunchi web --no-open` y abre allí la nueva URL. Si te conectas por SSH, nunchi no abre el navegador. Si el navegador no se abre, abre la URL de la terminal en ese Mac antes de que pasen 10 minutos.
+
+El panel incluye chat, lista de tareas, bandeja de aprobaciones y búsqueda. Consulta [web.md](docs/web.md) para más detalles. Se muestra en coreano o en inglés según el idioma del navegador; puedes elegirlo con `nunchi web --lang ko` o `nunchi web --lang en`.
 
 Novedades de 0.2.0 (entre comillas, las etiquetas de la interfaz en inglés):
 

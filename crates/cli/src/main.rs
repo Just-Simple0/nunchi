@@ -50,6 +50,9 @@ enum Command {
     Mcp,
     /// Serve the web dashboard on this computer
     Web {
+        /// Do not open the browser; only print the address
+        #[arg(long)]
+        no_open: bool,
         /// Override browser and terminal language (ko or en).
         #[arg(long, value_name = "ko|en")]
         lang: Option<nunchi_web::Lang>,
@@ -216,7 +219,18 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                 .await
                 .map_err(|err| anyhow::anyhow!(err))
         }
-        Command::Web { port, lang } => Ok(nunchi_web::run(client, port, lang).await?),
+        Command::Web {
+            port,
+            lang,
+            no_open,
+        } => {
+            let options = nunchi_web::Options {
+                port,
+                lang,
+                no_open,
+            };
+            Ok(nunchi_web::run(client, options).await?)
+        }
         Command::Agents => {
             for agent in client.agents().await? {
                 let caps = agent.capabilities;
@@ -526,6 +540,19 @@ mod tests {
     use super::*;
     use nunchi_core::model::{Capabilities, Delivery, Transport};
     use nunchi_core::provider::{EventSink, OutboundTask, Provider, ProviderError};
+
+    #[test]
+    fn web_opens_by_default_unless_the_user_opts_out() {
+        for (args, expected) in [
+            (vec!["nunchi", "web"], false),
+            (vec!["nunchi", "web", "--no-open"], true),
+        ] {
+            let Command::Web { no_open, .. } = Cli::try_parse_from(args).unwrap().command else {
+                panic!("not the web command");
+            };
+            assert_eq!(no_open, expected);
+        }
+    }
 
     #[test]
     fn web_picks_a_free_port_unless_one_is_given() {

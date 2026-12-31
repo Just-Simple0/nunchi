@@ -8,6 +8,7 @@ mod data;
 mod guard;
 mod lang;
 pub use lang::Lang;
+mod open;
 mod send;
 mod serve;
 mod views;
@@ -56,10 +57,21 @@ fn router(app: Arc<App>) -> Router {
     guard::protect(views::routes(&app), app)
 }
 
+pub struct Options {
+    pub port: u16,
+    pub lang: Option<Lang>,
+    pub no_open: bool,
+}
+
 /// Serves the dashboard on `127.0.0.1:port` (0 for a free one) until SIGINT or SIGTERM. The
 /// login address is only ever printed to an interactive terminal, so it cannot end up in a
 /// log file.
-pub async fn run(client: Client, port: u16, lang: Option<Lang>) -> std::io::Result<()> {
+pub async fn run(client: Client, options: Options) -> std::io::Result<()> {
+    let Options {
+        port,
+        lang,
+        no_open,
+    } = options;
     let terminal = lang.unwrap_or_else(Lang::terminal);
     if !std::io::stdout().is_terminal() {
         return Err(std::io::Error::other(terminal.t(
@@ -72,11 +84,16 @@ pub async fn run(client: Client, port: u16, lang: Option<Lang>) -> std::io::Resu
     let listener = bind(port, terminal).await?;
     let port = listener.local_addr()?.port();
     let (app, code) = App::new(client, port, lang)?;
-    println!("{}", terminal.t(
-        "nunchi web: 이 주소를 이 컴퓨터의 브라우저로 열어. 한 번만 쓸 수 있고 10분 뒤 만료돼.",
-        "nunchi web: Open this address in a browser on this computer. It works once and expires in 10 minutes."
-    ));
-    println!("{}", login_url(port, &code));
+    let address = login_url(port, &code);
+    println!(
+        "{}",
+        terminal.t(
+            "nunchi web: 한 번만 쓸 수 있는 로그인 주소야. 10분 뒤 만료돼.",
+            "nunchi web: This one-time login address expires in 10 minutes."
+        )
+    );
+    println!("{address}");
+    open::dashboard(no_open, terminal, address);
     println!("{}", terminal.t("끄려면 Ctrl-C.", "Press Ctrl-C to stop."));
     serve::serve(listener, router(app), async move {
         tokio::select! {

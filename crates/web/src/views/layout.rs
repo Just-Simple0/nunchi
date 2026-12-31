@@ -276,9 +276,10 @@ pub(crate) async fn login_page(Extension(lang): Extension<Lang>) -> Html {
                         }
                         p data-login="spent" hidden {
                             @match lang {
-                                Lang::Ko => { (bind("이 주소는 이미 썼거나 만료됐어. ")) (command("nunchi web"))
-                                    (bind("을 다시 켜면 새 주소가 나와.")) },
-                                Lang::En => { "This address has already been used or has expired. Restart " (command("nunchi web")) " for a new one." },
+                                Lang::Ko => { "이 주소는 이미 썼거나 만료됐어. 터미널에서 " (command("Ctrl-C")) "로 끄고 "
+                                    (command("nunchi web --no-open")) (bind("을 실행한 뒤 새 주소를 여기서 열어.")) },
+                                Lang::En => { "This address has already been used or has expired. Press " (command("Ctrl-C")) " in the terminal, run "
+                                    (command("nunchi web --no-open")) ", then open the new address here." },
                             }
                         }
                         p data-login="unreachable" hidden { (lang.bound("대시보드 서버에 연결할 수 없어.", "Cannot connect to the dashboard server.")) }
