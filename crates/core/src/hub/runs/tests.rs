@@ -817,6 +817,13 @@ async fn an_event_dropped_when_all_others_are_recorded_ends_the_run_at_once() {
     let mut daemon = start().await;
     let first = daemon.begin("r", ["a", "b"]).await;
     let (_, _, sink) = daemon.arrival().await;
+    // Only these events change this hub. Each commit is followed by one notification,
+    // which can come after the last row is already visible to history.
+    let last = daemon
+        .hub
+        .changed
+        .borrow()
+        .wrapping_add(u64::try_from(QUEUE).unwrap());
     for n in 1..=QUEUE {
         sink.emit(ProviderEvent::Progress(n.to_string())).unwrap();
     }
@@ -829,19 +836,15 @@ async fn an_event_dropped_when_all_others_are_recorded_ends_the_run_at_once() {
         limit: 1,
         ..Default::default()
     };
-    let mut changes = daemon.hub.changed.subscribe();
-    timeout(LIMIT, async {
-        while daemon.hub.history(&newest).await.unwrap()[0].text != QUEUE.to_string() {
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
-    // Enough for the hub to be done with that last news, so that only the loss can wake it.
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-        daemon.hub.ledger.idle().await;
-    }
+    let mut handled = daemon.hub.relayed.subscribe();
+    timeout(LIMIT, handled.wait_for(|generation| *generation == last))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        daemon.hub.history(&newest).await.unwrap()[0].text,
+        QUEUE.to_string()
+    );
     drop(asked);
     assert_eq!(daemon.ended("r").await, RunStop::Unknown);
     daemon.stop().await;

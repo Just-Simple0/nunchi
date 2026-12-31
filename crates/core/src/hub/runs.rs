@@ -26,6 +26,9 @@ impl Hub {
         let mut settling = Outage::of("storing that a run stopped or a task was not sent");
         let mut settle_at = None;
         loop {
+            // News arriving during this pass belongs to the next one.
+            #[cfg(test)]
+            let generation = *changes.borrow();
             let mut look_at = None;
             let due = match self.ledger.blocking(|ledger| ledger.due_runs()).await {
                 Ok(due) => {
@@ -84,6 +87,8 @@ impl Hub {
                     None => std::future::pending().await,
                 }
             };
+            #[cfg(test)]
+            self.relayed.send_replace(generation);
             tokio::select! {
                 changed = changes.changed() => if changed.is_err() { return },
                 () = self.ledger.lost() => {}

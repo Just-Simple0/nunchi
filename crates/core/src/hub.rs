@@ -34,6 +34,8 @@ pub struct Hub {
     admitted: Arc<RwLock<()>>,
     providers: Arc<BTreeMap<String, Arc<dyn Provider>>>,
     changed: Arc<watch::Sender<u64>>,
+    #[cfg(test)]
+    relayed: watch::Sender<u64>,
     /// Set once, to when the stop has to be over. Nothing is admitted from then on.
     stop: watch::Sender<Option<Instant>>,
     drivers: Mutex<JoinSet<()>>,
@@ -89,6 +91,8 @@ impl Hub {
             admitted: Arc::default(),
             providers: Arc::new(by_id),
             changed: Arc::new(changed),
+            #[cfg(test)]
+            relayed: watch::channel(0).0,
             stop: watch::Sender::new(None),
             drivers: Mutex::new(JoinSet::new()),
             states: Mutex::default(),
