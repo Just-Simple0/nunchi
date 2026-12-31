@@ -29,6 +29,7 @@ const POLICY: Policy = Policy {
 struct Agent {
     id: &'static str,
     inbox: Option<Policy>,
+    limit: Option<crate::provider::TaskLimit>,
     sends: AtomicUsize,
     broken: AtomicBool,
 }
@@ -36,6 +37,7 @@ fn agent(id: &'static str, inbox: Option<Policy>) -> Arc<Agent> {
     Arc::new(Agent {
         id,
         inbox,
+        limit: None,
         sends: AtomicUsize::new(0),
         broken: AtomicBool::new(false),
     })
@@ -58,6 +60,9 @@ impl Provider for Agent {
             files: false,
             approvals: false,
         }
+    }
+    fn task_limit(&self) -> Option<crate::provider::TaskLimit> {
+        self.limit
     }
     fn inbox(&self) -> Option<Policy> {
         self.inbox
@@ -228,7 +233,15 @@ async fn missing_recipient_and_short_inbox_refuse_but_unrelated_failure_does_not
             ..POLICY
         }),
     );
+    let mut limited = agent("b", None);
+    Arc::get_mut(&mut limited).unwrap().limit = Some(crate::provider::TaskLimit {
+        max: 8,
+        overhead: 1,
+        ampersand_extra: 4,
+        angle_bracket_extra: 3,
+    });
     for (agents, why) in [
+        (vec![a.clone(), limited], D::TooLong),
         (vec![a.clone()], D::Unregistered),
         (vec![a.clone(), short], D::TooLong),
     ] {

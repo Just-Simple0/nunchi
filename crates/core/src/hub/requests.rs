@@ -75,7 +75,7 @@ impl Hub {
         let route = recipient
             .as_ref()
             .and_then(|agent| self.providers.get(agent))
-            .map(|p| (p.capabilities().transport, p.inbox()));
+            .map(|p| super::delivery_route(p.as_ref()));
         let providers = Arc::clone(&self.providers);
         let blocks = Arc::clone(&self.unrecorded_blocks);
         let changed = Arc::clone(&self.changed);

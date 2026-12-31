@@ -19,7 +19,7 @@ const POLICY: Policy = Policy {
     max_reply_bytes: 1000,
     max_task_chars: None,
 };
-const ROUTE: Route = (Transport::Local, Some(POLICY));
+const ROUTE: Route = (Transport::Local, Some(POLICY), None);
 
 const NO_EVENT: &str = "CREATE TRIGGER no_event BEFORE INSERT ON events
      BEGIN SELECT RAISE(ABORT, 'disk full'); END";

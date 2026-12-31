@@ -34,6 +34,8 @@ pub struct Hub {
     admitted: Arc<RwLock<()>>,
     providers: Arc<BTreeMap<String, Arc<dyn Provider>>>,
     changed: Arc<watch::Sender<u64>>,
+    #[cfg(test)]
+    relayed: watch::Sender<u64>,
     /// Set once, to when the stop has to be over. Nothing is admitted from then on.
     stop: watch::Sender<Option<Instant>>,
     drivers: Mutex<JoinSet<()>>,
@@ -46,6 +48,14 @@ pub struct Hub {
 /// until a confirmed `enable_route` clears them. A restart keeps the ones a marker file holds.
 /// Lock order: this map, then the ledger connection.
 pub(crate) type UnrecordedBlocks = Arc<Mutex<block::MemoryRoutes>>;
+
+fn delivery_route(provider: &dyn Provider) -> crate::ledger::Route {
+    (
+        provider.capabilities().transport,
+        provider.inbox(),
+        provider.task_limit(),
+    )
+}
 
 impl Hub {
     pub fn new(ledger: Ledger, providers: Vec<Arc<dyn Provider>>) -> Result<Self> {
@@ -81,6 +91,8 @@ impl Hub {
             admitted: Arc::default(),
             providers: Arc::new(by_id),
             changed: Arc::new(changed),
+            #[cfg(test)]
+            relayed: watch::channel(0).0,
             stop: watch::Sender::new(None),
             drivers: Mutex::new(JoinSet::new()),
             states: Mutex::default(),
@@ -101,7 +113,7 @@ impl Hub {
 
     /// Records the task and hands it to the agent's adapter in the background.
     /// Fails with [`Error::RouteDisabled`] while the kill switch holds the agent's route off,
-    /// and with [`Error::TaskTooLong`] when the prompt exceeds the agent's inbox limit.
+    /// and with [`Error::TaskTooLong`] when the prompt exceeds the agent's task limit.
     pub async fn submit(&self, agent: &str, prompt: &str) -> Result<Task> {
         Ok(self.submit_once(agent, prompt, None).await?.task)
     }
@@ -139,8 +151,8 @@ impl Hub {
             .transpose()?;
         let admission = self.enter()?;
         let provider = self.provider(agent)?;
-        let transport = provider.capabilities().transport;
-        let inbox = provider.inbox();
+        let route = delivery_route(provider.as_ref());
+        let transport = route.0;
         let blocks = Arc::clone(&self.unrecorded_blocks);
         let (id, text) = (agent.to_owned(), prompt.to_owned());
         let key = options.idempotency_key.map(str::to_owned);
@@ -175,7 +187,7 @@ impl Hub {
                         reason,
                     });
                 }
-                ledger.submit_once(&id, (transport, inbox), &text, options)
+                ledger.submit_once(&id, route, &text, options)
             })
             .await?;
         if submission.existing {

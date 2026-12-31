@@ -38,6 +38,8 @@ pub(super) struct Lost {
     ids: Mutex<BTreeMap<String, Option<String>>>,
     /// Told of every new one.
     noted: Notify,
+    #[cfg(test)]
+    panic_once: std::sync::atomic::AtomicBool,
 }
 
 impl Lost {
@@ -93,7 +95,7 @@ impl Ledger {
             if !changed {
                 return Error::Ledger(err);
             }
-            if let Some((id, (_, None))) = made {
+            if let Some((id, (_, None, _))) = made {
                 #[cfg(test)]
                 assert!(matches!(
                     self.conn.try_lock(),
@@ -174,11 +176,27 @@ impl Ledger {
         Ok(false)
     }
 
+    #[cfg(test)]
+    pub(crate) fn panic_on_next_settlement(&self) {
+        self.lost
+            .panic_once
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Stores what is noted here, each on its own: what fails stays for the next try and keeps
     /// nothing else back. Reports whether something was stored, and the first error. A restart
     /// settles all of it anyway.
     pub(crate) fn settle_lost(&self) -> (bool, Result<()>) {
         let noted = self.lost.ids().clone();
+        #[cfg(test)]
+        if !noted.is_empty()
+            && self
+                .lost
+                .panic_once
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            panic!("settlement interrupted");
+        }
         let (mut stored, mut first) = (false, Ok(()));
         for (id, unsent) in noted {
             let failed = unsent

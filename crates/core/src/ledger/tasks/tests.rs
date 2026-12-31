@@ -179,10 +179,10 @@ fn only_a_claimed_failure_may_have_been_handled() {
         max_task_chars: None,
     };
     let claimed = ledger
-        .submit("a", (Transport::Official, Some(policy)), "claimed")
+        .submit("a", (Transport::Official, Some(policy), None), "claimed")
         .unwrap();
     let unclaimed = ledger
-        .submit("a", (Transport::Official, Some(policy)), "unclaimed")
+        .submit("a", (Transport::Official, Some(policy), None), "unclaimed")
         .unwrap();
     ledger
         .inbox("a", policy, Action::Claim(claimed.id.clone()))

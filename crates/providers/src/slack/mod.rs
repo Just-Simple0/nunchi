@@ -153,6 +153,10 @@ impl Provider for Slack {
         }
     }
 
+    fn task_limit(&self) -> Option<nunchi_core::provider::TaskLimit> {
+        Some(text::limit(&self.settings.address()))
+    }
+
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
         let settings = &self.settings;
         let deadline = Instant::now() + settings.max_wait;

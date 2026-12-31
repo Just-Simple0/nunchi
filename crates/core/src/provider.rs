@@ -273,6 +273,36 @@ impl std::fmt::Debug for StateStore {
     }
 }
 
+/// Rendered character budget supplied by an adapter before the ledger is locked.
+#[derive(Clone, Copy, Debug)]
+pub struct TaskLimit {
+    pub max: usize,
+    pub overhead: usize,
+    pub ampersand_extra: usize,
+    pub angle_bracket_extra: usize,
+}
+
+impl TaskLimit {
+    pub(crate) fn check(self, agent: &str, prompt: &str) -> crate::Result<()> {
+        let length = prompt.chars().fold(self.overhead, |total, ch| {
+            let extra = match ch {
+                '&' => self.ampersand_extra,
+                '<' | '>' => self.angle_bracket_extra,
+                _ => 0,
+            };
+            total.saturating_add(1).saturating_add(extra)
+        });
+        if length > self.max {
+            return Err(crate::Error::TaskTooLong {
+                agent: agent.to_owned(),
+                length,
+                limit: self.max,
+            });
+        }
+        Ok(())
+    }
+}
+
 #[async_trait]
 pub trait Provider: Send + Sync + 'static {
     /// Stable agent id used in CLI commands and MCP tools, e.g. `pickle`.
@@ -282,6 +312,11 @@ pub trait Provider: Send + Sync + 'static {
 
     /// Opt in to durable, pull-based delivery instead of a live send worker.
     fn inbox(&self) -> Option<crate::inbox::Policy> {
+        None
+    }
+
+    /// A budget for the final message, independent of inbox delivery.
+    fn task_limit(&self) -> Option<TaskLimit> {
         None
     }
 

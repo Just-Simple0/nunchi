@@ -2,7 +2,7 @@ use super::*;
 use crate::ledger::rollback::Refuse;
 use std::sync::atomic::Ordering::SeqCst;
 
-const PUSH: Route = (Transport::Local, None);
+const PUSH: Route = (Transport::Local, None, None);
 
 #[test]
 fn a_second_rollback_failure_keeps_the_stop_until_it_commits() {

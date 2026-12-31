@@ -814,7 +814,7 @@ mod tests {
                 nonce: &row.nonce,
             },
         );
-        let route = (crate::model::Transport::Local, None);
+        let route = (crate::model::Transport::Local, None, None);
         let ((decision, _), _) = db
             .with_requests(|| 12, |tx| tx.confirm(row, route, (Language::Ko, &shown)))
             .unwrap();

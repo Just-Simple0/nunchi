@@ -4,8 +4,6 @@ use std::time::Duration;
 
 use tokio::time::Instant;
 
-use crate::Error;
-
 /// Between two log lines about the same outage.
 const REPEAT: Duration = Duration::from_secs(60);
 
@@ -26,7 +24,7 @@ impl Outage {
         }
     }
 
-    pub(super) fn failed(&mut self, err: &Error) {
+    pub(super) fn failed(&mut self, err: &impl std::fmt::Display) {
         self.tries += 1;
         if self.logged.is_none_or(|at| at.elapsed() >= REPEAT) {
             self.logged = Some(Instant::now());

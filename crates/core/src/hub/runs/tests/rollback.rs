@@ -6,7 +6,7 @@ fn a_rollback_outage_rejects_standalone_writes_and_dirty_receipts() {
     // Drop, then one recovery attempt per operation below.
     static FAULT: Refuse = Refuse::once_then(10);
     let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
-    let route = (Transport::Local, None);
+    let route = (Transport::Local, None, None);
     let options = AskOptions {
         idempotency_key: Some("k"),
         ..Default::default()

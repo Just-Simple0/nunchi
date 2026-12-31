@@ -90,6 +90,15 @@ impl Provider for Agent {
         }
     }
 
+    fn task_limit(&self) -> Option<crate::provider::TaskLimit> {
+        (self.id == "small").then_some(crate::provider::TaskLimit {
+            max: 8,
+            overhead: 1,
+            ampersand_extra: 4,
+            angle_bracket_extra: 3,
+        })
+    }
+
     fn inbox(&self) -> Option<Policy> {
         self.check("inbox");
         if let Some(look) = &mut *lock(&self.on_look) {
@@ -145,7 +154,12 @@ impl Daemon {
                 on_look: Arc::clone(&on_look),
             })
         };
-        let agents = vec![agent("a", false), agent("b", false), agent("mailbox", true)];
+        let agents = vec![
+            agent("a", false),
+            agent("b", false),
+            agent("mailbox", true),
+            agent("small", false),
+        ];
         let ledger = Ledger::open(&crate::ledger_path(dir.path())).unwrap();
         let hub = Arc::new(Hub::new(ledger, agents).unwrap());
         let socket = crate::socket_path(dir.path());
@@ -281,6 +295,17 @@ fn answer(sink: &EventSink, text: &str) {
 
 async fn start() -> Daemon {
     Daemon::start(tempfile::tempdir().unwrap()).await
+}
+
+#[tokio::test]
+async fn recipient_limit_stops_the_run_before_a_second_task() {
+    let mut daemon = start().await;
+    daemon.begin("r", ["a", "small"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    answer(&sink, "ok");
+    assert_eq!(daemon.ended("r").await, RunStop::TooLong);
+    assert_eq!(daemon.count().await, 1);
+    daemon.stop().await;
 }
 
 #[tokio::test]
@@ -578,6 +603,21 @@ async fn a_run_that_lost_an_event_never_goes_on_and_others_do() {
 const SETTLING: &str = "storing that a run stopped or a task was not sent";
 
 #[tokio::test]
+async fn a_panic_settling_one_run_does_not_stop_the_others() {
+    let mut daemon = start().await;
+    let first = daemon.begin("r", ["a", "b"]).await;
+    let _sent = daemon.arrival().await;
+    let logs = Logs::start();
+    daemon.hub.ledger.panic_on_next_settlement();
+    daemon.hub.ledger.lose(&first.id);
+    timeout(LIMIT, logs.wait_for(SETTLING)).await.unwrap();
+    daemon.complete_another_run().await;
+    assert_eq!(daemon.ended("r").await, RunStop::Unknown);
+    assert_eq!(daemon.count().await, 5);
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_stop_that_cannot_be_stored_is_tried_again_without_any_news() {
     let mut daemon = start().await;
     daemon.begin("r", ["a", "b"]).await;
@@ -777,6 +817,13 @@ async fn an_event_dropped_when_all_others_are_recorded_ends_the_run_at_once() {
     let mut daemon = start().await;
     let first = daemon.begin("r", ["a", "b"]).await;
     let (_, _, sink) = daemon.arrival().await;
+    // Only these events change this hub. Each commit is followed by one notification,
+    // which can come after the last row is already visible to history.
+    let last = daemon
+        .hub
+        .changed
+        .borrow()
+        .wrapping_add(u64::try_from(QUEUE).unwrap());
     for n in 1..=QUEUE {
         sink.emit(ProviderEvent::Progress(n.to_string())).unwrap();
     }
@@ -789,19 +836,15 @@ async fn an_event_dropped_when_all_others_are_recorded_ends_the_run_at_once() {
         limit: 1,
         ..Default::default()
     };
-    let mut changes = daemon.hub.changed.subscribe();
-    timeout(LIMIT, async {
-        while daemon.hub.history(&newest).await.unwrap()[0].text != QUEUE.to_string() {
-            changes.changed().await.unwrap();
-        }
-    })
-    .await
-    .unwrap();
-    // Enough for the hub to be done with that last news, so that only the loss can wake it.
-    for _ in 0..20 {
-        tokio::task::yield_now().await;
-        daemon.hub.ledger.idle().await;
-    }
+    let mut handled = daemon.hub.relayed.subscribe();
+    timeout(LIMIT, handled.wait_for(|generation| *generation == last))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        daemon.hub.history(&newest).await.unwrap()[0].text,
+        QUEUE.to_string()
+    );
     drop(asked);
     assert_eq!(daemon.ended("r").await, RunStop::Unknown);
     daemon.stop().await;

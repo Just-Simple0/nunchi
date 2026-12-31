@@ -248,3 +248,20 @@ fn ledger_error_prints_its_cause_once() {
     let stderr = failure(home.path(), &["daemon"]);
     assert_eq!(stderr.matches("not a database").count(), 1, "{stderr}");
 }
+
+#[test]
+fn ask_reports_the_rendered_limit_without_printing_a_task() {
+    let home = tempfile::tempdir().unwrap();
+    let reason = nunchi_core::Error::TaskTooLong {
+        agent: "x".into(),
+        length: 4001,
+        limit: 4000,
+    }
+    .to_string();
+    let reply = serde_json::json!({"v":3,"body":{"type":"error","data":reason}});
+    daemon(home.path(), vec![format!("{reply}\n")]);
+    let stderr = failure(home.path(), &["ask", "x", "&<>"]);
+    assert_eq!(stderr, format!("nunchi: {reason}\n"));
+    assert!(stderr.contains("4001 characters, limit 4000"));
+    assert!(stderr.contains("escaping and added instructions"));
+}

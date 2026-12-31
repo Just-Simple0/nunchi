@@ -13,7 +13,7 @@ impl Claimed {
     fn new() -> Self {
         let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
         let task = ledger
-            .submit("a", (Transport::Official, Some(POLICY)), "test")
+            .submit("a", (Transport::Official, Some(POLICY), None), "test")
             .unwrap();
         let claim = Action::Claim(task.id.clone());
         let Outcome::Claimed { lease, .. } = ledger.inbox("a", POLICY, claim).unwrap().0 else {

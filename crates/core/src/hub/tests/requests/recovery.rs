@@ -231,7 +231,7 @@ async fn restart_after_commit_never_pushes_but_keeps_pickup_and_pending() {
             .ledger
             .with_requests(now_ms, |tx| {
                 tx.decide(&rig.row.id, &confirm(&rig.row), |_, _| {
-                    Some(((Transport::Private, policy), false))
+                    Some(((Transport::Private, policy, None), false))
                 })
             })
             .unwrap();

@@ -26,6 +26,9 @@ impl Hub {
         let mut settling = Outage::of("storing that a run stopped or a task was not sent");
         let mut settle_at = None;
         loop {
+            // News arriving during this pass belongs to the next one.
+            #[cfg(test)]
+            let generation = *changes.borrow();
             let mut look_at = None;
             let due = match self.ledger.blocking(|ledger| ledger.due_runs()).await {
                 Ok(due) => {
@@ -60,12 +63,18 @@ impl Hub {
                 self.ledger.lose(&id);
             }
             if settle_at.is_none_or(|at| at <= Instant::now()) {
-                settle_at = match self.settle_lost().await {
-                    Ok(()) => {
+                let hub = Arc::clone(&self);
+                let settled = tokio::spawn(async move { hub.settle_lost().await });
+                settle_at = match settled.await {
+                    Ok(Ok(())) => {
                         settling.worked();
                         None
                     }
-                    Err(Error::ShuttingDown) => return,
+                    Ok(Err(Error::ShuttingDown)) => return,
+                    Ok(Err(err)) => {
+                        settling.failed(&err);
+                        Some(Instant::now() + RETRY)
+                    }
                     Err(err) => {
                         settling.failed(&err);
                         Some(Instant::now() + RETRY)
@@ -78,6 +87,8 @@ impl Hub {
                     None => std::future::pending().await,
                 }
             };
+            #[cfg(test)]
+            self.relayed.send_replace(generation);
             tokio::select! {
                 changed = changes.changed() => if changed.is_err() { return },
                 () = self.ledger.lost() => {}
@@ -113,7 +124,7 @@ impl Hub {
         let routes: BTreeMap<String, Route> = next
             .and_then(|id| self.providers.get_key_value(&id))
             .map(|(id, provider)| {
-                let route = (provider.capabilities().transport, provider.inbox());
+                let route = super::delivery_route(provider.as_ref());
                 (id.clone(), route)
             })
             .into_iter()

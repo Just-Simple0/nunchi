@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 fn startup_restores_only_missing_deadlines_from_the_last_requeue() {
     let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
     let task = ledger
-        .submit("a", (Transport::Official, Some(POLICY)), "test")
+        .submit("a", (Transport::Official, Some(POLICY), None), "test")
         .unwrap();
     // Requeued a minute after it was created.
     let requeued = task.created_ms + 60_000;
@@ -41,7 +41,7 @@ fn requeued_tasks_expire_once_unless_reclaimed_before_the_new_deadline() {
         .unwrap();
     let submit = || {
         ledger
-            .submit("a", (Transport::Official, Some(POLICY)), "test")
+            .submit("a", (Transport::Official, Some(POLICY), None), "test")
             .unwrap()
             .id
     };
@@ -115,7 +115,7 @@ fn requeued_tasks_expire_once_unless_reclaimed_before_the_new_deadline() {
 fn receipt_replays_only_for_the_lease_that_created_it() {
     let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
     let id = ledger
-        .submit("a", (Transport::Official, Some(POLICY)), "test")
+        .submit("a", (Transport::Official, Some(POLICY), None), "test")
         .unwrap()
         .id;
     let run = |action| ledger.inbox("a", POLICY, action).unwrap();
@@ -206,7 +206,7 @@ fn claim_count_and_cap_survive_reopen_and_last_expiry_fails_once() {
         };
         let id = Ledger::open(&path)
             .unwrap()
-            .submit("a", (Transport::Official, Some(policy)), "test")
+            .submit("a", (Transport::Official, Some(policy), None), "test")
             .unwrap()
             .id;
         for expected in 1..=limit {
