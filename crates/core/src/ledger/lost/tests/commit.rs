@@ -36,7 +36,7 @@ fn rolled_back_commit_leaves_no_phantom_task_and_the_connection_is_reusable() {
     ledger.create_room(&room, |_| true).unwrap();
     let fresh = ask().unwrap();
     assert!(!fresh.existing);
-    ledger.settle_lost().1.unwrap();
+    assert!(matches!(ledger.settle_lost(), (false, Ok(()))));
     assert!(noted(&ledger).is_empty());
     let retry = ask().unwrap();
     assert!(retry.existing);

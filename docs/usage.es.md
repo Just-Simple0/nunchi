@@ -25,6 +25,7 @@ nunchi ask --wait --idempotency-key trip-0412 echo "hola"
 - Si vuelves a enviar la misma clave y el mismo texto al mismo asistente, devuelve la tarea existente sin enviar otra. Las tareas fallidas también se devuelven tal cual; usa una clave nueva si de verdad quieres repetirla. Incluso con la ruta desactivada, se devuelve la tarea existente.
 - Cuando se devuelve una tarea existente, la CLI lo avisa por stderr y MCP lo indica en `note`. Eso significa que no se envió nada nuevo y estás viendo el estado actual de la tarea anterior.
 - Aunque no se pueda confirmar que se guardó la tarea, puede que ya exista. Consulta primero `nunchi history` (en MCP, `get_history`). Si usaste una clave, vuelve a intentarlo con la misma clave y el mismo texto. Si la tarea falló con `not sent`, envíala con una clave nueva.
+- Si el demonio se detuvo antes (`the daemon stopped before the agent finished; not re-sent`), pregunta al asistente si ya recibió la tarea antes de reenviarla con una clave nueva.
 - Reutilizar una clave con un texto distinto devuelve error y no envía nada.
 - Una solicitud rechazada sin llegar a aceptarse (por ejemplo, en una ruta desactivada) no consume la clave; podrás usarla después.
 - La clave debe tener entre 1 y 128 caracteres ASCII imprimibles sin espacios. Se lleva por separado para cada asistente y se guarda tal cual en la base de datos local, así que no incluyas contraseñas ni secretos.

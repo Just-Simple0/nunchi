@@ -23,6 +23,8 @@ impl Hub {
     pub(crate) async fn run_relays(self: Arc<Self>) {
         let mut changes = self.changed.subscribe();
         let mut looking = Outage::of("looking for replies to pass on");
+        let mut committing = Outage::of("committing a hand-over");
+        let mut retry_at = BTreeMap::new();
         let mut settling = Outage::of("storing that a run stopped or a task was not sent");
         let mut settle_at = None;
         loop {
@@ -30,6 +32,9 @@ impl Hub {
             let due = match self.ledger.blocking(|ledger| ledger.due_runs()).await {
                 Ok(due) => {
                     looking.worked();
+                    // A loss notification or news from another room may wake us early.
+                    let now = Instant::now();
+                    retry_at.retain(|_, at| *at > now);
                     due
                 }
                 Err(err) => {
@@ -39,12 +44,22 @@ impl Hub {
                 }
             };
             for id in due {
+                if retry_at.contains_key(&id) {
+                    continue;
+                }
                 // On its own, so that a panic ends this run and not the others.
                 let (hub, run) = (Arc::clone(&self), id.clone());
                 let handed = tokio::spawn(async move { hub.hand_over(&run).await });
                 match handed.await {
                     Ok(Ok(())) => continue,
                     Ok(Err(Error::ShuttingDown)) => return,
+                    Ok(Err(err @ Error::Commit(_))) => {
+                        // Re-read the ledger, never replay the send. A stored step belongs
+                        // to its inbox or to unsent-task recovery; a rollback is still due.
+                        committing.failed(&err);
+                        retry_at.insert(id, Instant::now() + RETRY);
+                        continue;
+                    }
                     Ok(Err(err)) => {
                         tracing::error!(run = %id, %err, "could not pass a reply on; stopping the run");
                     }
@@ -53,6 +68,12 @@ impl Hub {
                     }
                 }
                 self.ledger.lose(&id);
+            }
+            if look_at.is_none() {
+                look_at = retry_at.values().copied().min();
+                if look_at.is_none() {
+                    committing.worked();
+                }
             }
             if settle_at.is_none_or(|at| at <= Instant::now()) {
                 settle_at = match self.settle_lost().await {

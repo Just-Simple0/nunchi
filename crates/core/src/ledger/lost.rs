@@ -14,11 +14,10 @@
 //! too late to matter, or ends a run that could have gone on. Two clones of a sink have no
 //! order between them, so either one may count as the first.
 //!
-//! The inbox needs none of this, as it never records an approval or a choice. If a request
-//! cannot be stored, all of it is rolled back and its agent gets an error and can repeat it
-//! with the same key. If an expiry cannot be stored, the state and the deadline stay, and the
-//! next request or sweep does it again, before anything else in the same transaction. Either
-//! way no reply was stored, so there is nothing to pass on.
+//! The inbox never records an approval or a choice. A failure before COMMIT rolls back
+//! the whole request. A COMMIT error may leave a stored reply, so the ledger decides
+//! what to pass on. The agent can repeat a keyed request with the same key. An expiry
+//! that was not stored keeps its deadline and is retried by the next request or sweep.
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -143,7 +142,7 @@ impl Ledger {
     /// Fails a task that certainly was not sent. If that cannot be stored,
     /// [`Ledger::settle_lost`] tries again. One that its agent has fetched meanwhile is left to
     /// the rules of the inbox.
-    pub(crate) fn fail_unsent(&self, task_id: &str, reason: &str) -> Result<()> {
+    pub(crate) fn fail_unsent(&self, task_id: &str, reason: &str) -> Result<bool> {
         self.recording(task_id, Some(reason), |tx| {
             if let Some(task) = load_task(tx, task_id)?
                 && task.state == TaskState::Submitted
@@ -151,8 +150,9 @@ impl Ledger {
             {
                 let failure = ProviderEvent::Failed(reason.to_owned());
                 Self::append(tx, task, &failure, now_ms())?;
+                return Ok(true);
             }
-            Ok(())
+            Ok(false)
         })
     }
 
@@ -180,8 +180,8 @@ impl Ledger {
         for (id, unsent) in noted {
             let failed = unsent
                 .as_ref()
-                .map_or(Ok(()), |why| self.fail_unsent(&id, why));
-            stored |= unsent.is_some() && failed.is_ok();
+                .map_or(Ok(false), |why| self.fail_unsent(&id, why));
+            stored |= matches!(failed, Ok(true));
             // Also when the failure was not stored: the run must not wait for that.
             let ended = self.end_lost(&id);
             stored |= matches!(ended, Ok(true));

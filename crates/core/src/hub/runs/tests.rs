@@ -25,6 +25,7 @@ use crate::relay::Language;
 use crate::room::{NewRoom, RoomChange, RoomQuery};
 use crate::run::{Run, StartRun};
 
+mod commit;
 mod logs;
 use logs::Logs;
 
@@ -156,13 +157,18 @@ impl Daemon {
     }
 
     async fn stop(self) -> tempfile::TempDir {
+        self.stop_and_count_pending().await.0
+    }
+
+    /// Count unconsumed deliveries after the daemon has joined the adapter workers.
+    async fn stop_and_count_pending(self) -> (tempfile::TempDir, usize) {
         self.stop.send(()).unwrap();
         timeout(LIMIT, self.running)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        self.dir
+        (self.dir, self.sent.len())
     }
 
     async fn automatic(&self, id: &str, order: [&str; 2]) {
