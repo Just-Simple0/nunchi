@@ -222,20 +222,24 @@ mod tests {
 
     #[test]
     fn a_request_names_both_sides_and_what_needs_confirming_before_the_block() {
-        for (language, start, end, confirmations, [speaker, user, i, confirmed]) in [
+        for (language, start, end, confirmations, (speaker, user, confirmation)) in [
             (
                 Language::Ko,
                 "[부탁 시작 n1]",
                 "[부탁 끝 n1]",
                 ["결제", "메시지", "통화", "예약", "삭제"],
-                ["나는 ", "사용자", "내가 ", "확인했어"],
+                ("나는 ", "사용자", ["내가 ", "확인했어", "전달", "것만 "]),
             ),
             (
                 Language::En,
                 "[Request start n1]",
                 "[Request end n1]",
                 ["Payments", "messages", "calls", "bookings", "deletions"],
-                ["I am ", "the user", "I ", "confirmed"],
+                (
+                    "I am ",
+                    "the user",
+                    ["I ", "confirmed", "deliver", "nothing more"],
+                ),
             ),
         ] {
             let long = "가".repeat(MAX_CHARS + 1);
@@ -247,13 +251,14 @@ mod tests {
                     assert!(before.contains(word), "{word}: {before}");
                 }
                 assert!(!before.contains("승인") && !before.contains("approv"));
-                // "I" is introduced as the user, and it is that "I" who confirmed.
+                // "I" is the user, and what that "I" confirmed is the hand-over alone.
                 let sentences: Vec<&str> = before.split(". ").collect();
-                let at = sentences.iter().position(|one| one.contains(confirmed));
-                let at = at.expect("the confirmation is stated");
-                assert!(sentences[at].starts_with(i), "{before}");
-                assert!(sentences[at - 1].starts_with(speaker), "{before}");
-                assert!(sentences[at - 1].contains(user), "{before}");
+                let says = |words: &[&str]| {
+                    let all = |one: &&str| words.iter().all(|word| one.contains(word));
+                    sentences.iter().any(all)
+                };
+                assert!(says(&[speaker, user]), "{before}");
+                assert!(says(&confirmation), "{before}");
             }
         }
     }

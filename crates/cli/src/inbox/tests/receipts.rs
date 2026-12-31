@@ -90,6 +90,7 @@ async fn a_rest_reply_that_is_not_an_object_records_nothing() {
             json!([documented]),
             json!("ok"),
             json!(1),
+            json!(null),
         ] {
             let reply = post("reply").header(LEASE, lease).json(&body);
             assert_eq!(reply.send().await.unwrap().status(), 422, "{body}");
