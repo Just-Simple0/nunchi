@@ -21,6 +21,7 @@ use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, MAX_WAIT, STOP_LIMIT, Server};
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{HistoryQuery, Task, TaskState};
+use nunchi_core::text::is_invisible;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
 
@@ -81,7 +82,7 @@ enum Command {
         /// Only the events whose text contains this
         #[arg(long)]
         search: Option<String>,
-        /// Show at most this many events
+        /// Show at most this many events, 1 to 1000
         #[arg(long, default_value_t = 20)]
         limit: u32,
     },
@@ -586,17 +587,25 @@ fn task_text(task: &Task, terminal: bool) -> String {
     output
 }
 
-/// Each line of `text`, escaped and indented. Unicode's line and paragraph separators are not
-/// control characters, but a terminal may break a line at them.
+/// Each line of `text`, escaped and indented. Also shown as escapes: Unicode's line and
+/// paragraph separators, where a terminal may break a line, and invisible characters, whose
+/// direction marks can move the indent or reorder the line.
 fn indented(text: &str) -> String {
-    text.lines()
-        .map(|line| {
-            let line = terminal_text(line)
-                .replace('\u{2028}', "\\u{2028}")
-                .replace('\u{2029}', "\\u{2029}");
-            format!("  {line}\n")
-        })
-        .collect()
+    let mut output = String::with_capacity(text.len());
+    for line in text.lines() {
+        output.push_str("  ");
+        for ch in terminal_text(line).chars() {
+            // U+200C and U+200D stay: emoji and some scripts need them, and they do not reorder.
+            let hidden = is_invisible(ch) && !matches!(ch, '\u{200c}' | '\u{200d}');
+            if hidden || matches!(ch, '\u{2028}' | '\u{2029}') {
+                output.extend(ch.escape_unicode());
+            } else {
+                output.push(ch);
+            }
+        }
+        output.push('\n');
+    }
+    output
 }
 
 fn print_next_step(task: &Task, terminal: bool) {
@@ -825,6 +834,18 @@ mod tests {
         assert_eq!(
             task_text(&task, false),
             format!("{row}a\\nb\nerror: one\\ntwo\n")
+        );
+        // Marks that can move the indent or reorder a line are shown; an emoji stays whole.
+        task.error = None;
+        task.result = Some(
+            "\u{200f}\u{200e}\u{61c}a\u{202e}1\u{202c}\u{2067}b\u{2069}\u{200b}c-d\n👩\u{200d}❤\u{fe0f}\u{200c}".into(),
+        );
+        assert_eq!(
+            task_text(&task, true),
+            format!(
+                "{row}  \\u{{200f}}\\u{{200e}}\\u{{61c}}a\\u{{202e}}1\\u{{202c}}\\u{{2067}}b\\u{{2069}}\\u{{200b}}c-d\n  \
+                 👩\u{200d}❤\u{fe0f}\u{200c}\n"
+            )
         );
     }
 
