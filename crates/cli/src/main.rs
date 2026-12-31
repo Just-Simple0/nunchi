@@ -593,6 +593,7 @@ fn task_text(task: &Task, terminal: bool) -> String {
 fn indented(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     for line in text.lines() {
+        let start = output.len();
         output.push_str("  ");
         for ch in terminal_text(line).chars() {
             // U+200C and U+200D stay: emoji and some scripts need them, and they do not reorder.
@@ -603,9 +604,28 @@ fn indented(text: &str) -> String {
                 output.push(ch);
             }
         }
+        // A terminal that takes the direction from the first strong character would move the
+        // indent of a right-to-left line to the right; a leading left-to-right mark prevents it.
+        if output[start..].chars().any(is_right_to_left) {
+            output.insert(start, '\u{200e}');
+        }
         output.push('\n');
     }
     output
+}
+
+/// Whether `ch` is in a block whose characters are right-to-left by default, or in Apple's
+/// private-use area, where macOS makes some characters right-to-left.
+fn is_right_to_left(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{590}'..='\u{8ff}'
+            | '\u{fb1d}'..='\u{fdff}'
+            | '\u{fe70}'..='\u{feff}'
+            | '\u{f860}'..='\u{f8ff}'
+            | '\u{10800}'..='\u{10fff}'
+            | '\u{1e800}'..='\u{1efff}'
+    )
 }
 
 fn print_next_step(task: &Task, terminal: bool) {
@@ -846,6 +866,15 @@ mod tests {
                 "{row}  \\u{{200f}}\\u{{200e}}\\u{{61c}}a\\u{{202e}}1\\u{{202c}}\\u{{2067}}b\\u{{2069}}\\u{{200b}}c-d\n  \
                  👩\u{200d}❤\u{fe0f}\u{200c}\n"
             )
+        );
+        // A right-to-left line gets a left-to-right mark first, so its indent stays on the left.
+        let lines = ["\u{70f}x", "שלום", "مرحبا", "\u{661}\u{662}", "\u{f883}"];
+        task.result = Some(lines.join("\n"));
+        let marked: String = lines.map(|line| format!("\u{200e}  {line}\n")).concat();
+        assert_eq!(task_text(&task, true), format!("{row}{marked}"));
+        assert_eq!(
+            task_text(&task, false),
+            format!("{row}{}\n", lines.join("\\n"))
         );
     }
 
