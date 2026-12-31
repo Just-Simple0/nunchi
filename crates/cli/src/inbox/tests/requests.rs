@@ -448,9 +448,15 @@ enum Fault {
     Unknown,
     /// The daemon does the work, but its reply never arrives.
     Lost,
+    /// Lists the requests, but never says who the agents are.
+    NoRecipients,
 }
 
-/// Stands between `serve` and the daemon, and spoils the exchanges about requests.
+/// What `daemon_unavailable` says when a request was being filed, and when one was only read.
+const FILING: &str = "nunchi gave no usable answer, so a request you were filing may or may not be stored; try again later with the same idempotency_key";
+const READING: &str = "nunchi gave no usable answer; try again later";
+
+/// Stands between `serve` and the daemon, and spoils the exchanges its fault is about.
 async fn between(listener: UnixListener, daemon: PathBuf, fault: &Cell<Option<Fault>>) {
     loop {
         let (mut stream, _) = listener.accept().await.unwrap();
@@ -459,7 +465,10 @@ async fn between(listener: UnixListener, daemon: PathBuf, fault: &Cell<Option<Fa
         reader.read_line(&mut line).await.unwrap();
         let call: Value = serde_json::from_str(&line).unwrap();
         let asks = call["body"]["action"].get("request").is_some();
-        let fault = fault.get().filter(|_| asks);
+        let fault = fault.get().filter(|fault| match fault {
+            Fault::Unknown | Fault::Lost => asks,
+            Fault::NoRecipients => call["body"]["op"] == "agents",
+        });
         let mut reply = String::new();
         if let Some(Fault::Unknown) = fault {
             let error = "malformed request: unknown variant `request`";
@@ -469,7 +478,7 @@ async fn between(listener: UnixListener, daemon: PathBuf, fault: &Cell<Option<Fa
             upstream.write_all(line.as_bytes()).await.unwrap();
             upstream.read_to_string(&mut reply).await.unwrap();
         }
-        if !matches!(fault, Some(Fault::Lost)) {
+        if !matches!(fault, Some(Fault::Lost | Fault::NoRecipients)) {
             stream.write_all(reply.as_bytes()).await.unwrap();
         }
     }
@@ -498,20 +507,23 @@ async fn exercise_fault(
     .await;
 }
 
-async fn unavailable(request: reqwest::RequestBuilder) {
+async fn unavailable(request: reqwest::RequestBuilder, message: &str) {
     let response = request.send().await.unwrap();
     assert_eq!(response.status(), 503);
     let body: Value = response.json().await.unwrap();
-    assert_eq!(body["error"], "daemon_unavailable");
+    assert_eq!(
+        body,
+        json!({"error":"daemon_unavailable","message":message})
+    );
 }
 
 #[tokio::test]
 async fn an_older_daemon_takes_no_requests_but_still_serves_the_inbox() {
     exercise_fault(rest(POLICY), Fault::Unknown, async |client, p, _| {
         let id = "00000000-0000-7000-8000-000000000000";
-        unavailable(p.file(&body("1"))).await;
+        unavailable(p.file(&body("1")), FILING).await;
         for path in [REQUESTS, &format!("{REQUESTS}/{id}")] {
-            unavailable(p.get(path).bearer_auth(&p.value)).await;
+            unavailable(p.get(path).bearer_auth(&p.value), READING).await;
         }
         let task = client.ask("alpha", "work").await.unwrap();
         assert_eq!(p.read(COUNT).await, json!({"count":1}));
@@ -536,9 +548,16 @@ async fn an_older_daemon_makes_only_the_request_tools_fail() {
     exercise_fault(mcp::settings(), Fault::Unknown, async |client, p, _| {
         let id = "00000000-0000-7000-8000-000000000000";
         let front_end = mcp::settings().front_end;
-        for ask in [Ask::File(body("1")), Ask::List, Ask::Get(id.into())] {
+        for (ask, message) in [
+            (Ask::File(body("1")), FILING),
+            (Ask::List, READING),
+            (Ask::Get(id.into()), READING),
+        ] {
             let (_, refused) = p.ask(front_end, ask).await.unwrap_err();
-            assert_eq!(refused["error"], "daemon_unavailable");
+            assert_eq!(
+                refused,
+                json!({"error":"daemon_unavailable","message":message})
+            );
         }
         let task = client.ask("alpha", "work").await.unwrap();
         let listed = p.tool("list_tasks", json!({})).await.unwrap();
@@ -558,7 +577,7 @@ async fn an_older_daemon_makes_only_the_request_tools_fail() {
 #[tokio::test]
 async fn a_request_whose_reply_was_lost_is_filed_once_when_sent_again() {
     exercise_fault(rest(POLICY), Fault::Lost, async |client, p, mend| {
-        unavailable(p.file(&body("1"))).await;
+        unavailable(p.file(&body("1")), FILING).await;
         mend();
         let filed = accepted(p.file(&body("1"))).await;
         let owner = client.agent_requests(Default::default()).await.unwrap();
@@ -571,6 +590,22 @@ async fn a_request_whose_reply_was_lost_is_filed_once_when_sent_again() {
         assert!(client.tasks(none).await.unwrap().tasks.is_empty());
     })
     .await;
+}
+
+#[tokio::test]
+async fn a_list_without_its_recipients_is_not_called_a_filing() {
+    for settings in [rest(POLICY), mcp::settings()] {
+        let front_end = settings.front_end;
+        exercise_fault(settings, Fault::NoRecipients, async |_, p, _| {
+            let (status, refused) = p.ask(front_end, Ask::List).await.unwrap_err();
+            assert!(status.is_none_or(|status| status == 503));
+            assert_eq!(
+                refused,
+                json!({"error":"daemon_unavailable","message":READING})
+            );
+        })
+        .await;
+    }
 }
 
 #[tokio::test]

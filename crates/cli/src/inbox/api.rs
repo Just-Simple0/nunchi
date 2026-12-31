@@ -7,11 +7,12 @@ use nunchi_core::request::RequestAction;
 use requests::Refused;
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
+use std::marker::PhantomData;
 
 /// Has no sender: that is the agent whose token came with the request.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NewRequest {
+pub(super) struct NewRequest {
     to: String,
     text: String,
     idempotency_key: String,
@@ -19,21 +20,21 @@ struct NewRequest {
 
 /// A derived struct also reads an array of its fields. This takes only an object, and the struct
 /// still sees every key, so that it refuses one that comes twice.
-pub(super) struct RequestObject(NewRequest);
+pub(super) struct Object<T>(T);
 
-impl<'de> Deserialize<'de> for RequestObject {
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Object;
-        impl<'de> Visitor<'de> for Object {
-            type Value = NewRequest;
+        struct Keys<T>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for Keys<T> {
+            type Value = T;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("an object")
             }
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<NewRequest, A::Error> {
-                NewRequest::deserialize(MapAccessDeserializer::new(map))
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map))
             }
         }
-        deserializer.deserialize_map(Object).map(Self)
+        deserializer.deserialize_map(Keys(PhantomData)).map(Self)
     }
 }
 
@@ -73,7 +74,7 @@ pub(super) async fn reply(
     State(inbox): State<Arc<Inbox>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(answer): Json<Answer>,
+    Json(Object(answer)): Json<Object<Answer>>,
 ) -> Response {
     let lease = single(&headers, HeaderName::from_static(LEASE));
     if headers.contains_key(LEASE) && !lease.is_some_and(|v| v.len() == 36) {
@@ -96,10 +97,10 @@ pub(super) async fn request(State(inbox): State<Arc<Inbox>>, Path(id): Path<Stri
 }
 pub(super) async fn file_request(
     State(inbox): State<Arc<Inbox>>,
-    body: Result<Json<RequestObject>, JsonRejection>,
+    body: Result<Json<Object<NewRequest>>, JsonRejection>,
 ) -> Response {
     let new = match body {
-        Ok(Json(RequestObject(new))) => new,
+        Ok(Json(Object(new))) => new,
         // The rejection itself can quote the body.
         Err(rejection) => return requested(Err(Refused::unreadable(rejection.status()))),
     };

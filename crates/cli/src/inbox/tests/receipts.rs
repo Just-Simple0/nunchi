@@ -1,5 +1,5 @@
 use super::*;
-use nunchi_core::model::TaskState;
+use nunchi_core::model::{HistoryQuery, TaskState};
 
 #[tokio::test]
 async fn a_task_back_in_the_queue_is_read_with_a_warning_before_it_is_claimed_again() {
@@ -61,6 +61,47 @@ async fn a_rest_reply_reusing_a_key_for_the_other_kind_is_refused_not_lost() {
         assert!(body["error"].is_string());
         let saved = hub.task(&task.id).await.unwrap();
         assert_eq!(saved.result.as_deref(), Some("done"));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_rest_reply_that_is_not_an_object_records_nothing() {
+    mcp::exercise_hub_with(rest(POLICY), async |hub, _, p| {
+        let task = hub.submit("alpha", "do it").await.unwrap();
+        let path = format!("/v1/tasks/{}", task.id);
+        let post = |action: &str| {
+            let request = p.http.post(format!("{}{path}/{action}", p.base));
+            request.bearer_auth(&p.value)
+        };
+        let claim = post("claim").json(&json!({})).send().await.unwrap();
+        let lease = &claim.headers()[LEASE];
+        let recorded = async || {
+            let read = p.get(&path).bearer_auth(&p.value).send().await.unwrap();
+            let read: Value = read.json().await.unwrap();
+            let history = hub.history(&HistoryQuery::default()).await.unwrap();
+            let saved = hub.task(&task.id).await.unwrap();
+            (read, format!("{history:?} {saved:?}"))
+        };
+        let before = recorded().await;
+        let documented = json!({"text":"ok","final":true,"idempotency_key":"1"});
+        for body in [
+            json!(["ok", true, "1"]),
+            json!([documented]),
+            json!("ok"),
+            json!(1),
+        ] {
+            let reply = post("reply").header(LEASE, lease).json(&body);
+            assert_eq!(reply.send().await.unwrap().status(), 422, "{body}");
+            assert_eq!(recorded().await, before, "{body}");
+        }
+        let reply = post("reply").header(LEASE, lease).json(&documented);
+        let response = reply.send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"state":"completed","replayed":false})
+        );
     })
     .await;
 }
