@@ -725,7 +725,10 @@ mod tests {
             result = &mut running => panic!("released ownership during insert: {result:?}"),
             () = std::future::ready(()) => {}
         }
-        assert!(matches!(Server::bind(&socket).await, Err(Error::Config(_))));
+        assert!(matches!(
+            Server::bind(&socket).await,
+            Err(Error::DaemonRunning)
+        ));
         tx.rollback().unwrap();
         release.send(()).unwrap();
         timeout(bound, running).await.unwrap().unwrap();

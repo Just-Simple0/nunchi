@@ -34,6 +34,7 @@ pub(super) enum Command {
     OwnerKey,
     /// Delete one dots key of this home from the Keychain while serve is stopped
     RotateKey {
+        /// Which of the three keys to delete
         #[arg(value_enum)]
         key: rotate::KeyName,
     },

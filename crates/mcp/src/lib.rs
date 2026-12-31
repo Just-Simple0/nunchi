@@ -333,6 +333,7 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         Error::ShuttingDown
         | Error::HistoryTooLarge
         | Error::ReplyTooLarge
+        | Error::DaemonRunning
         | Error::VersionMismatch { .. }
         | Error::DaemonOutdated
         | Error::RoomArchived

@@ -196,8 +196,7 @@ fn remove_same_socket(path: &Path, original: &std::fs::Metadata) -> std::io::Res
 
 impl Server {
     pub async fn bind(path: &Path) -> Result<Self> {
-        let lock = daemon_lock(path)?
-            .ok_or_else(|| Error::Config("a daemon is already running".into()))?;
+        let lock = daemon_lock(path)?.ok_or(Error::DaemonRunning)?;
         if let Ok(existing) = std::fs::symlink_metadata(path) {
             if !existing.file_type().is_socket() {
                 return Err(Error::Config(format!("not a socket: {}", path.display())));
