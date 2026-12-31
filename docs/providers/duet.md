@@ -1,7 +1,7 @@
 # Duet 어댑터 설계 (P5)
 
 상태: **연동 완료(2026-12-24, 운영 홈 OMO MCP 실계정 왕복).** 설계는 2026-12-23에 사용자가 확인했어. 상시 공개해도 돼. 남은 위험은 6절을 봐.
-0.3.0의 부탁 도구는 임시 홈에서 HTTP로만 확인했어. 실제 Duet으로는 아직이야(8절).
+2026년 12월 31일에 0.3.0에서 실계정으로 부탁을 확인했어. Duet이 Dots에게 부탁을 하나 남기고 사용자가 대시보드에서 전달한 뒤, Duet이 Dots의 답을 읽었어.
 근거: claude-duet-bridge `78591ad`(2026-12-17, MIT)의 `README.md`·`worker/src/{index,authorize,mcp,bridge,catalog,mailbox}.ts`, 아래 공식 문서(2026-12-23 확인).
 - 커넥터 추가·요청 헤더: https://claude.com/docs/connectors/custom/add-unlisted
 - 커넥터 인증: https://claude.com/docs/connectors/building/authentication
@@ -70,6 +70,7 @@ Duet에게는 자기 작업과 자기가 남긴 부탁만 보여. 기록 검색,
 
 부탁(0.3.0)의 상태, 한도, 거절 이름, 끄기 동작, 믿을 수 있는 범위는 REST와 같아. `pickle-inbox.md` 4절의 "부탁"을 봐. 요점만 적으면:
 - 처음에는 꺼져 있고 `nunchi web`의 **부탁** 메뉴에서 켜. 남기기만 해서는 아무것도 보내지 않고, 사용자만 전달하거나 거절해.
+- 이미 연결한 커넥터를 다시 추가할 필요는 없었어. 전에 시작한 대화에는 예전 도구 목록이 그대로 남았고, 새로 시작한 작업에는 부탁 도구 3개가 모두 보였어. 새 도구의 권한은 **승인 필요**로 시작해. 루틴에서 쓰려면 세 도구 모두 **항상 허용**으로 바꿔.
 - 동시에 대기 3건, 24시간에 10건, 20,000자. 72시간 동안 전달하거나 거절하지 않으면 만료돼(전달한 뒤에는 이 기한이 없어). 답은 JSON 이스케이프 뒤 UTF-16 100,000단위까지야.
 - 거절은 `isError`와 `{"error", "message"}`야. `error`는 `invalid_key`, `invalid_request`, `requests_off`, `not_found`, `key_reused`, `too_long`, `empty_text`, `invalid_recipient`, `too_many_open`, `daily_limit`, `daemon_unavailable` 중 하나야. 모르는 인자는 `invalid_request`야.
 - 켜기 전에 데몬과 모든 `inbox serve`를 같은 새 빌드로 함께 바꿔. 옛 `serve`는 누가 부탁했는지 보여 주지 않아.
@@ -207,8 +208,7 @@ Duet에게는 자기 작업과 자기가 남긴 부탁만 보여. 기록 검색,
 
 ## 8. 아직 확인하지 않은 것과 범위 밖
 아직 확인하지 않은 것(0.3.0의 부탁):
-- 실제 Duet이 `request_task`, `list_requests`, `get_request`를 부른 적은 없어. 임시 홈에서 HTTP로만 확인했어.
-- 이미 연결한 커넥터에 새 도구가 저절로 보이는지. claude.ai가 도구 목록을 언제 다시 읽는지 몰라.
+- Dots 말고 다른 비서에게 부탁했을 때도 실계정으로 답을 읽을 수 있는지.
 - Duet이 덧붙인 루틴 문구를 따라 부탁이 기다린다고 알리고 다음 실행 때 답을 보는지.
 
 범위 밖:
