@@ -7,7 +7,7 @@
 ## オプション
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 ## 検証される点とされない点
@@ -21,14 +21,18 @@ gh auth login   # 初回のみ
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.0   # 取得したバージョンに変更
+  --source-ref refs/tags/v0.3.1   # 取得したバージョンに変更
 ```
 
 この確認はコードの安全性を保証するものではありません。どこでどのコミットからビルドされたかを示すだけです。
 
 ## アップデート
 
-0.3.0 は、デーモンを最初に起動したときに履歴データベースをアップグレードします。その後は以前のバージョンで開けなくなります。実行中のタスクを終わらせてから、先にバックアップしてください。
+`nunchi --version` で今のバージョンを確認し、該当する手順に従ってください。どちらも最後は「新しいバージョンのインストール」です。
+
+### 0.2.0 以前からアップデートする場合
+
+0.3.0 以降は、デーモンを最初に起動したときに履歴データベースをアップグレードします。その後は 0.3.0 より前のバージョンで開けなくなります。実行中のタスクを終わらせてから、先にバックアップしてください。
 
 ```bash
 (
@@ -48,7 +52,7 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 )
 ```
 
-`backup ok` と表示されなければ、そこで止めてアップデートしないでください。既存のバックアップは上書きしません。`ledger-before-0.3.0.db` がすでにある場合は、そのまま残してください。0.3.0 を一度でも起動した後は、それが元に戻す唯一の手段です。新しく作るのは、0.3.0 をまだ起動していないときだけにしてください。その場合は以前のファイルを安全な場所へ移してから再実行します。
+`backup ok` と表示されなければ、そこで止めてアップデートしないでください。既存のバックアップは上書きしません。`ledger-before-0.3.0.db` がすでにある場合は、そのまま残してください。0.3.0 以降を一度でも起動した後は、それが元に戻す唯一の手段です。新しく作るのは、0.3.0 以降をまだ起動していないときだけにしてください。その場合は以前のファイルを安全な場所へ移してから再実行します。
 
 使っていたバージョンに戻すには、[リリースチェックリスト](release-checklist.md#예전-버전으로-되돌리기)（韓国語）に従ってください。書かれたとおりに進まない手順があれば、何も起動せず、同じ文書の[中止の手順](release-checklist.md#그만두기)に進んでください。要点は次のとおりです。
 
@@ -59,7 +63,19 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 バックアップ後の記録はすべて失われ、バックアップ時に未完了だった inbox タスクは再び引き渡されることがあります。
 
-デーモンを再起動すると実行中のタスクは失敗になります。ただし公式の Pickle と Duet の inbox にあるタスクは除きます。そのあとインストールコマンドをもう一度実行します。導入済みのバージョンが最新リリースより新しい場合は上書きせず通知します。あえてダウングレードするときは `NUNCHI_VERSION` を指定してください。ただし古いバージョンは新しいバージョンが書き込んだ履歴を開けないことがあります。更新後はターミナルで起動していたデーモン、サーバー、MCP クライアントを再起動してください。launchd の自動起動を使っている場合は、利用中の公式経路アシスタントをすべて並べて `nunchi service install <アシスタント一覧>` を再実行すると、新しいバージョンに切り替わります。
+### 0.3.0 からアップデートする場合
+
+履歴はすでに 0.3.1 が使う形式（台帳スキーマ 8）なので、バックアップは必須ではありません。上のバックアップコマンドは実行しないでください。この台帳は意図的に拒否されます。そのまま新しいバージョンをインストールしてください。
+
+元に戻すときは 0.3.0 をもう一度インストールし、アップデート後と同じ方法で再起動します。台帳はそのままにします。別のディレクトリにインストールしている場合は、ここでも `NUNCHI_INSTALL_DIR` でそのディレクトリを指定してください。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 sh
+```
+
+### 新しいバージョンのインストール
+
+インストールコマンドをもう一度実行します。デーモンを再起動すると実行中のタスクは失敗になるため、先に終わらせてください。ただし公式の Pickle と Duet の inbox にあるタスクは除きます。導入済みのバージョンが最新リリースより新しい場合は上書きせず通知します。あえてダウングレードするときは `NUNCHI_VERSION` を指定してください。ただし古いバージョンは新しいバージョンが書き込んだ履歴を開けないことがあります。更新後はターミナルで起動していたデーモン、サーバー、MCP クライアントを再起動してください。launchd の自動起動を使っている場合は、利用中の公式経路アシスタントをすべて並べて `nunchi service install <アシスタント一覧>` を再実行すると、新しいバージョンに切り替わります。
 
 ## アンインストール
 

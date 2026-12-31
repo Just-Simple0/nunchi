@@ -7,7 +7,7 @@
 ## 옵션
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 ## 확인되는 것과 안 되는 것
@@ -21,14 +21,18 @@ gh auth login   # 처음 한 번만
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.0   # 받은 버전으로 바꿔
+  --source-ref refs/tags/v0.3.1   # 받은 버전으로 바꿔
 ```
 
 이 확인도 코드가 안전하다는 뜻은 아니야. 어디서 어떤 커밋으로 빌드했는지만 알려 줘.
 
 ## 업데이트
 
-0.3.0은 데몬을 처음 켤 때 기록 데이터베이스를 올려서, 그 뒤에는 예전 버전으로 열 수 없어. 진행 중인 작업을 끝낸 다음 먼저 백업해:
+`nunchi --version`으로 지금 버전을 확인하고 해당하는 쪽을 따라 해. 두 쪽 모두 "새 버전 설치하기"로 끝나.
+
+### 0.2.0 이하에서 올릴 때
+
+0.3.0부터는 데몬을 처음 켤 때 기록 데이터베이스를 올려서, 그 뒤에는 0.3.0보다 예전 버전으로 열 수 없어. 진행 중인 작업을 끝낸 다음 먼저 백업해:
 
 ```bash
 (
@@ -48,7 +52,7 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 )
 ```
 
-`backup ok`가 나오지 않으면 멈추고 업데이트하지 마. 이미 있는 백업은 덮어쓰지 않아. `ledger-before-0.3.0.db`가 이미 있으면 그대로 둬. 0.3.0을 한 번이라도 켰다면 되돌릴 방법은 그 파일뿐이야. 새로 만드는 건 0.3.0을 아직 켜지 않았을 때만 해. 그때는 예전 파일을 안전한 곳으로 옮기고 다시 실행해.
+`backup ok`가 나오지 않으면 멈추고 업데이트하지 마. 이미 있는 백업은 덮어쓰지 않아. `ledger-before-0.3.0.db`가 이미 있으면 그대로 둬. 0.3.0 이상을 한 번이라도 켰다면 되돌릴 방법은 그 파일뿐이야. 새로 만드는 건 0.3.0 이상을 아직 켜지 않았을 때만 해. 그때는 예전 파일을 안전한 곳으로 옮기고 다시 실행해.
 
 쓰던 버전으로 되돌리려면 [배포 점검표](release-checklist.md#예전-버전으로-되돌리기)를 따라 해. 한 단계라도 적힌 대로 되지 않으면 아무것도 켜지 말고 거기 있는 [그만두기](release-checklist.md#그만두기)로 가. 줄이면 이래:
 
@@ -59,7 +63,19 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 백업 뒤에 기록한 것은 모두 사라지고, 백업할 때 끝나지 않았던 inbox 작업은 다시 넘어갈 수 있어.
 
-데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나. 공식 Pickle과 Duet inbox에 있는 작업은 예외야. 그다음 설치 명령을 다시 실행해. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
+### 0.3.0에서 올릴 때
+
+기록은 이미 0.3.1이 쓰는 형식(원장 스키마 8)이라 백업은 꼭 하지 않아도 돼. 위의 백업 명령은 실행하지 마. 이 원장은 일부러 거절해. 바로 새 버전을 설치해.
+
+되돌리려면 0.3.0을 다시 설치하고 업데이트한 뒤와 같은 방법으로 다시 시작해. 원장은 그대로 둬. 다른 폴더에 설치했다면 여기에도 `NUNCHI_INSTALL_DIR`로 그 폴더를 적어.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 sh
+```
+
+### 새 버전 설치하기
+
+설치 명령을 다시 실행해. 데몬을 다시 켜면 진행 중이던 작업은 실패로 끝나니 먼저 끝내 둬. 공식 Pickle과 Duet inbox에 있는 작업은 예외야. 설치된 버전이 최신 릴리스보다 새로우면 바꾸지 않고 알려 줘. 그래도 낮추려면 `NUNCHI_VERSION`에 버전을 적어. 다만 예전 버전은 새 버전이 쓰던 기록을 열지 못할 수 있어. 바꾼 다음 터미널에서 켠 데몬과 서버, MCP 클라이언트를 다시 시작해. 자동 실행을 쓴다면 공식 경로를 쓰는 비서를 모두 적어 `nunchi service install <비서들>`을 다시 실행해야 새 버전으로 바뀌어.
 
 ## 삭제
 

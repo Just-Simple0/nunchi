@@ -7,7 +7,7 @@ El comando básico de instalación está en el [README](../README.es.md#instalac
 ## Opciones
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 ## Qué verifica y qué no
@@ -21,14 +21,18 @@ gh auth login   # solo la primera vez
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.0   # cambia por la versión descargada
+  --source-ref refs/tags/v0.3.1   # cambia por la versión descargada
 ```
 
 Esta verificación no garantiza que el código sea seguro. Solo confirma dónde y desde qué commit se compiló el binario.
 
 ## Actualizar
 
-0.3.0 actualiza la base de datos del historial la primera vez que arranca su daemon, y a partir de entonces las versiones anteriores ya no pueden abrirla. Deja que terminen las tareas en curso y haz antes una copia de seguridad:
+Comprueba qué versión tienes con `nunchi --version` y sigue la parte que corresponda. Las dos terminan en "Instalar la versión nueva".
+
+### Si vienes de 0.2.0 o anterior
+
+Desde 0.3.0, la base de datos del historial se actualiza la primera vez que arranca el daemon, y a partir de entonces las versiones anteriores a 0.3.0 ya no pueden abrirla. Deja que terminen las tareas en curso y haz antes una copia de seguridad:
 
 ```bash
 (
@@ -48,7 +52,7 @@ Esta verificación no garantiza que el código sea seguro. Solo confirma dónde 
 )
 ```
 
-Si no aparece `backup ok`, detente y no actualices. Nunca sobrescribe una copia anterior. Si `ledger-before-0.3.0.db` ya existe, consérvalo: una vez que 0.3.0 ha arrancado, es tu única forma de volver atrás. Haz una copia nueva solo si 0.3.0 todavía no ha arrancado: mueve el archivo anterior a un lugar seguro y vuelve a ejecutar los comandos.
+Si no aparece `backup ok`, detente y no actualices. Nunca sobrescribe una copia anterior. Si `ledger-before-0.3.0.db` ya existe, consérvalo: una vez que 0.3.0 o una versión más nueva ha arrancado, es tu única forma de volver atrás. Haz una copia nueva solo si ni 0.3.0 ni una versión más nueva ha arrancado todavía: mueve el archivo anterior a un lugar seguro y vuelve a ejecutar los comandos.
 
 Para volver a la versión que tenías, sigue la [lista de publicación](release-checklist.md#예전-버전으로-되돌리기) (en coreano). Si un paso no sale como está escrito, no arranques nada y sigue allí la parte [para abandonar](release-checklist.md#그만두기). En resumen:
 
@@ -59,7 +63,19 @@ Para volver a la versión que tenías, sigue la [lista de publicación](release-
 
 Se pierde todo lo registrado después de la copia, y las tareas de inbox que estaban sin terminar pueden entregarse otra vez.
 
-Reiniciar el daemon hace fallar las tareas en curso, excepto las que están en los inboxes oficiales de Pickle y Duet. Después, ejecuta de nuevo el comando de instalación. Si tu versión instalada es más reciente que la última publicación, el script no la reemplaza y te avisa. Para bajar de versión de todos modos, define `NUNCHI_VERSION`. Ten en cuenta que una versión anterior puede no abrir el historial escrito por una más nueva. Tras actualizar, reinicia cualquier demonio, servidor o cliente MCP iniciado en terminal. Si usas inicio automático con launchd, vuelve a ejecutar `nunchi service install <asistentes>` con todos los asistentes que usan una ruta oficial para cambiar al nuevo binario.
+### Si vienes de 0.3.0
+
+Tu historial ya está en el formato que usa 0.3.1 (esquema 8 del registro), así que no hace falta una copia de seguridad. No ejecutes el comando de copia de arriba: rechaza este registro a propósito. Instala directamente la versión nueva.
+
+Para volver atrás, instala de nuevo 0.3.0 y reinicia igual que después de actualizar. Deja el registro donde está. Si instalaste en otra carpeta, indícala aquí también con `NUNCHI_INSTALL_DIR`.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 sh
+```
+
+### Instalar la versión nueva
+
+Ejecuta de nuevo el comando de instalación. Reiniciar el daemon hace fallar las tareas en curso, excepto las que están en los inboxes oficiales de Pickle y Duet, así que deja que terminen antes. Si tu versión instalada es más reciente que la última publicación, el script no la reemplaza y te avisa. Para bajar de versión de todos modos, define `NUNCHI_VERSION`. Ten en cuenta que una versión anterior puede no abrir el historial escrito por una más nueva. Tras actualizar, reinicia cualquier demonio, servidor o cliente MCP iniciado en terminal. Si usas inicio automático con launchd, vuelve a ejecutar `nunchi service install <asistentes>` con todos los asistentes que usan una ruta oficial para cambiar al nuevo binario.
 
 ## Desinstalar
 

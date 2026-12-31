@@ -7,7 +7,7 @@ The basic install command is in the [README](../README.md#install).
 ## Options
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 ## What this checks and what it doesn't
@@ -21,14 +21,18 @@ gh auth login   # first time only
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.0   # replace with the downloaded version
+  --source-ref refs/tags/v0.3.1   # replace with the downloaded version
 ```
 
 Attestation doesn't prove the code is safe. It only proves where and from which commit the binary was built.
 
 ## Updating
 
-0.3.0 upgrades the history database the first time its daemon starts, and older versions can't open it after that. Let tasks in progress finish, then back it up first:
+Check which version you have with `nunchi --version` and follow that part. Both end with "Installing the new version".
+
+### Coming from 0.2.0 or older
+
+0.3.0 and newer upgrade the history database the first time their daemon starts, and versions older than 0.3.0 can't open it after that. Let tasks in progress finish, then back it up first:
 
 ```bash
 (
@@ -48,7 +52,7 @@ Attestation doesn't prove the code is safe. It only proves where and from which 
 )
 ```
 
-If it does not print `backup ok`, stop and do not update. It never overwrites an earlier backup. If `ledger-before-0.3.0.db` is already there, keep it: once 0.3.0 has started, it is your only way back. Make a new one only while 0.3.0 has not been started yet: move the earlier file somewhere safe, then run the commands again.
+If it does not print `backup ok`, stop and do not update. It never overwrites an earlier backup. If `ledger-before-0.3.0.db` is already there, keep it: once 0.3.0 or newer has started, it is your only way back. Make a new one only while 0.3.0 or newer has not been started yet: move the earlier file somewhere safe, then run the commands again.
 
 To go back to the version you had, follow the [release checklist](release-checklist.md#예전-버전으로-되돌리기) (Korean). If a step does not go as written, start nothing and follow [giving up](release-checklist.md#그만두기) there. In short:
 
@@ -59,7 +63,19 @@ To go back to the version you had, follow the [release checklist](release-checkl
 
 Everything recorded after the backup is lost, and unfinished inbox tasks in it may be handed out again.
 
-Restarting the daemon fails tasks in progress, except those in the official Pickle and Duet inboxes. Then run the install command again. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
+### Coming from 0.3.0
+
+Your history is already in the format 0.3.1 uses (ledger schema 8), so no backup is required. Don't run the backup command above: it refuses this ledger by design. Go straight to installing the new version.
+
+To go back, install 0.3.0 again and restart the same way as after an update. Leave the ledger where it is. If you installed to a custom directory, set `NUNCHI_INSTALL_DIR` to it here too.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 sh
+```
+
+### Installing the new version
+
+Run the install command again. Restarting the daemon fails tasks in progress, except those in the official Pickle and Duet inboxes, so let them finish first. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
 
 ## Removing
 

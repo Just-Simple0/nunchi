@@ -7,7 +7,7 @@
 ## 选项
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 ## 校验范围与局限
@@ -21,14 +21,18 @@ gh auth login   # 仅首次需要
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.0   # 替换为实际下载的版本
+  --source-ref refs/tags/v0.3.1   # 替换为实际下载的版本
 ```
 
 这项验证不代表代码绝对安全，只说明二进制文件是在哪里、由哪个提交构建出来的。
 
 ## 更新
 
-0.3.0 会在守护进程首次启动时升级历史数据库，之后旧版本将无法再打开它。请先让进行中的任务完成，然后备份：
+先用 `nunchi --version` 查看当前版本，然后按对应的部分操作。两部分最后都要执行“安装新版本”。
+
+### 从 0.2.0 或更早版本更新
+
+0.3.0 及更新版本会在守护进程首次启动时升级历史数据库，之后早于 0.3.0 的版本将无法再打开它。请先让进行中的任务完成，然后备份：
 
 ```bash
 (
@@ -48,7 +52,7 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 )
 ```
 
-如果没有显示 `backup ok`，请到此为止，不要更新。该命令不会覆盖已有的备份。如果 `ledger-before-0.3.0.db` 已经存在，请保留它：0.3.0 一旦启动过，它就是唯一的回退途径。只有在 0.3.0 尚未启动过时才重新备份：先把之前的文件移到安全的地方，再重新运行命令。
+如果没有显示 `backup ok`，请到此为止，不要更新。该命令不会覆盖已有的备份。如果 `ledger-before-0.3.0.db` 已经存在，请保留它：0.3.0 或更新版本一旦启动过，它就是唯一的回退途径。只有在 0.3.0 及更新版本尚未启动过时才重新备份：先把之前的文件移到安全的地方，再重新运行命令。
 
 如需回到原来的版本，请按照[发布检查清单](release-checklist.md#예전-버전으로-되돌리기)（韩语）操作。如果某一步的结果与说明不符，不要启动任何程序，转到该文档的[放弃回退](release-checklist.md#그만두기)部分。简要步骤：
 
@@ -59,7 +63,19 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 备份之后的记录会全部丢失，备份时未完成的 inbox 任务可能会再次下发。
 
-重启守护进程会使进行中的任务失败，官方 Pickle 和 Duet inbox 中的任务除外。然后重新运行安装命令即可。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
+### 从 0.3.0 更新
+
+历史记录已经是 0.3.1 使用的格式（账本 schema 8），因此不需要备份。不要运行上面的备份命令：它会有意拒绝这个账本。直接安装新版本即可。
+
+如需回退，重新安装 0.3.0，并按更新后的同样方式重启。账本保持原样。如果安装在自定义目录，这里也要用 `NUNCHI_INSTALL_DIR` 指定该目录。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 sh
+```
+
+### 安装新版本
+
+重新运行安装命令即可。重启守护进程会使进行中的任务失败（官方 Pickle 和 Duet inbox 中的任务除外），请先让它们完成。如果已安装版本比最新发布更新，脚本会保留现有版本并提示。若执意降级，请设置 `NUNCHI_VERSION`。旧版本可能无法打开新版本写入的历史记录。更新后请重启在终端启动的守护进程、服务和 MCP 客户端；如果使用了 launchd 自动启动，需要把在用的官方通道助手全部写上，重新运行 `nunchi service install <助手列表>` 才会切换到新版本。
 
 ## 卸载
 
