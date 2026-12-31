@@ -33,6 +33,14 @@ use logs::Logs;
 /// Only ends a test that hangs.
 const LIMIT: Duration = Duration::from_secs(60);
 
+impl Logs {
+    async fn commit_error(&self) {
+        timeout(LIMIT, self.wait_for("ledger commit outcome unknown:"))
+            .await
+            .unwrap();
+    }
+}
+
 /// Called whenever an agent is asked whether it fetches its tasks, which the hub does once
 /// more after it has stored a task and before it sends it.
 type OnLook = Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>;
@@ -231,6 +239,13 @@ impl Daemon {
         })
         .await
         .unwrap()
+    }
+
+    fn fail_next_commit(&self) {
+        self.hub
+            .ledger
+            .report_commit_failure
+            .store(true, Ordering::SeqCst);
     }
 
     /// Another connection to the ledger.

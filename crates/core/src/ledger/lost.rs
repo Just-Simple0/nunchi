@@ -1,5 +1,4 @@
-//! What the ledger could not take from adapters: events, whose run must not go on without them,
-//! and failures of tasks that were never sent.
+//! Stops and steps the ledger could not confirm, lost adapter events, and unsent tasks.
 //!
 //! An adapter reports an event once. A lost one may have been the reason to stop, so its run
 //! never passes a reply on again. [`Ledger::recording`] notes it before it lets go of the

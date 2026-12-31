@@ -4,6 +4,21 @@ use std::sync::atomic::Ordering::SeqCst;
 const PUSH: Route = (Transport::Local, None);
 
 #[test]
+fn an_uncertain_rename_does_not_lose_an_active_run() {
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    begin_in(&ledger, "r");
+    let rename = RoomChange {
+        room_id: "r".into(),
+        name: Some("new".into()),
+        ..Default::default()
+    };
+    ledger.report_commit_failure.store(true, SeqCst);
+    let result = ledger.change_room(&rename, |_| true);
+    assert!(matches!(result, Err(Error::Commit(_))));
+    assert!(noted(&ledger).is_empty());
+}
+
+#[test]
 fn rolled_back_commit_leaves_no_phantom_task_and_the_connection_is_reusable() {
     let ledger = Ledger::open(Path::new(":memory:")).unwrap();
     let triggers = "CREATE TABLE bad(id TEXT REFERENCES tasks(id) DEFERRABLE INITIALLY DEFERRED);

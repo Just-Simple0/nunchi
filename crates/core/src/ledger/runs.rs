@@ -75,12 +75,16 @@ pub(super) fn is_active(conn: &Connection, room_id: &str) -> Result<bool> {
 }
 
 /// Ends the room's run, if one goes on.
-pub(super) fn end(conn: &Connection, room_id: &str, why: RunStop) -> Result<()> {
-    conn.execute(
-        "UPDATE runs SET stop = ?2 WHERE room_id = ?1 AND stop IS NULL",
-        params![room_id, why],
-    )?;
-    Ok(())
+pub(super) fn end(conn: &Connection, room_id: &str, why: RunStop) -> Result<Option<String>> {
+    let sql = "UPDATE runs SET stop = ?2 WHERE room_id = ?1 AND stop IS NULL RETURNING id";
+    Ok(conn
+        .query_row(sql, params![room_id, why], |row| row.get(0))
+        .optional()?)
+}
+
+// A failed rollback can leave the connection seeing its own uncommitted row.
+fn stored(conn: &Connection, id: &str) -> bool {
+    conn.is_autocommit() && matches!(load_task(conn, id), Ok(Some(_)))
 }
 
 /// Ends the run of a task whose new state leaves nothing to pass on. A task is the newest of
@@ -250,18 +254,22 @@ impl Ledger {
                 Err(err) => Err(err),
             }
         };
-        let made = match next()? {
+        match next()? {
             Ok((task, route)) => {
                 join(&tx, &task, run_id, step)?;
-                self.commit(tx, true, Some((&task.id, route)))?;
-                Some(task)
+                if let Err(err) = self.commit(tx, true, Some((&task.id, route))) {
+                    if !stored(&conn, &task.id) {
+                        self.lose(run_id);
+                    }
+                    return Err(err);
+                }
+                Ok(Some(task))
             }
             Err(why) => {
                 finish(tx, why)?;
-                None
+                Ok(None)
             }
-        };
-        Ok(made)
+        }
     }
 
     /// Ends the run unless it has ended, and returns its room. Once this has returned, no
@@ -281,7 +289,8 @@ impl Ledger {
             None => None,
         };
         let room = room.ok_or_else(|| Error::RunNotFound(run_id.to_owned()))?;
-        self.commit(tx, true, None)?;
+        self.commit(tx, true, None)
+            .inspect_err(|_| self.lose(run_id))?;
         Ok(room)
     }
 

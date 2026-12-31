@@ -120,13 +120,15 @@ impl Ledger {
         if room.relay != before && room.relay.automatic {
             check_registered(&room.relay.order, &[], &registered)?;
         }
-        if change.archived == Some(true) {
-            runs::end(&tx, &room.id, RunStop::Archived)?;
+        let ended = if change.archived == Some(true) {
+            runs::end(&tx, &room.id, RunStop::Archived)?
         } else if before.automatic && change.automatic == Some(false) {
-            runs::end(&tx, &room.id, RunStop::Switched)?;
+            runs::end(&tx, &room.id, RunStop::Switched)?
         } else if members_changed || room.relay != before {
-            runs::end(&tx, &room.id, RunStop::Changed)?;
-        }
+            runs::end(&tx, &room.id, RunStop::Changed)?
+        } else {
+            None
+        };
         if change.agents.is_some() || room.relay.order != before.order {
             tx.execute("DELETE FROM room_agents WHERE room_id = ?1", [&room.id])?;
             put_agents(&tx, &room)?;
@@ -143,7 +145,11 @@ impl Ledger {
             ],
         )?;
         room.run = runs::latest(&tx, &room.id)?;
-        self.commit(tx, true, None)?;
+        self.commit(tx, true, None).inspect_err(|_| {
+            if let Some(id) = ended {
+                self.lose(&id);
+            }
+        })?;
         Ok(room)
     }
 

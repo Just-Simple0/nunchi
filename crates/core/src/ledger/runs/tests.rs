@@ -9,6 +9,19 @@ use crate::room::{NewRoom, RoomChange, RoomQuery};
 
 const LOCAL: Route = (Transport::Local, None);
 
+#[test]
+fn an_uncommitted_or_unreadable_task_is_not_proof_of_delivery() {
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    let mut conn = ledger.lock();
+    let tx = conn.transaction().unwrap();
+    let id = crate::ledger::insert_task(&tx, "a", "x").unwrap().id;
+    let pending = stored(&tx, &id);
+    tx.commit().unwrap();
+    assert!(stored(&conn, &id));
+    let unreadable = stored(&Connection::open_in_memory().unwrap(), &id);
+    assert_eq!((pending, unreadable), (false, false));
+}
+
 /// A ledger whose room `r` has these agents and passes replies on in their order.
 fn automatic(agents: &[&str], hand_overs: u8) -> Ledger {
     prepared(
