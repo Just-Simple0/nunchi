@@ -196,6 +196,14 @@ impl Ledger {
             [run_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
+        // A stop decision is final, even if its COMMIT rolls back and a route is
+        // re-enabled. Note it before releasing the connection; end_lost preserves
+        // the specific reason if the stop did commit.
+        let finish = |tx: rusqlite::Transaction<'_>, why| {
+            end(&tx, &room_id, why)?;
+            self.commit(tx, true, None)
+                .inspect_err(|_| self.lose(run_id))
+        };
         let ended = if self.is_lost(&tx, run_id)? {
             Some(RunStop::Unknown)
         } else {
@@ -203,8 +211,7 @@ impl Ledger {
             (run.step >= run.hand_overs).then_some(RunStop::Done)
         };
         if let Some(why) = ended {
-            end(&tx, &room_id, why)?;
-            self.commit(tx, true, None)?;
+            finish(tx, why)?;
             return Ok(None);
         }
         let step = run.step + 1;
@@ -250,8 +257,7 @@ impl Ledger {
                 Some(task)
             }
             Err(why) => {
-                end(&tx, &room_id, why)?;
-                self.commit(tx, true, None)?;
+                finish(tx, why)?;
                 None
             }
         };

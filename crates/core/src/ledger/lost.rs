@@ -67,6 +67,20 @@ fn is_open(conn: &Connection, task_id: &str) -> bool {
 }
 
 impl Ledger {
+    /// Keep the SQLite error intact for callers with their own retry protocol.
+    pub(super) fn commit_transaction(&self, tx: rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+        #[cfg(test)]
+        let fail = self
+            .report_commit_failure
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        tx.commit()?;
+        #[cfg(test)]
+        if fail {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(())
+    }
+
     /// The transaction borrows the locked connection. Record an undelivered push before
     /// another caller can see its row. For an inbox, the row itself is the delivery.
     pub(super) fn commit(
@@ -75,18 +89,7 @@ impl Ledger {
         changed: bool,
         made: Option<(&str, super::Route)>,
     ) -> Result<()> {
-        #[cfg(test)]
-        let fail = self
-            .report_commit_failure
-            .swap(false, std::sync::atomic::Ordering::SeqCst);
-        let result = tx.commit();
-        #[cfg(test)]
-        let result = if fail {
-            result.and(Err(rusqlite::Error::InvalidQuery))
-        } else {
-            result
-        };
-        result.map_err(|err| {
+        self.commit_transaction(tx).map_err(|err| {
             if !changed {
                 return Error::Ledger(err);
             }

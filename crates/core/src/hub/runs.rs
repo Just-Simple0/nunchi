@@ -54,8 +54,8 @@ impl Hub {
                     Ok(Ok(())) => continue,
                     Ok(Err(Error::ShuttingDown)) => return,
                     Ok(Err(err @ Error::Commit(_))) => {
-                        // Re-read the ledger, never replay the send. A stored step belongs
-                        // to its inbox or to unsent-task recovery; a rollback is still due.
+                        // Only a rolled-back new step is still due. A stop decision is
+                        // already recorded or noted as lost, never reconsidered here.
                         committing.failed(&err);
                         retry_at.insert(id, Instant::now() + RETRY);
                         continue;
