@@ -150,7 +150,7 @@ Las peticiones están desactivadas hasta que las actives para cada asistente en 
 - Una petición entregada no se puede retirar, y el asistente que la pidió, y su empresa, pueden leer la respuesta antes que tú.
 - nunchi no envía ninguna notificación. Si el asistente no te avisa, verás la petición la próxima vez que abras el panel.
 
-El 31 de diciembre de 2026 probamos la versión 0.3.0 con cuentas reales. Pickle y Duet hicieron una petición cada uno a Dots. El propietario de la cuenta entregó ambas desde el panel y cada asistente leyó la respuesta de Dots a su petición. Aún no hemos probado con cuentas reales la entrega a otros destinatarios.
+El 31 de diciembre de 2026 probamos la versión 0.3.0 con cuentas reales. Pickle y Duet hicieron una petición cada uno a Dots. El propietario de la cuenta entregó ambas desde el panel y cada asistente leyó la respuesta de Dots a su petición. Aún no hemos probado con cuentas reales la entrega a otros destinatarios. En otra prueba del mismo día, Duet avisó al propietario de que su petición esperaba a que la entregara en el panel. Solo lo probamos una vez, así que no cuentes con que siempre avise.
 
 ## Inicio automático al iniciar sesión
 Registra el demonio y los servidores de rutas oficiales como LaunchAgents de macOS. Prepara primero cada asistente y crea `config.toml`; luego detén cualquier demonio o servidor abierto en terminal. Incluye solo los asistentes con ruta oficial; Muse corre dentro del demonio y no hace falta listarlo.

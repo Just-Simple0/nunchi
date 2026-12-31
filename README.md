@@ -150,7 +150,7 @@ Requests are off until you turn them on for each assistant in the dashboard. Bef
 - A delivered request can't be recalled, and the assistant that asked, and its company, can read the answer before you do.
 - nunchi sends no notification. If the assistant doesn't tell you, you'll see the request the next time you open the dashboard.
 
-On December 31, 2026, we tested 0.3.0 with real accounts. Pickle and Duet each filed one request for Dots. The owner delivered both requests in the dashboard, and each assistant read Dots' reply to its request. We haven't tested other recipients with real accounts yet.
+On December 31, 2026, we tested 0.3.0 with real accounts. Pickle and Duet each filed one request for Dots. The owner delivered both requests in the dashboard, and each assistant read Dots' reply to its request. We haven't tested other recipients with real accounts yet. In a separate check that day, Duet told the owner that its request was waiting for them to deliver it in the dashboard. We tried this once, so don't rely on it.
 
 ## Start at login
 Register the daemon and official-route servers as macOS LaunchAgents. Prepare each assistant and write `config.toml` first, then stop any daemon or servers running in a terminal. List only the assistants using official routes; Muse runs inside the daemon so leave it out.
