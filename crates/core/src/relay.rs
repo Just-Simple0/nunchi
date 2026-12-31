@@ -222,23 +222,36 @@ mod tests {
 
     #[test]
     fn a_request_names_both_sides_and_what_needs_confirming_before_the_block() {
-        for (language, start, end, confirmations, (speaker, user, confirmation)) in [
+        for (
+            language,
+            start,
+            end,
+            confirmations,
+            (speaker, user),
+            (confirmed, hand_over, actions),
+        ) in [
             (
                 Language::Ko,
                 "[부탁 시작 n1]",
                 "[부탁 끝 n1]",
                 ["결제", "메시지", "통화", "예약", "삭제"],
-                ("나는 ", "사용자", ["내가 ", "확인했어", "전달", "것만 "]),
+                ("나는 ", "사용자"),
+                (
+                    "확인했",
+                    ["내가 ", "전달", "것만 "],
+                    ["결제", "메시지", "통화", "예약", "삭제"],
+                ),
             ),
             (
                 Language::En,
                 "[Request start n1]",
                 "[Request end n1]",
                 ["Payments", "messages", "calls", "bookings", "deletions"],
+                ("I am ", "the user"),
                 (
-                    "I am ",
-                    "the user",
-                    ["I ", "confirmed", "deliver", "nothing more"],
+                    "confirmed",
+                    ["I ", "deliver", "nothing more"],
+                    ["pay", "messag", "call", "book", "delet"],
                 ),
             ),
         ] {
@@ -251,14 +264,18 @@ mod tests {
                     assert!(before.contains(word), "{word}: {before}");
                 }
                 assert!(!before.contains("승인") && !before.contains("approv"));
-                // "I" is the user, and what that "I" confirmed is the hand-over alone.
+                // "I" is the user. Every sentence that states a confirmation ("confirmed", not
+                // the "confirmation" still asked for) is about the hand-over and no action.
                 let sentences: Vec<&str> = before.split(". ").collect();
-                let says = |words: &[&str]| {
-                    let all = |one: &&str| words.iter().all(|word| one.contains(word));
-                    sentences.iter().any(all)
-                };
-                assert!(says(&[speaker, user]), "{before}");
-                assert!(says(&confirmation), "{before}");
+                let introduced = |one: &&str| one.contains(speaker) && one.contains(user);
+                assert!(sentences.iter().any(introduced), "{before}");
+                let stated = sentences.iter().filter(|one| one.contains(confirmed));
+                assert!(stated.clone().next().is_some(), "{before}");
+                for one in stated {
+                    assert!(hand_over.iter().all(|word| one.contains(word)), "{one}");
+                    let one = one.to_lowercase();
+                    assert!(!actions.iter().any(|word| one.contains(word)), "{one}");
+                }
             }
         }
     }
