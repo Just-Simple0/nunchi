@@ -173,6 +173,8 @@ async fn a_request_is_filed_followed_and_answered_without_waking_its_requester()
         let row = client.agent_requests(Default::default()).await.unwrap();
         let row = &row.page.requests[0];
         assert_eq!((&*row.requester, &*row.text), ("alpha", TEXT));
+        let next = filed["next"].as_str().unwrap();
+        assert!(!next.trim().is_empty(), "{filed}");
         assert_eq!(
             filed,
             json!({
@@ -181,7 +183,7 @@ async fn a_request_is_filed_followed_and_answered_without_waking_its_requester()
                 "state": "pending",
                 "created_at": row.created_ms,
                 "expires_at": row.expires_ms,
-                "next": filed["next"].as_str().unwrap(),
+                "next": next,
             })
         );
         let path = format!("{REQUESTS}/{}", row.id);

@@ -155,7 +155,7 @@ class Template {
 const box = (value) => Object.assign(new Element("input"), { value, checked: false });
 
 /** A chat page with the script running in it. A room has a box for each agent in `room`. */
-function page(lang = "ko", overview = false, { loaded = true, room, passing = false, arrived = false, hidden = false, section = "chat", initial = "" } = {}) {
+function page(lang = "ko", { loaded = true, room, passing = false, arrived = false, hidden = false, initial = "" } = {}) {
   const button = new Element("button", { type: "submit" });
   const result = new Element("div", { id: "send-result" });
   const prompt = new Element("textarea", { id: "prompt" });
@@ -175,10 +175,8 @@ function page(lang = "ko", overview = false, { loaded = true, room, passing = fa
   prompt.form = composer;
   const live = new Element("div", { id: "live", "data-poll": "", "data-read": "" });
   live.innerHTML = initial;
-  if (overview) live.setAttribute("data-overview", "");
   const connection = new Element("div", { id: "connection" });
   const body = new Element("body", {}, connection, live, composer);
-  body.dataset.section = section;
   if (passing) {
     // The page that passes a reply on arrives with its question.
     body.append(
@@ -307,30 +305,28 @@ test("focus reveals a room in the scrolling list without moving other links", ()
 });
 
 test("the first poll and later polls ignore only clock labels, not instants or other content", () => {
-  for (const section of ["requests", "chat", "tasks", "approvals"]) {
-    const markup = (left, ago, expiry = 4200000, at = 1000, text = "waiting") =>
-      `<time data-remaining="${expiry}">${left}</time><p>${text}</p><time data-ms="${at}">${ago}</time>`;
-    const ui = page("en", false, { section, initial: markup("2 min left", "Just now") });
-    const swap = (serverResponse) => {
-      const detail = {
-        requestConfig: { elt: ui.live }, target: ui.live, shouldSwap: true, serverResponse,
-      };
-      ui.emit("htmx:beforeSwap", { detail });
-      return detail.shouldSwap;
+  const markup = (left, ago, expiry = 4200000, at = 1000, text = "waiting") =>
+    `<time data-remaining="${expiry}">${left}</time><p>${text}</p><time data-ms="${at}">${ago}</time>`;
+  const ui = page("en", { initial: markup("2 min left", "Just now") });
+  const swap = (serverResponse) => {
+    const detail = {
+      requestConfig: { elt: ui.live }, target: ui.live, shouldSwap: true, serverResponse,
     };
-    assert.equal(swap(markup("1 min left", "1 min ago")), false);
-    assert.equal(swap(markup("1 min left", "1 min ago", 4200001)), true);
-    assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001)), false);
-    assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001, 1001)), true);
-    assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001, 1001, "changed")), true);
-    assert.equal(swap('<time data-elapsed="1000"></time>'), true);
-    assert.equal(swap('<time data-elapsed="2000"></time>'), true);
-  }
+    ui.emit("htmx:beforeSwap", { detail });
+    return detail.shouldSwap;
+  };
+  assert.equal(swap(markup("1 min left", "1 min ago")), false);
+  assert.equal(swap(markup("1 min left", "1 min ago", 4200001)), true);
+  assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001)), false);
+  assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001, 1001)), true);
+  assert.equal(swap(markup("Less than 1 min left", "2 min ago", 4200001, 1001, "changed")), true);
+  assert.equal(swap('<time data-elapsed="1000"></time>'), true);
+  assert.equal(swap('<time data-elapsed="2000"></time>'), true);
 });
 
 test("waiting requests count down locally without swapping the preview or changing its state", () => {
   for (const lang of ["ko", "en"]) {
-    const ui = page(lang, false, { section: "requests" });
+    const ui = page(lang);
     const time = new Element("time", { "data-remaining": "4200000" });
     const markup = '<time data-remaining="4200000"></time>';
     const swap = (serverResponse) => {
@@ -362,7 +358,7 @@ test("waiting requests count down locally without swapping the preview or changi
 
 test("elapsed labels age locally without replacing an unchanged fragment", () => {
   for (const lang of ["ko", "en"]) {
-    const ui = page(lang, true);
+    const ui = page(lang);
     const time = new Element("time", { "data-elapsed": "1000" });
     const markup = '<time data-elapsed="1000"></time>';
     const swap = () => {
@@ -590,7 +586,7 @@ test("the results of the others stay when the daemon answers again", () => {
 });
 
 test("passing on, a press counts a second after the question was painted", () => {
-  const ui = page("ko", false, { passing: true });
+  const ui = page("ko", { passing: true });
   const form = ui.document.getElementById("pass-send");
   const button = form.querySelector("button");
   const passed = ui.document.getElementById("pass-result");
@@ -700,7 +696,7 @@ function picking(agents, chosen, lang) {
 
 /** A room's page: a box for each of `agents`, with a draft and `wanted` ticked by the reader. */
 function ticking(agents, wanted, lang) {
-  const ui = page(lang, false, { room: agents });
+  const ui = page(lang, { room: agents });
   const group = ui.document.getElementById("agents");
   /** New markup, in which no box is ever ticked. */
   const fill = (now) => group.replaceChildren(...now.map(box));
@@ -781,7 +777,7 @@ test("the page script asks for the picker's refreshes, and only while the page i
 });
 
 test("without htmx the timer does nothing", () => {
-  const ui = page("ko", false, { loaded: false });
+  const ui = page("ko", { loaded: false });
   ui.composer.append(new Picker("echo"));
   for (const tick of ui.intervals) tick();
   assert.deepEqual(ui.triggered, []);
@@ -1084,7 +1080,7 @@ test("pressing again before the acknowledgement went leaves the first send asked
 
 test("a page that arrives with its answer acknowledges it once somebody looks", () => {
   for (const hidden of [false, true]) {
-    const ui = page("ko", false, { arrived: true, hidden });
+    const ui = page("ko", { arrived: true, hidden });
     const seen = () => ui.triggered.filter(([, name]) => name === "nunchi-seen").length;
     assert.equal(seen(), hidden ? 0 : 1);
     ui.document.hidden = false;
