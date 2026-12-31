@@ -603,6 +603,21 @@ async fn a_run_that_lost_an_event_never_goes_on_and_others_do() {
 const SETTLING: &str = "storing that a run stopped or a task was not sent";
 
 #[tokio::test]
+async fn a_panic_settling_one_run_does_not_stop_the_others() {
+    let mut daemon = start().await;
+    let first = daemon.begin("r", ["a", "b"]).await;
+    let _sent = daemon.arrival().await;
+    let logs = Logs::start();
+    daemon.hub.ledger.panic_on_next_settlement();
+    daemon.hub.ledger.lose(&first.id);
+    timeout(LIMIT, logs.wait_for(SETTLING)).await.unwrap();
+    daemon.complete_another_run().await;
+    assert_eq!(daemon.ended("r").await, RunStop::Unknown);
+    assert_eq!(daemon.count().await, 5);
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_stop_that_cannot_be_stored_is_tried_again_without_any_news() {
     let mut daemon = start().await;
     daemon.begin("r", ["a", "b"]).await;

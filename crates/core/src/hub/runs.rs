@@ -60,12 +60,18 @@ impl Hub {
                 self.ledger.lose(&id);
             }
             if settle_at.is_none_or(|at| at <= Instant::now()) {
-                settle_at = match self.settle_lost().await {
-                    Ok(()) => {
+                let hub = Arc::clone(&self);
+                let settled = tokio::spawn(async move { hub.settle_lost().await });
+                settle_at = match settled.await {
+                    Ok(Ok(())) => {
                         settling.worked();
                         None
                     }
-                    Err(Error::ShuttingDown) => return,
+                    Ok(Err(Error::ShuttingDown)) => return,
+                    Ok(Err(err)) => {
+                        settling.failed(&err);
+                        Some(Instant::now() + RETRY)
+                    }
                     Err(err) => {
                         settling.failed(&err);
                         Some(Instant::now() + RETRY)
