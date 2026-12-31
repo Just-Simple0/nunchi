@@ -397,6 +397,14 @@ async fn clients_see_six_closed_tools_and_plain_errors() {
             ]
         );
 
+        // An unfinished request is named by each of its states, with the tool that reads it.
+        let tools = reply["result"]["tools"].as_array().unwrap();
+        let filing = tools.iter().find(|tool| tool["name"] == "request_task");
+        let description = filing.unwrap()["description"].as_str().unwrap();
+        for name in ["pending", "submitted", "working", "get_request"] {
+            assert!(description.contains(name), "{name}: {description}");
+        }
+
         let offline = p.tool("list_tasks", json!({})).await.unwrap_err();
         assert!(!offline.contains("/missing"));
         for (name, arguments) in [

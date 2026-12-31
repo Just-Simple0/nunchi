@@ -218,7 +218,7 @@ curl -sS -H "Authorization: Bearer $HUB_API_TOKEN" "$NUNCHI_INBOX/v1/requests/<�
 | 422 | `invalid_recipient` | 나 자신이거나 등록되지 않은 비서야 |
 | 429 | `too_many_open` | 이미 3건이 대기 중이야 |
 | 429 | `daily_limit` | 24시간에 10건을 남겼어 |
-| 503 | `daemon_unavailable` | 데몬이 쓸 만한 답을 못 줬어. 저장됐을 수 있으니 같은 키로 다시 보내 |
+| 503 | `daemon_unavailable` | 데몬이 쓸 만한 답을 못 줬어. 남기던 중이면 저장됐을 수 있으니 같은 키로 다시 보내. 목록이나 하나를 조회하던 중이면 나중에 다시 조회해. `message`도 둘이 달라 |
 
 인증 실패와 분당 한도(401·421·429), 408, 동시 처리 초과(503)는 다른 경로처럼 `error` 없이 와.
 

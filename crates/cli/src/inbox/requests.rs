@@ -107,11 +107,17 @@ impl Refused {
         }
     }
 
-    fn unavailable() -> Self {
+    /// Only filing can leave something behind, so only its message speaks of what may be stored.
+    fn unavailable(filing: bool) -> Self {
+        let message = if filing {
+            "nunchi gave no usable answer, so a request you were filing may or may not be stored; try again later with the same idempotency_key"
+        } else {
+            "nunchi gave no usable answer; try again later"
+        };
         Self::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "daemon_unavailable",
-            "nunchi gave no usable answer, so a request you were filing may or may not be stored; try again later with the same idempotency_key",
+            message,
         )
     }
 
@@ -191,6 +197,7 @@ impl From<Refusal> for Refused {
 impl Inbox {
     /// Runs one operation on the requests of the agent whose token this server checks.
     pub(super) async fn request(&self, action: RequestAction) -> Result<Answer, Refused> {
+        let filing = matches!(action, RequestAction::File { .. });
         let by_id = matches!(action, RequestAction::Get(_));
         let listing = matches!(action, RequestAction::List);
         let (outcome, recipients) = tokio::join!(self.call(Action::Request(action)), async {
@@ -204,7 +211,7 @@ impl Inbox {
             Some(Outcome::Request(RequestOutcome::Request(view))) => Ok(Answer::One(view.into())),
             Some(Outcome::Request(RequestOutcome::List(page))) => recipients
                 .map(|recipients| Answer::All(Overview::new(page, recipients)))
-                .ok_or_else(Refused::unavailable),
+                .ok_or_else(|| Refused::unavailable(filing)),
             Some(Outcome::Request(RequestOutcome::Refused(refusal))) => Err(refusal.into()),
             // A malformed id, which no request can have.
             Some(Outcome::Missing) if by_id => Err(Refusal::Missing.into()),
@@ -220,7 +227,7 @@ impl Inbox {
                 | Outcome::Conflict
                 | Outcome::TooLarge
                 | Outcome::InvalidKey,
-            ) => Err(Refused::unavailable()),
+            ) => Err(Refused::unavailable(filing)),
         }
     }
 
