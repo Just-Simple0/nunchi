@@ -97,6 +97,8 @@ pub enum Error {
     DaemonRunning,
     #[error("ledger: {0}")]
     Ledger(rusqlite::Error),
+    #[error("{COMMIT_PREFIX}{0}; check the recorded state before trying again")]
+    Commit(rusqlite::Error),
     #[error("io: {0}")]
     Io(std::io::Error),
     /// The daemon socket could not be opened, so nothing was sent.
@@ -142,14 +144,17 @@ impl From<std::io::Error> for Error {
 }
 
 const ROUTE_DISABLED_PREFIX: &str = "route disabled: ";
+const COMMIT_PREFIX: &str = "ledger commit outcome unknown: ";
 
 impl Error {
-    /// Whether a request may have reached the daemon although no complete reply came back, so a
-    /// submitted task has to be looked for before it is sent again.
+    /// Whether the daemon may have stored a change despite the error.
     ///
     /// Only the errors that certainly recorded nothing are named, so a new kind of error
     /// counts as unknown until someone shows otherwise.
     pub fn is_outcome_unknown(&self) -> bool {
+        if let Self::Remote(message) = self {
+            return message.starts_with(COMMIT_PREFIX);
+        }
         !matches!(
             self,
             Self::DaemonUnavailable(_)
@@ -157,7 +162,6 @@ impl Error {
                 | Self::RequestTooLarge(_)
                 | Self::VersionMismatch { .. }
                 | Self::DaemonOutdated
-                | Self::Remote(_)
         )
     }
 
@@ -188,6 +192,7 @@ mod tests {
         assert!(Error::Io(std::io::Error::other("cut")).is_outcome_unknown());
         assert!(!Error::Connect(std::io::Error::other("denied")).is_outcome_unknown());
         assert!(!Error::Remote("unknown agent `a`".into()).is_outcome_unknown());
+        assert!(!Error::Remote(format!("ledger: {COMMIT_PREFIX}x")).is_outcome_unknown());
     }
 
     #[test]

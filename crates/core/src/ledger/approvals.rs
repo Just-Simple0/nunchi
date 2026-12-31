@@ -22,7 +22,7 @@ impl Ledger {
 
     pub fn approvals_matching(&self, query: &ApprovalQuery) -> Result<Vec<Approval>> {
         let (sql, args) = matching(query);
-        let conn = self.lock();
+        let conn = self.standalone()?;
         let mut stmt = conn.prepare(&sql)?;
         let approvals = stmt
             .query_map(params_from_iter(args), approval_from_row)?

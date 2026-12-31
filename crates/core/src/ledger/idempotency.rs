@@ -76,6 +76,6 @@ impl Ledger {
         prompt: &str,
         options: AskOptions<'_>,
     ) -> Result<Option<Task>> {
-        find(&self.lock(), agent, prompt, options)
+        find(&*self.standalone()?, agent, prompt, options)
     }
 }

@@ -83,7 +83,10 @@ impl BlockSignal<'_> {
 
     pub fn fallback(&self, ledger: &Ledger, agent: &str, transport: Transport) -> PendingBlock {
         // BEGIN IMMEDIATE can fail even when the previous version is readable.
-        match stored_route(&ledger.lock(), agent, transport) {
+        match ledger
+            .standalone()
+            .and_then(|conn| stored_route(&conn, agent, transport))
+        {
             Ok(row) => self.resolve(row),
             Err(err) => {
                 tracing::error!(%agent, %transport, %err, "could not read previous route version");
@@ -139,7 +142,7 @@ impl Ledger {
         agent: &str,
         transport: Transport,
     ) -> Result<Option<PendingBlock>> {
-        stored_block(&self.lock(), agent, transport)
+        stored_block(&*self.standalone()?, agent, transport)
     }
 
     pub fn disable_route(&self, agent: &str, transport: Transport, reason: &str) -> Result<()> {
@@ -182,7 +185,8 @@ impl Ledger {
         transport: Transport,
         (disk_ms, confirmed_ms): (i64, i64),
     ) -> Result<bool> {
-        enable_row(&self.lock(), (agent, transport), (disk_ms, confirmed_ms))
+        let conn = self.standalone()?;
+        enable_row(&conn, (agent, transport), (disk_ms, confirmed_ms))
     }
 
     /// Re-enable only the exact persisted block reviewed by the person.
@@ -203,7 +207,7 @@ impl Ledger {
             return Ok(false);
         }
         let updated = enable_row(&tx, (agent, transport), (changed_ms, changed_ms))?;
-        tx.commit()?;
+        self.commit(tx, updated, None)?;
         Ok(updated)
     }
 }

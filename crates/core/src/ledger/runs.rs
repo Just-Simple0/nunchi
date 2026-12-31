@@ -75,12 +75,16 @@ pub(super) fn is_active(conn: &Connection, room_id: &str) -> Result<bool> {
 }
 
 /// Ends the room's run, if one goes on.
-pub(super) fn end(conn: &Connection, room_id: &str, why: RunStop) -> Result<()> {
-    conn.execute(
-        "UPDATE runs SET stop = ?2 WHERE room_id = ?1 AND stop IS NULL",
-        params![room_id, why],
-    )?;
-    Ok(())
+pub(super) fn end(conn: &Connection, room_id: &str, why: RunStop) -> Result<Option<String>> {
+    let sql = "UPDATE runs SET stop = ?2 WHERE room_id = ?1 AND stop IS NULL RETURNING id";
+    Ok(conn
+        .query_row(sql, params![room_id, why], |row| row.get(0))
+        .optional()?)
+}
+
+// A failed rollback can leave the connection seeing its own uncommitted row.
+fn stored(conn: &Connection, id: &str) -> bool {
+    conn.is_autocommit() && matches!(load_task(conn, id), Ok(Some(_)))
 }
 
 /// Ends the run of a task whose new state leaves nothing to pass on. A task is the newest of
@@ -140,7 +144,7 @@ impl Ledger {
     /// The runs that go on and whose newest task is completed. One that lost an event is only
     /// ended.
     pub(crate) fn due_runs(&self) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.standalone()?;
         let due = conn
             .prepare_cached(
                 "SELECT id FROM runs WHERE stop IS NULL AND ?1 = (
@@ -170,8 +174,8 @@ impl Ledger {
     }
 
     /// Passes the newest reply of a run on, or ends the run and records why it cannot. Does
-    /// nothing when the run has ended or its newest task has no reply yet. An error leaves
-    /// everything as it was. `routes` has the next receiver unless the daemon does not know
+    /// nothing when the run has ended or its newest task has no reply yet.
+    /// `routes` has the next receiver unless the daemon does not know
     /// it, and `off` knows the route blocks the ledger does not.
     pub(crate) fn hand_over(
         &self,
@@ -196,6 +200,14 @@ impl Ledger {
             [run_id],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
+        // A stop decision is final, even if its COMMIT rolls back and a route is
+        // re-enabled. Note it before releasing the connection; end_lost preserves
+        // the specific reason if the stop did commit.
+        let finish = |tx: rusqlite::Transaction<'_>, why| {
+            end(&tx, &room_id, why)?;
+            self.commit(tx, true, None)
+                .inspect_err(|_| self.lose(run_id))
+        };
         let ended = if self.is_lost(&tx, run_id)? {
             Some(RunStop::Unknown)
         } else {
@@ -203,8 +215,7 @@ impl Ledger {
             (run.step >= run.hand_overs).then_some(RunStop::Done)
         };
         if let Some(why) = ended {
-            end(&tx, &room_id, why)?;
-            tx.commit()?;
+            finish(tx, why)?;
             return Ok(None);
         }
         let step = run.step + 1;
@@ -213,7 +224,7 @@ impl Ledger {
             author: &last.agent,
             reply,
         };
-        let next = || -> Result<std::result::Result<Task, RunStop>> {
+        let next = || -> Result<std::result::Result<(Task, Route), RunStop>> {
             let room = rooms::load(&tx, &room_id)?;
             let Some((agent, &route)) = room
                 .as_ref()
@@ -237,24 +248,28 @@ impl Ledger {
             };
             // Both of these are found before anything is stored.
             match create(&tx, agent, route, &text, options) {
-                Ok(task) => Ok(Ok(task)),
+                Ok(task) => Ok(Ok((task, route))),
                 Err(Error::RouteDisabled { .. }) => Ok(Err(RunStop::RouteOff)),
                 Err(Error::TaskTooLong { .. }) => Ok(Err(RunStop::TooLong)),
                 Err(err) => Err(err),
             }
         };
-        let made = match next()? {
-            Ok(task) => {
+        match next()? {
+            Ok((task, route)) => {
                 join(&tx, &task, run_id, step)?;
-                Some(task)
+                if let Err(err) = self.commit(tx, true, Some((&task.id, route))) {
+                    if !stored(&conn, &task.id) {
+                        self.lose(run_id);
+                    }
+                    return Err(err);
+                }
+                Ok(Some(task))
             }
             Err(why) => {
-                end(&tx, &room_id, why)?;
-                None
+                finish(tx, why)?;
+                Ok(None)
             }
-        };
-        tx.commit()?;
-        Ok(made)
+        }
     }
 
     /// Ends the run unless it has ended, and returns its room. Once this has returned, no
@@ -274,13 +289,14 @@ impl Ledger {
             None => None,
         };
         let room = room.ok_or_else(|| Error::RunNotFound(run_id.to_owned()))?;
-        tx.commit()?;
+        self.commit(tx, true, None)
+            .inspect_err(|_| self.lose(run_id))?;
         Ok(room)
     }
 
     /// What was going on when the daemon stopped is not taken up again.
     pub(super) fn end_interrupted_runs(&self) -> Result<()> {
-        self.lock().execute(
+        self.standalone()?.execute(
             "UPDATE runs SET stop = ?1 WHERE stop IS NULL",
             [RunStop::Restarted],
         )?;

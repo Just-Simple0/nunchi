@@ -1,5 +1,4 @@
-//! What the ledger could not take from adapters: events, whose run must not go on without them,
-//! and failures of tasks that were never sent.
+//! Stops and steps the ledger could not confirm, lost adapter events, and unsent tasks.
 //!
 //! An adapter reports an event once. A lost one may have been the reason to stop, so its run
 //! never passes a reply on again. [`Ledger::recording`] notes it before it lets go of the
@@ -14,11 +13,10 @@
 //! too late to matter, or ends a run that could have gone on. Two clones of a sink have no
 //! order between them, so either one may count as the first.
 //!
-//! The inbox needs none of this, as it never records an approval or a choice. If a request
-//! cannot be stored, all of it is rolled back and its agent gets an error and can repeat it
-//! with the same key. If an expiry cannot be stored, the state and the deadline stay, and the
-//! next request or sweep does it again, before anything else in the same transaction. Either
-//! way no reply was stored, so there is nothing to pass on.
+//! The inbox never records an approval or a choice. A failure before COMMIT rolls back
+//! the whole request. A COMMIT error may leave a stored reply, so the ledger decides
+//! what to pass on. The agent can repeat a keyed request with the same key. An expiry
+//! that was not stored keeps its deadline and is retried by the next request or sweep.
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -62,12 +60,54 @@ impl Lost {
 /// Whether an event of this task can still change something: after its end they are only
 /// logged. When in doubt, it can.
 fn is_open(conn: &Connection, task_id: &str) -> bool {
-    load_task(conn, task_id).map_or(true, |task| {
-        task.is_some_and(|task| !task.state.is_terminal())
-    })
+    !conn.is_autocommit()
+        || load_task(conn, task_id).map_or(true, |task| {
+            task.is_some_and(|task| !task.state.is_terminal())
+        })
 }
 
 impl Ledger {
+    /// Keep the SQLite error intact for callers with their own retry protocol.
+    pub(super) fn commit_transaction(&self, tx: rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+        #[cfg(test)]
+        let fail = self
+            .report_commit_failure
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        tx.commit()?;
+        #[cfg(test)]
+        if fail {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        Ok(())
+    }
+
+    /// The transaction borrows the locked connection. Record an undelivered push before
+    /// another caller can see its row. For an inbox, the row itself is the delivery.
+    pub(super) fn commit(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        changed: bool,
+        made: Option<(&str, super::Route)>,
+    ) -> Result<()> {
+        self.commit_transaction(tx).map_err(|err| {
+            if !changed {
+                return Error::Ledger(err);
+            }
+            if let Some((id, (_, None))) = made {
+                #[cfg(test)]
+                assert!(matches!(
+                    self.conn.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                self.lost.note(
+                    id,
+                    Some("not sent: could not confirm the ledger commit".into()),
+                );
+            }
+            Error::Commit(err)
+        })
+    }
+
     /// From here on the run with this id, or the run of the task with this id, makes no
     /// further task. [`Ledger::settle_lost`] stores that.
     pub(crate) fn lose(&self, id: &str) {
@@ -105,7 +145,7 @@ impl Ledger {
     /// Fails a task that certainly was not sent. If that cannot be stored,
     /// [`Ledger::settle_lost`] tries again. One that its agent has fetched meanwhile is left to
     /// the rules of the inbox.
-    pub(crate) fn fail_unsent(&self, task_id: &str, reason: &str) -> Result<()> {
+    pub(crate) fn fail_unsent(&self, task_id: &str, reason: &str) -> Result<bool> {
         self.recording(task_id, Some(reason), |tx| {
             if let Some(task) = load_task(tx, task_id)?
                 && task.state == TaskState::Submitted
@@ -113,8 +153,9 @@ impl Ledger {
             {
                 let failure = ProviderEvent::Failed(reason.to_owned());
                 Self::append(tx, task, &failure, now_ms())?;
+                return Ok(true);
             }
-            Ok(())
+            Ok(false)
         })
     }
 
@@ -142,8 +183,8 @@ impl Ledger {
         for (id, unsent) in noted {
             let failed = unsent
                 .as_ref()
-                .map_or(Ok(()), |why| self.fail_unsent(&id, why));
-            stored |= unsent.is_some() && failed.is_ok();
+                .map_or(Ok(false), |why| self.fail_unsent(&id, why));
+            stored |= matches!(failed, Ok(true));
             // Also when the failure was not stored: the run must not wait for that.
             let ended = self.end_lost(&id);
             stored |= matches!(ended, Ok(true));
@@ -169,11 +210,15 @@ impl Ledger {
     }
 
     fn end_lost(&self, id: &str) -> Result<bool> {
-        let ended = self.lock().execute(
+        // Even a zero-row update must not clear a note based on an uncommitted stop.
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ended = tx.execute(
             "UPDATE runs SET stop = ?2 WHERE stop IS NULL
                  AND id IN (?1, (SELECT run_id FROM tasks WHERE id = ?1))",
             params![id, RunStop::Unknown],
         )?;
+        tx.commit()?;
         Ok(ended > 0)
     }
 }

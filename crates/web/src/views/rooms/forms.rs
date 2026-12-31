@@ -24,6 +24,14 @@ use crate::{App, Lang};
 /// Why a room was not saved.
 pub(super) fn not_saved(lang: Lang, err: Error) -> Html {
     let original = lang.t("오류 내용 (원문)", "Error (original)");
+    if err.is_outcome_unknown() {
+        return html! {
+            div class="notice error" role="alert" {
+                p { (lang.bound("저장했는지 확인하지 못했어. 다시 눌러도 방이 두 개가 되지는 않아.", "Could not confirm whether the change was saved. Pressing the button again won't make a second room.")) }
+                (recorded(original, &err.to_string()))
+            }
+        };
+    }
     if let Error::Remote(message) = &err {
         return html! {
             div class="notice error" role="alert" {
@@ -34,14 +42,6 @@ pub(super) fn not_saved(lang: Lang, err: Error) -> Html {
                         (recorded(original, message))
                     }
                 }
-            }
-        };
-    }
-    if err.is_outcome_unknown() {
-        return html! {
-            div class="notice error" role="alert" {
-                p { (lang.bound("저장했는지 확인하지 못했어. 다시 눌러도 방이 두 개가 되지는 않아.", "Could not confirm whether the change was saved. Pressing the button again won't make a second room.")) }
-                (recorded(original, &err.to_string()))
             }
         };
     }

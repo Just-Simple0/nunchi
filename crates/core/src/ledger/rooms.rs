@@ -66,7 +66,7 @@ impl Ledger {
             params![room.id, room.name, room.created_ms],
         )?;
         put_agents(&tx, &room)?;
-        tx.commit()?;
+        self.commit(tx, true, None)?;
         Ok(room)
     }
 
@@ -120,13 +120,15 @@ impl Ledger {
         if room.relay != before && room.relay.automatic {
             check_registered(&room.relay.order, &[], &registered)?;
         }
-        if change.archived == Some(true) {
-            runs::end(&tx, &room.id, RunStop::Archived)?;
+        let ended = if change.archived == Some(true) {
+            runs::end(&tx, &room.id, RunStop::Archived)?
         } else if before.automatic && change.automatic == Some(false) {
-            runs::end(&tx, &room.id, RunStop::Switched)?;
+            runs::end(&tx, &room.id, RunStop::Switched)?
         } else if members_changed || room.relay != before {
-            runs::end(&tx, &room.id, RunStop::Changed)?;
-        }
+            runs::end(&tx, &room.id, RunStop::Changed)?
+        } else {
+            None
+        };
         if change.agents.is_some() || room.relay.order != before.order {
             tx.execute("DELETE FROM room_agents WHERE room_id = ?1", [&room.id])?;
             put_agents(&tx, &room)?;
@@ -143,12 +145,16 @@ impl Ledger {
             ],
         )?;
         room.run = runs::latest(&tx, &room.id)?;
-        tx.commit()?;
+        self.commit(tx, true, None).inspect_err(|_| {
+            if let Some(id) = ended {
+                self.lose(&id);
+            }
+        })?;
         Ok(room)
     }
 
     pub(crate) fn rooms(&self, query: &RoomQuery) -> Result<RoomPage> {
-        let conn = self.lock();
+        let conn = self.standalone()?;
         if let Some(id) = &query.room_id {
             let rooms = load_with_run(&conn, id)?.into_iter().collect();
             return Ok(RoomPage { rooms, next: None });

@@ -236,8 +236,9 @@ const EXISTING_NOTE: &str = "this call sent nothing new: an earlier call with th
 const MAYBE_SUBMITTED_NOTE: &str = "note: the task may have been submitted; check get_history before \
      sending it again, and set idempotency_key next time so a retry is safe.";
 
-const RETRY_WITH_KEY_NOTE: &str = "note: the task may have been submitted; send it again with the \
-     same idempotency_key and prompt to get that task instead of a second one.";
+const RETRY_WITH_KEY_NOTE: &str = "note: the task may have been submitted; check get_history first, \
+     then send it again with the same idempotency_key and prompt. If the task failed as \
+     `not sent`, use a new key.";
 
 /// An I/O or protocol failure can happen after the request reached the daemon, so the
 /// caller must check before resending.
@@ -362,6 +363,7 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::RunNotFound(_)
         | Error::IdempotencyKeyReused { .. }
         | Error::Ledger(_)
+        | Error::Commit(_)
         | Error::Io(_)
         | Error::Connect(_)
         | Error::Config(_) => format!("nunchi error:\n{}", fence.wrap(&err.to_string())),
@@ -418,15 +420,21 @@ mod tests {
     }
 
     #[test]
-    fn ask_failure_warns_of_a_possible_submission_only_after_io_or_protocol_errors() {
+    fn ask_failure_warns_only_when_submission_is_uncertain() {
         let fence = Fence::new().unwrap();
         let io = Error::Io(std::io::Error::other("broken pipe"));
-        for err in [io, Error::Protocol("truncated reply".into())] {
+        let commit = Error::Remote("ledger commit outcome unknown: full".into());
+        for err in [io, Error::Protocol("truncated reply".into()), commit] {
             for (keyed, expected) in [(false, MAYBE_SUBMITTED_NOTE), (true, RETRY_WITH_KEY_NOTE)] {
                 let text = ask_failed(&err, &fence, keyed);
                 let (fenced, note) = text.rsplit_once('\n').unwrap();
                 assert!(fenced.ends_with(&fence.wrap(&err.to_string())), "{text}");
                 assert_eq!(note, expected);
+                if keyed {
+                    assert!(note.contains("get_history"));
+                    assert!(note.contains("same idempotency_key and prompt"));
+                    assert!(note.contains("`not sent`, use a new key"));
+                }
             }
         }
         for err in [

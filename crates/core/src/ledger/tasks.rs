@@ -45,7 +45,7 @@ impl Ledger {
         // One row past the page tells whether an older page exists.
         args.push((i64::from(limit) + 1).into());
 
-        let conn = self.lock();
+        let conn = self.standalone()?;
         let mut stmt = conn.prepare(&sql)?;
         let mut tasks = stmt
             .query_map(params_from_iter(args.iter()), |row| {

@@ -45,6 +45,11 @@ impl Hub {
                 match handed.await {
                     Ok(Ok(())) => continue,
                     Ok(Err(Error::ShuttingDown)) => return,
+                    Ok(Err(err @ Error::Commit(_))) => {
+                        // The ledger already decided whether the run can continue.
+                        tracing::error!(run = %id, %err, "could not confirm hand-over; not retrying");
+                        continue;
+                    }
                     Ok(Err(err)) => {
                         tracing::error!(run = %id, %err, "could not pass a reply on; stopping the run");
                     }

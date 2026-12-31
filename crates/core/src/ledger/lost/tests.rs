@@ -10,6 +10,8 @@ use crate::relay::Language;
 use crate::room::{NewRoom, RoomChange, RoomQuery};
 use crate::run::{Run, StartRun};
 
+mod commit;
+
 const POLICY: Policy = Policy {
     max_claims: 3,
     lease_secs: 600,
@@ -34,6 +36,11 @@ fn begin(path: &Path) -> (Ledger, Connection, Task) {
 
 /// Such a run in a new room.
 fn begin_in(ledger: &Ledger, room: &str) -> Task {
+    automatic_room(ledger, room);
+    ask(ledger, room).unwrap()
+}
+
+fn automatic_room(ledger: &Ledger, room: &str) {
     let order = vec!["a".to_owned(), "b".to_owned()];
     let new = NewRoom {
         id: room.into(),
@@ -48,7 +55,6 @@ fn begin_in(ledger: &Ledger, room: &str) -> Task {
         ..Default::default()
     };
     ledger.change_room(&on, |_| true).unwrap();
-    ask(ledger, room).unwrap()
 }
 
 fn ask(ledger: &Ledger, room: &str) -> Result<Task> {

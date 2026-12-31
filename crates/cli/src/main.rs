@@ -421,8 +421,8 @@ fn ask_failed(err: nunchi_core::Error, keyed: bool) -> anyhow::Error {
         return err;
     }
     err.context(if keyed {
-        "the task may have been submitted; ask again with the same --idempotency-key and prompt to \
-         get that task instead of a second one"
+        "the task may have been submitted; check `nunchi history` first, then ask again with the \
+         same --idempotency-key and prompt. If the task failed as `not sent`, use a new key"
     } else {
         "the task may have been submitted; check `nunchi history` before asking again \
          (next time, --idempotency-key makes asking again safe)"

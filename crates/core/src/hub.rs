@@ -370,11 +370,17 @@ impl Hub {
         self.ledger
             .blocking(move |ledger| {
                 let _admission = admission;
-                let (result, updated) = ledger.inbox(&agent, policy, action)?;
-                if updated {
+                // A failed claim or reply may have committed. Replaying its receipt
+                // changes nothing, so wake waiters now. The relay never calls inbox.
+                let wake_on_error = matches!(action, Action::Claim(_) | Action::Reply { .. });
+                let result = ledger.inbox(&agent, policy, action);
+                if result
+                    .as_ref()
+                    .map_or(wake_on_error, |(_, updated)| *updated)
+                {
                     notify(&changed);
                 }
-                Ok(result)
+                result.map(|(outcome, _)| outcome)
             })
             .await
     }

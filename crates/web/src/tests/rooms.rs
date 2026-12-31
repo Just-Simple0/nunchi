@@ -209,6 +209,25 @@ async fn submitting_the_form_for_a_new_room_twice_makes_one_room() {
 }
 
 #[tokio::test]
+async fn uncertain_room_commit_does_not_claim_a_refusal() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("commit.sock");
+    super::harness::answering(
+        &socket,
+        "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"ledger commit outcome unknown: full\"}}\n",
+    );
+    let web = Web::with_language(socket, Some(Lang::En), None).await;
+    web.log_in().await;
+    let fields = [("id", "new"), ("name", "typed"), ("agent", "helper")];
+    let response = post(&web, "/room/new", &fields).await;
+    assert_eq!(response.status(), 422);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("Could not confirm whether the change was saved"));
+    assert!(!body.contains("The daemon refused"));
+    assert!(body.contains(r#"value="typed" required"#));
+}
+
+#[tokio::test]
 async fn a_refused_form_says_why_and_keeps_what_was_typed() {
     let (mut daemon, web) = start(Lang::En).await;
     daemon.room("trip", "Busan trip", &["helper"]).await;

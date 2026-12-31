@@ -60,7 +60,7 @@ impl Ledger {
         }
         .run(agent, action)?;
         let changed = expired || tx.total_changes() != before;
-        tx.commit()?;
+        self.commit_transaction(tx)?;
         Ok((result, changed))
     }
 

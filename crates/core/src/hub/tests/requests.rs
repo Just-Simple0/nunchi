@@ -95,11 +95,15 @@ struct Rig {
 }
 impl Rig {
     async fn new() -> Self {
+        Self::with_recipient(None).await
+    }
+
+    async fn with_recipient(policy: Option<Policy>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = crate::ledger_path(dir.path());
         let hub = Hub::new(
             Ledger::open(&path).unwrap(),
-            vec![agent("a", Some(POLICY)), agent("b", None)],
+            vec![agent("a", Some(POLICY)), agent("b", policy)],
         )
         .unwrap();
         hub.set_requester("a".into(), true).await.unwrap();
