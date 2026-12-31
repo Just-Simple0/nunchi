@@ -123,7 +123,9 @@ claude mcp add --scope user nunchi -- /path/to/nunchi mcp
 nunchi web
 ```
 
-命令会输出一个一次性登录地址，在这台 Mac 的浏览器中打开即可。控制台提供聊天、任务列表、审批箱和搜索功能。详见 [web.md](docs/web.md)。界面会根据浏览器语言显示韩语或英语，也可以用 `nunchi web --lang ko` 或 `nunchi web --lang en` 指定。
+命令会显示一次性登录地址，并在这台 Mac 的默认浏览器中打开控制台。登录后，地址就用过了。要换浏览器，请按 `Ctrl-C` 停止服务，运行 `nunchi web --no-open`，再用想要的浏览器打开新地址。通过 SSH 连接时不会自动打开浏览器。如果浏览器没有打开，请在 10 分钟内在这台 Mac 上手动打开终端显示的地址。
+
+控制台提供聊天、任务列表、审批箱和搜索功能。详见 [web.md](docs/web.md)。界面会根据浏览器语言显示韩语或英语，也可以用 `nunchi web --lang ko` 或 `nunchi web --lang en` 指定。
 
 0.2.0 新增（引号内为英文界面上的标签）：
 

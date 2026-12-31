@@ -10,29 +10,34 @@ function say(which) {
 const STORED = "nunchi-base";
 
 async function logIn(code) {
-  const response = await fetch("/login", { method: "POST", body: code });
-  if (!response.ok) {
-    say("spent");
-    return;
+  if (code) {
+    const response = await fetch("/login", { method: "POST", body: code });
+    if (response.ok) {
+      const base = await response.text();
+      localStorage.setItem(STORED, base);
+      location.replace(base + "/chat");
+      return;
+    }
   }
-  const base = await response.text();
-  localStorage.setItem(STORED, base);
-  location.replace(base + "/chat");
-}
 
-async function resume(base) {
-  const response = await fetch(base + "/part/agents");
-  // 503 and 504 mean logged in while the daemon is off or not answering.
-  if (response.ok || [503, 504].includes(response.status)) location.replace(base + "/chat");
+  // The automatically opened tab may already have used this address.
+  const base = localStorage.getItem(STORED);
+  if (base) {
+    const response = await fetch(base + "/part/agents");
+    // 503 and 504 mean logged in while the daemon is off or not answering.
+    if (response.ok || [503, 504].includes(response.status)) {
+      location.replace(base + "/chat");
+      return;
+    }
+  }
+  if (code) say("spent");
 }
 
 function start() {
   const code = location.hash.slice(1);
   // The code must not stay in the address bar or the browser history.
   history.replaceState(null, "", location.pathname);
-  const base = localStorage.getItem(STORED);
-  const task = code ? logIn(code) : base ? resume(base) : null;
-  task?.catch(() => say("unreachable"));
+  logIn(code).catch(() => say("unreachable"));
 }
 
 addEventListener("hashchange", start);
