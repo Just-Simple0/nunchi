@@ -1,7 +1,40 @@
 use super::*;
+use crate::ledger::rollback::Refuse;
 use std::sync::atomic::Ordering::SeqCst;
 
 const PUSH: Route = (Transport::Local, None);
+
+#[test]
+fn a_second_rollback_failure_keeps_the_stop_until_it_commits() {
+    static FAULT: Refuse = Refuse::once_then(2);
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    begin_in(&ledger, "r");
+    let id = run(&ledger).id;
+    FAULT.install(&ledger);
+    let stop = ledger.stop_run(&id, RunStop::Pressed);
+    assert!(matches!(stop, Err(Error::Commit(_))));
+    assert!(matches!(
+        ledger.settle_lost(),
+        (false, Err(Error::Ledger(_)))
+    ));
+    assert!(FAULT.exhausted());
+    assert_eq!(noted(&ledger), [id]);
+    assert!(matches!(ledger.settle_lost(), (true, Ok(()))));
+    assert!(noted(&ledger).is_empty());
+    assert_eq!(run(&ledger).stop, Some(RunStop::Unknown));
+}
+
+#[test]
+fn an_uncommitted_terminal_event_cannot_hide_a_loss() {
+    static FAULT: Refuse = Refuse::once_then(1);
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    let task = begin_in(&ledger, "r");
+    FAULT.install(&ledger);
+    let failed = ledger.record(&task.id, &ProviderEvent::Failed("stop".into()));
+    assert!(matches!(failed, Err(Error::Ledger(_))));
+    assert!(FAULT.exhausted());
+    assert_eq!(noted(&ledger), [task.id]);
+}
 
 #[test]
 fn an_uncertain_rename_does_not_lose_an_active_run() {

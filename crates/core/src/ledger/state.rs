@@ -8,7 +8,7 @@ use crate::Result;
 impl Ledger {
     pub fn provider_state(&self, agent: &str, key: &str) -> Result<Option<String>> {
         Ok(self
-            .lock()
+            .standalone()?
             .query_row(
                 "SELECT value FROM provider_state WHERE agent = ?1 AND key = ?2",
                 params![agent, key],
@@ -18,7 +18,7 @@ impl Ledger {
     }
 
     pub fn set_provider_state(&self, agent: &str, key: &str, value: &str) -> Result<()> {
-        put(&self.lock(), agent, key, value)
+        put(&*self.standalone()?, agent, key, value)
     }
 }
 

@@ -28,6 +28,7 @@ use crate::run::{Run, StartRun};
 mod commit;
 mod logs;
 mod recovery;
+mod rollback;
 use logs::Logs;
 
 /// Only ends a test that hangs.

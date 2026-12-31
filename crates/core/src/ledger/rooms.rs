@@ -154,7 +154,7 @@ impl Ledger {
     }
 
     pub(crate) fn rooms(&self, query: &RoomQuery) -> Result<RoomPage> {
-        let conn = self.lock();
+        let conn = self.standalone()?;
         if let Some(id) = &query.room_id {
             let rooms = load_with_run(&conn, id)?.into_iter().collect();
             return Ok(RoomPage { rooms, next: None });

@@ -12,6 +12,8 @@ mod migration_tests;
 pub mod overview;
 mod requests;
 pub(crate) use requests::Requests;
+#[cfg(test)]
+pub(crate) mod rollback;
 mod rooms;
 mod routes;
 pub(crate) use routes::{BlockSignal, Markers, PendingBlock, display_text};
@@ -22,6 +24,7 @@ mod tasks;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -133,11 +136,12 @@ pub(crate) type Route = (Transport, Option<crate::inbox::Policy>);
 
 pub struct Ledger {
     conn: Mutex<Connection>,
+    rollback_failed: AtomicBool,
     pickup_limits: BTreeMap<String, u32>,
     pub(crate) markers: Markers,
     lost: lost::Lost,
     #[cfg(test)]
-    pub(crate) report_commit_failure: std::sync::atomic::AtomicBool,
+    pub(crate) report_commit_failure: AtomicBool,
     /// Read-locked by every [`Ledger::blocking`] call until it ends.
     calls: Arc<RwLock<()>>,
 }
@@ -153,6 +157,7 @@ impl Ledger {
         migrate(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            rollback_failed: AtomicBool::new(false),
             pickup_limits: BTreeMap::new(),
             markers: Markers::beside(path),
             lost: lost::Lost::default(),
@@ -276,7 +281,7 @@ impl Ledger {
     }
 
     pub fn task(&self, id: &str) -> Result<Option<Task>> {
-        load_current(&self.lock(), id)
+        load_current(&*self.standalone()?, id)
     }
 
     /// Runs `call` on the blocking pool so SQLite never stalls the async runtime.
@@ -308,7 +313,7 @@ impl Ledger {
         // First, so that the failures below are not taken for the reason.
         self.end_interrupted_runs()?;
         let ids = {
-            let conn = self.lock();
+            let conn = self.standalone()?;
             let mut stmt = conn.prepare(
                 "SELECT id FROM tasks WHERE state NOT IN (?1, ?2)
                 AND NOT EXISTS (SELECT 1 FROM inbox WHERE task_id=tasks.id)",
@@ -369,7 +374,7 @@ impl Ledger {
         sql.push_str(" ORDER BY e.seq DESC LIMIT ?");
         args.push(i64::from(query.limit.clamp(1, 1000)).into());
 
-        let conn = self.lock();
+        let conn = self.standalone()?;
         let mut stmt = conn.prepare(&sql)?;
         let mut remaining = crate::MAX_REPLY_BYTES;
         let mut events = Vec::new();
@@ -385,11 +390,33 @@ impl Ledger {
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
-        // A panic mid-transaction rolls the transaction back when it drops,
-        // so a poisoned connection is still consistent.
-        self.conn
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        // BEGIN itself fails if the previous transaction is still open.
+        self.lock_with_status().0
+    }
+
+    /// Operations without their own BEGIN must not use an uncommitted view.
+    fn standalone(&self) -> Result<MutexGuard<'_, Connection>> {
+        let (conn, recovered) = self.lock_with_status();
+        recovered?;
+        Ok(conn)
+    }
+
+    fn lock_with_status(&self) -> (MutexGuard<'_, Connection>, rusqlite::Result<()>) {
+        let conn = self.conn.lock().unwrap_or_else(|err| err.into_inner());
+        // No transaction spans guards. Drop may have tried and failed to roll back.
+        let recovered = if conn.is_autocommit() {
+            Ok(())
+        } else {
+            conn.execute_batch("ROLLBACK")
+        };
+        if let Err(err) = &recovered {
+            if !self.rollback_failed.swap(true, Ordering::SeqCst) {
+                tracing::error!(%err, "could not roll back the previous ledger transaction");
+            }
+        } else {
+            self.rollback_failed.store(false, Ordering::SeqCst);
+        }
+        (conn, recovered)
     }
 }
 

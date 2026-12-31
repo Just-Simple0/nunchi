@@ -60,9 +60,10 @@ impl Lost {
 /// Whether an event of this task can still change something: after its end they are only
 /// logged. When in doubt, it can.
 fn is_open(conn: &Connection, task_id: &str) -> bool {
-    load_task(conn, task_id).map_or(true, |task| {
-        task.is_some_and(|task| !task.state.is_terminal())
-    })
+    !conn.is_autocommit()
+        || load_task(conn, task_id).map_or(true, |task| {
+            task.is_some_and(|task| !task.state.is_terminal())
+        })
 }
 
 impl Ledger {
@@ -209,11 +210,15 @@ impl Ledger {
     }
 
     fn end_lost(&self, id: &str) -> Result<bool> {
-        let ended = self.lock().execute(
+        // Even a zero-row update must not clear a note based on an uncommitted stop.
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ended = tx.execute(
             "UPDATE runs SET stop = ?2 WHERE stop IS NULL
                  AND id IN (?1, (SELECT run_id FROM tasks WHERE id = ?1))",
             params![id, RunStop::Unknown],
         )?;
+        tx.commit()?;
         Ok(ended > 0)
     }
 }

@@ -144,7 +144,7 @@ impl Ledger {
     /// The runs that go on and whose newest task is completed. One that lost an event is only
     /// ended.
     pub(crate) fn due_runs(&self) -> Result<Vec<String>> {
-        let conn = self.lock();
+        let conn = self.standalone()?;
         let due = conn
             .prepare_cached(
                 "SELECT id FROM runs WHERE stop IS NULL AND ?1 = (
@@ -296,7 +296,7 @@ impl Ledger {
 
     /// What was going on when the daemon stopped is not taken up again.
     pub(super) fn end_interrupted_runs(&self) -> Result<()> {
-        self.lock().execute(
+        self.standalone()?.execute(
             "UPDATE runs SET stop = ?1 WHERE stop IS NULL",
             [RunStop::Restarted],
         )?;
