@@ -13,6 +13,7 @@ use super::rooms::{post, start};
 use super::several::only_the_script_says_it_was_seen;
 use crate::Lang;
 use crate::send::{MAX_PROMPT_CHARS, lock};
+use crate::views::MAX_PASS_FORM_BYTES;
 
 type Fields = Vec<(String, String)>;
 
@@ -660,7 +661,10 @@ async fn passing_on_needs_the_session_the_origin_and_the_token() {
             .header(header::ORIGIN, &web.url)
             .form(fields)
     };
-    let huge = vec![("note".to_owned(), "a".repeat(4 << 20))];
+    let huge = vec![(
+        "note".to_owned(),
+        "a".repeat(MAX_PASS_FORM_BYTES + 1 - "note=".len()),
+    )];
     for (request, status) in [
         (bare().header(header::ORIGIN, &web.url), 401),
         (bare().header(header::COOKIE, web.cookie()), 403),

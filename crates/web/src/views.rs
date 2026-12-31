@@ -33,6 +33,8 @@ use crate::{App, Lang, guard};
 pub(crate) use composer::{
     check_the_list, full, none_sent, question, results, said, send_failed, sent, way_back,
 };
+#[cfg(test)]
+pub(crate) use pass::MAX_PASS_FORM_BYTES;
 pub(crate) use rooms::run::offer_stop;
 
 /// Room for a name and ten agents, also where both are far too long.

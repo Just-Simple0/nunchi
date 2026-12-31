@@ -23,7 +23,7 @@ use crate::send::{
 use crate::{App, Lang};
 
 /// Room for a note and a text of `MAX_PROMPT_CHARS` each, whatever they are written in.
-pub(super) const MAX_PASS_FORM_BYTES: usize = 3 << 20;
+pub(crate) const MAX_PASS_FORM_BYTES: usize = 3 << 20;
 /// How long the menu may take on a page that says what was sent. The sends had their time
 /// before it, and what came of them must still reach the browser.
 const MENU_WITHIN: Duration = Duration::from_secs(3);

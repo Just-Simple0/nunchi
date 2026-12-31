@@ -14,6 +14,9 @@ pub struct Logs {
     lines: Arc<Mutex<Vec<String>>>,
     logged: Arc<Notify>,
     _guard: DefaultGuard,
+    // While only one subscriber exists, a thread without one can disable a log line
+    // for every thread. Tests on other threads would then hide lines from this one.
+    _second: tracing::Dispatch,
 }
 
 struct Collector(Arc<Mutex<Vec<String>>>, Arc<Notify>);
@@ -23,10 +26,12 @@ impl Logs {
     pub fn start() -> Self {
         let (lines, logged) = (Arc::default(), Arc::default());
         let collector = Collector(Arc::clone(&lines), Arc::clone(&logged));
+        let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         Self {
             lines,
             logged,
             _guard: tracing::subscriber::set_default(collector),
+            _second: second,
         }
     }
 
