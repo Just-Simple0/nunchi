@@ -238,7 +238,7 @@ mod tests {
                 ("나는 ", "사용자"),
                 (
                     "확인했",
-                    ["내가 ", "전달", "것만 "],
+                    ["내가 ", "전달", "것만 ", "확인했어"],
                     ["결제", "메시지", "통화", "예약", "삭제"],
                 ),
             ),
@@ -250,7 +250,7 @@ mod tests {
                 ("I am ", "the user"),
                 (
                     "confirmed",
-                    ["I ", "deliver", "nothing more"],
+                    ["I ", "confirmed", "deliver", "nothing more"],
                     ["pay", "messag", "call", "book", "delet"],
                 ),
             ),
