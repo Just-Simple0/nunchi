@@ -141,10 +141,7 @@ async fn concurrent_bind_keeps_winner_reachable() {
     };
     let (a, b) = tokio::join!(bind(), bind());
     let server = match (a.unwrap(), b.unwrap()) {
-        (Ok(server), Err(Error::Config(message))) | (Err(Error::Config(message)), Ok(server)) => {
-            assert_eq!(message, "a daemon is already running");
-            server
-        }
+        (Ok(server), Err(Error::DaemonRunning)) | (Err(Error::DaemonRunning), Ok(server)) => server,
         _ => panic!("expected a single lock owner"),
     };
     let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();

@@ -87,8 +87,14 @@ pub enum Error {
     RunActive,
     #[error("run `{0}` not found")]
     RunNotFound(String),
-    #[error("nunchi daemon is not running at {0} (start it with `nunchi daemon`)")]
+    #[error(
+        "nunchi daemon is not running at {0} (start it with `nunchi daemon`; if you installed \
+         the services, check them with `nunchi service status`)"
+    )]
     DaemonUnavailable(String),
+    /// Another daemon holds this home's lock.
+    #[error("a daemon is already running for this home")]
+    DaemonRunning,
     #[error("ledger: {0}")]
     Ledger(rusqlite::Error),
     #[error("io: {0}")]

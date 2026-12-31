@@ -36,7 +36,10 @@ const UNLOAD_LIMIT: Duration = Duration::from_secs(60);
 #[derive(clap::Subcommand)]
 pub(super) enum Command {
     /// Install or update the daemon and the named agents' servers
-    Install { agents: Vec<String> },
+    Install {
+        /// Agents whose servers to run; name every one that is already installed
+        agents: Vec<String>,
+    },
     /// Show whether each installed job is loaded and answering
     Status,
     /// Stop and remove every job of this home (interactive only)

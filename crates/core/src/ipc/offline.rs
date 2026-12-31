@@ -145,7 +145,7 @@ mod tests {
                     runtime().block_on(async {
                         loop {
                             match Server::bind(&socket).await {
-                                Err(Error::Config(text)) if text.contains("already running") => {}
+                                Err(Error::DaemonRunning) => {}
                                 started => break started.map(|_server| socket.exists()),
                             }
                         }

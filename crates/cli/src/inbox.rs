@@ -54,6 +54,7 @@ const KEY_REUSED: &str = "the reply was not recorded: this idempotency_key was a
 pub(super) enum Command {
     /// Store a new bearer token in Keychain and print it once
     Token {
+        /// The inbox agent's name in config.toml
         agent: String,
         /// Replace the existing token
         #[arg(long)]
@@ -64,6 +65,7 @@ pub(super) enum Command {
     },
     /// Serve one agent's inbox on 127.0.0.1
     Serve {
+        /// The inbox agent's name in config.toml
         agent: String,
         /// Run as a launchd job: adopt its socket and log to a file
         #[arg(long, hide = true)]

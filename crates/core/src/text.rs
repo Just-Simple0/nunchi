@@ -27,7 +27,7 @@ pub(crate) fn is_hidden_in_name(ch: char) -> bool {
 
 /// Unicode's Default_Ignorable_Code_Point plus the annotation marks U+FFF9..FFFB. U+FE0F
 /// stays: emoji need it to render.
-fn is_invisible(ch: char) -> bool {
+pub fn is_invisible(ch: char) -> bool {
     matches!(
         ch,
         '\u{00AD}'

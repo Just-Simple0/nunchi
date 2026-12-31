@@ -6,7 +6,7 @@ mod service;
 #[cfg(test)]
 mod testing;
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::ExitCode;
@@ -21,6 +21,7 @@ use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, MAX_WAIT, STOP_LIMIT, Server};
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{HistoryQuery, Task, TaskState};
+use nunchi_core::text::is_invisible;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
 
@@ -40,14 +41,59 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Run the hub daemon in the foreground
-    Daemon {
-        /// Run as a launchd job: log to a file
-        #[arg(long, hide = true)]
-        launchd: bool,
+    /// Send a task to an agent. With --wait, exits like `wait`
+    Ask {
+        /// The agent's name, as `nunchi agents` lists it
+        agent: String,
+        /// The text of the task
+        prompt: String,
+        /// Wait for the task to finish before returning
+        #[arg(long)]
+        wait: bool,
+        /// Seconds to wait with --wait
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        /// Your own name for this one request: 1 to 128 ASCII characters without spaces, no
+        /// secrets. Asking the same agent again with the same key and prompt returns the task it
+        /// already made, also a failed one, and sends nothing. The same key with another prompt
+        /// is an error; use a new key to run a task again
+        #[arg(long, value_name = "KEY")]
+        idempotency_key: Option<String>,
     },
-    /// Serve the MCP tools over stdio
-    Mcp,
+    /// Wait for a task to finish. Exits 0 if it completed, 1 if it failed, 3 if it is still
+    /// unfinished when the time runs out
+    Wait {
+        /// The task's id, as `ask` printed it
+        task_id: String,
+        /// Seconds to wait before reporting the current state
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+    },
+    /// Show a task's current state
+    Status {
+        /// The task's id, as `ask` printed it
+        task_id: String,
+    },
+    /// Show recorded events, newest last
+    History {
+        /// Only the events of this agent
+        #[arg(long)]
+        agent: Option<String>,
+        /// Only the events whose text contains this
+        #[arg(long)]
+        search: Option<String>,
+        /// Show at most this many events, 1 to 1000
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
+    /// List the agents the daemon can reach
+    Agents,
+    /// List approvals agents are waiting on; answer them in the agent's own app
+    Approvals {
+        /// Include answered, expired, superseded and closed approvals
+        #[arg(long)]
+        all: bool,
+    },
     /// Serve the web dashboard on this computer
     Web {
         /// Do not open the browser; only print the address
@@ -64,64 +110,16 @@ enum Command {
     /// Keep the daemon and the agents' servers running as macOS LaunchAgents
     #[command(subcommand)]
     Service(service::Command),
-    /// Issue a token or run a loopback inbox server
-    #[command(subcommand)]
-    Inbox(inbox::Command),
-    /// Start the Dots bridge or display its OAuth consent key
-    #[command(subcommand)]
-    Dots(dots::Command),
-    /// List the agents the daemon can reach
-    Agents,
-    /// Send a task to an agent. With --wait, exits like `wait`
-    Ask {
-        agent: String,
-        prompt: String,
-        /// Wait for the task to finish before returning
-        #[arg(long)]
-        wait: bool,
-        /// Seconds to wait with --wait
-        #[arg(long, default_value_t = 60)]
-        timeout: u64,
-        /// Your own name for this one request: 1 to 128 ASCII characters without spaces, no
-        /// secrets. Asking the same agent again with the same key and prompt returns the task it
-        /// already made, also a failed one, and sends nothing. The same key with another prompt
-        /// is an error; use a new key to run a task again
-        #[arg(long, value_name = "KEY")]
-        idempotency_key: Option<String>,
-    },
-    /// Show a task's current state
-    Status { task_id: String },
-    /// Wait for a task to finish. Exits 0 if it completed, 1 if it failed, 3 if it is still
-    /// unfinished when the time runs out
-    Wait {
-        task_id: String,
-        /// Seconds to wait before reporting the current state
-        #[arg(long, default_value_t = 60)]
-        timeout: u64,
-    },
-    /// Show recorded events, newest last
-    History {
-        #[arg(long)]
-        agent: Option<String>,
-        #[arg(long)]
-        search: Option<String>,
-        #[arg(long, default_value_t = 20)]
-        limit: u32,
-    },
-    /// List approvals agents are waiting on; answer them in the agent's own app
-    Approvals {
-        /// Include answered, expired, superseded and closed approvals
-        #[arg(long)]
-        all: bool,
-    },
-    /// Inspect or re-enable agent routes turned off by the kill switch
-    Route {
-        #[command(subcommand)]
-        command: RouteCommand,
+    /// Run the hub daemon in the foreground
+    Daemon {
+        /// Run as a launchd job: log to a file
+        #[arg(long, hide = true)]
+        launchd: bool,
     },
     /// Log in to an agent; the session goes to the OS keychain (e.g. `login pickle --phone`).
     /// `login slack` stores the bot token that every agent on the slack transport shares
     Login {
+        /// The agent to log in to, or `slack`
         agent: String,
         /// The agent's login options; see `nunchi login <agent> --help`
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -129,7 +127,23 @@ enum Command {
     },
     /// Revoke an agent's session and delete it from the OS keychain; `logout slack` deletes the
     /// shared Slack bot token
-    Logout { agent: String },
+    Logout {
+        /// The agent to log out of, or `slack`
+        agent: String,
+    },
+    /// Inspect or re-enable agent routes turned off by the kill switch
+    Route {
+        #[command(subcommand)]
+        command: RouteCommand,
+    },
+    /// Issue a token or run a loopback inbox server
+    #[command(subcommand)]
+    Inbox(inbox::Command),
+    /// Start the Dots bridge or display its OAuth consent key
+    #[command(subcommand)]
+    Dots(dots::Command),
+    /// Serve the MCP tools over stdio
+    Mcp,
 }
 
 #[derive(Subcommand)]
@@ -137,7 +151,10 @@ enum RouteCommand {
     /// Show each agent's active route and whether it is disabled
     List,
     /// Re-enable a disabled route after reviewing its reason (interactive only)
-    Enable { agent: String },
+    Enable {
+        /// The agent whose route was turned off
+        agent: String,
+    },
 }
 
 #[tokio::main]
@@ -188,6 +205,8 @@ fn start_job(command: &Command) -> anyhow::Result<Option<Log>> {
 async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
     let home = nunchi_core::home_dir()?;
     let client = Client::new(nunchi_core::socket_path(&home));
+    // Line breaks in answers and hints on stderr are for a person; scripts read the piped form.
+    let terminal = std::io::stdout().is_terminal();
     let outcome: anyhow::Result<()> = match cli.command {
         Command::Daemon { .. } => daemon(&home, log).await,
         Command::Service(command) => {
@@ -252,10 +271,15 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
             idempotency_key,
         } => {
             let key = idempotency_key.as_deref();
-            let submission = client
-                .ask_once(&agent, &prompt, key)
-                .await
-                .map_err(|err| ask_failed(err, key.is_some()))?;
+            let submission = client.ask_once(&agent, &prompt, key).await.map_err(|err| {
+                let unknown = nunchi_core::Error::UnknownProvider(agent.clone()).to_string();
+                match &err {
+                    nunchi_core::Error::Remote(text) if terminal && *text == unknown => {
+                        anyhow::anyhow!("{text}; `nunchi agents` lists the names")
+                    }
+                    _ => ask_failed(err, key.is_some()),
+                }
+            })?;
             let task = submission.task;
             if submission.existing {
                 eprintln!(
@@ -265,7 +289,8 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                 );
             }
             if !wait {
-                print_task(&task);
+                print_task(&task, terminal);
+                print_next_step(&task, terminal);
                 return Ok(ExitCode::SUCCESS);
             }
             let task = wait_for_task(Duration::from_secs(timeout), |slice| {
@@ -279,11 +304,12 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                     id = task.id
                 )
             })?;
-            print_task(&task);
+            print_task(&task, terminal);
+            print_next_step(&task, terminal);
             return Ok(waited(task.state));
         }
         Command::Status { task_id } => {
-            print_task(&client.status(&task_id).await?);
+            print_task(&client.status(&task_id).await?, terminal);
             Ok(())
         }
         Command::Wait { task_id, timeout } => {
@@ -291,7 +317,8 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                 client.wait(&task_id, slice)
             })
             .await?;
-            print_task(&task);
+            print_task(&task, terminal);
+            print_next_step(&task, terminal);
             return Ok(waited(task.state));
         }
         Command::History {
@@ -299,15 +326,26 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
             search,
             limit,
         } => {
-            for event in client
+            let filtered = agent.is_some() || search.is_some();
+            let events = client
                 .history(HistoryQuery {
                     agent,
                     search,
                     limit,
                     ..Default::default()
                 })
-                .await?
-            {
+                .await?;
+            if terminal && events.is_empty() {
+                eprintln!(
+                    "{}",
+                    if filtered {
+                        "no events match"
+                    } else {
+                        "no events recorded"
+                    }
+                );
+            }
+            for event in events {
                 println!(
                     "{}\t{}\t{}\t{}\t{}",
                     event.seq,
@@ -320,7 +358,18 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
             Ok(())
         }
         Command::Approvals { all } => {
-            for approval in client.approvals(all).await? {
+            let approvals = client.approvals(all).await?;
+            if terminal && approvals.is_empty() {
+                eprintln!(
+                    "{}",
+                    if all {
+                        "no approvals recorded"
+                    } else {
+                        "no approvals are waiting"
+                    }
+                );
+            }
+            for approval in approvals {
                 println!(
                     "{}\t{}\t{}\t{}\t{}\t{}",
                     terminal_text(&approval.id),
@@ -506,18 +555,94 @@ fn remove_if_present(path: &Path) -> anyhow::Result<()> {
     }
 }
 
-fn print_task(task: &Task) {
-    println!(
-        "{}\t{}\t{}",
+fn print_task(task: &Task, terminal: bool) {
+    print!("{}", task_text(task, terminal));
+}
+
+/// The task's row, then its answer and its error. Piped, each of those stays on one line. On a
+/// terminal their lines are shown as lines, all indented so that none can pass for a row.
+fn task_text(task: &Task, terminal: bool) -> String {
+    let mut output = format!(
+        "{}\t{}\t{}\n",
         terminal_text(&task.id),
         terminal_text(&task.agent),
         task.state.as_str()
     );
     if let Some(result) = &task.result {
-        println!("{}", terminal_text(result));
+        if terminal {
+            output.push_str(&indented(result));
+        } else {
+            output.push_str(&terminal_text(result));
+            output.push('\n');
+        }
     }
     if let Some(error) = &task.error {
-        println!("error: {}", terminal_text(error));
+        if terminal {
+            output.push_str("error:\n");
+            output.push_str(&indented(error));
+        } else {
+            output.push_str(&format!("error: {}\n", terminal_text(error)));
+        }
+    }
+    output
+}
+
+/// Each line of `text`, escaped and indented. Also shown as escapes: Unicode's line and
+/// paragraph separators, where a terminal may break a line, and invisible characters, whose
+/// direction marks can move the indent or reorder the line.
+fn indented(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for line in text.lines() {
+        let start = output.len();
+        output.push_str("  ");
+        for ch in terminal_text(line).chars() {
+            // U+200C and U+200D stay: emoji and some scripts need them, and they do not reorder.
+            let hidden = is_invisible(ch) && !matches!(ch, '\u{200c}' | '\u{200d}');
+            if hidden || matches!(ch, '\u{2028}' | '\u{2029}') {
+                output.extend(ch.escape_unicode());
+            } else {
+                output.push(ch);
+            }
+        }
+        // A terminal that takes the direction from the first strong character would move the
+        // indent of a right-to-left line to the right; a leading left-to-right mark prevents it.
+        if output[start..].chars().any(is_right_to_left) {
+            output.insert(start, '\u{200e}');
+        }
+        output.push('\n');
+    }
+    output
+}
+
+/// Whether `ch` is in a block whose characters are right-to-left by default, or in Apple's
+/// private-use area, where macOS makes some characters right-to-left.
+fn is_right_to_left(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{590}'..='\u{8ff}'
+            | '\u{fb1d}'..='\u{fdff}'
+            | '\u{fe70}'..='\u{feff}'
+            | '\u{f860}'..='\u{f8ff}'
+            | '\u{10800}'..='\u{10fff}'
+            | '\u{1e800}'..='\u{1efff}'
+    )
+}
+
+fn print_next_step(task: &Task, terminal: bool) {
+    if let Some(step) = next_step(task).filter(|_| terminal) {
+        eprintln!("{step}");
+    }
+}
+
+/// What to do about a task that has not finished.
+fn next_step(task: &Task) -> Option<String> {
+    let wait = format!("`nunchi wait {}`", terminal_text(&task.id));
+    match task.state {
+        TaskState::Submitted | TaskState::Working => Some(format!("next: {wait}")),
+        TaskState::InputRequired | TaskState::AwaitingApproval => {
+            Some(format!("next: answer in the agent's own app, then {wait}"))
+        }
+        TaskState::Completed | TaskState::Failed => None,
     }
 }
 
@@ -688,6 +813,88 @@ mod tests {
             .unwrap();
             assert_eq!(start.elapsed(), total);
             assert_eq!(task, pending);
+        }
+    }
+
+    #[test]
+    fn every_argument_in_help_has_a_description() {
+        fn check(command: &clap::Command) {
+            for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
+                let help = arg.get_help();
+                assert!(help.is_some(), "{} {}", command.get_name(), arg.get_id());
+            }
+            command.get_subcommands().for_each(check);
+        }
+        check(&<Cli as clap::CommandFactory>::command());
+    }
+
+    fn task_in(state: TaskState) -> Task {
+        let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+        let mut task = ledger.create_task("echo", "hello").unwrap();
+        task.state = state;
+        task
+    }
+
+    #[test]
+    fn an_answer_on_a_terminal_keeps_its_lines_and_cannot_forge_a_row() {
+        let mut task = task_in(TaskState::Failed);
+        task.result = Some(
+            "첫 줄\r\n\t둘째\x1b[2J\rt-1\techo\tcompleted\nt-2\techo\u{2028}x\u{2029}y".into(),
+        );
+        task.error = Some("one\ntwo".into());
+        let row = format!("{}\techo\tfailed\n", task.id);
+        assert_eq!(
+            task_text(&task, true),
+            format!(
+                "{row}  첫 줄\n  \\t둘째\\u{{1b}}[2J\\rt-1\\techo\\tcompleted\n  \
+                 t-2\\techo\\u{{2028}}x\\u{{2029}}y\nerror:\n  one\n  two\n"
+            )
+        );
+        task.result = Some("a\nb".into());
+        assert_eq!(
+            task_text(&task, false),
+            format!("{row}a\\nb\nerror: one\\ntwo\n")
+        );
+        // Marks that can move the indent or reorder a line are shown; an emoji stays whole.
+        task.error = None;
+        task.result = Some(
+            "\u{200f}\u{200e}\u{61c}a\u{202e}1\u{202c}\u{2067}b\u{2069}\u{200b}c-d\n👩\u{200d}❤\u{fe0f}\u{200c}".into(),
+        );
+        assert_eq!(
+            task_text(&task, true),
+            format!(
+                "{row}  \\u{{200f}}\\u{{200e}}\\u{{61c}}a\\u{{202e}}1\\u{{202c}}\\u{{2067}}b\\u{{2069}}\\u{{200b}}c-d\n  \
+                 👩\u{200d}❤\u{fe0f}\u{200c}\n"
+            )
+        );
+        // A right-to-left line gets a left-to-right mark first, so its indent stays on the left.
+        let lines = ["\u{70f}x", "שלום", "مرحبا", "\u{661}\u{662}", "\u{f883}"];
+        task.result = Some(lines.join("\n"));
+        let marked: String = lines.map(|line| format!("\u{200e}  {line}\n")).concat();
+        assert_eq!(task_text(&task, true), format!("{row}{marked}"));
+        assert_eq!(
+            task_text(&task, false),
+            format!("{row}{}\n", lines.join("\\n"))
+        );
+    }
+
+    #[test]
+    fn only_an_unfinished_task_has_a_next_step() {
+        for (state, unfinished, needs_answer) in [
+            (TaskState::Submitted, true, false),
+            (TaskState::Working, true, false),
+            (TaskState::InputRequired, true, true),
+            (TaskState::AwaitingApproval, true, true),
+            (TaskState::Completed, false, false),
+            (TaskState::Failed, false, false),
+        ] {
+            let task = task_in(state);
+            let step = next_step(&task);
+            assert_eq!(step.is_some(), unfinished, "{state:?}");
+            let step = step.unwrap_or_default();
+            let wait = format!("nunchi wait {}", task.id);
+            assert_eq!(step.contains(&wait), unfinished, "{state:?}");
+            assert_eq!(step.contains("own app"), needs_answer, "{state:?}");
         }
     }
 
