@@ -7,7 +7,7 @@ use crate::model::{ApprovalKind, ApprovalOutcome, HistoryQuery, Submission};
 use crate::provider::{ApprovalRequest, ProviderEvent};
 use crate::room::{NewRoom, RoomChange, RoomQuery};
 
-const LOCAL: Route = (Transport::Local, None);
+const LOCAL: Route = (Transport::Local, None, None);
 
 #[test]
 fn an_uncommitted_or_unreadable_task_is_not_proof_of_delivery() {
@@ -261,7 +261,7 @@ fn answers_refused_with_a_conflict_replayed_or_late_do_not_pass_on_twice() {
         run: Some(&start),
         ..Default::default()
     };
-    let route = (Transport::Local, Some(policy(600)));
+    let route = (Transport::Local, Some(policy(600)), None);
     let first = ledger.submit_once("a", route, "x", options).unwrap().task;
     let claim = |lease_secs| {
         let claim = Action::Claim(first.id.clone());
@@ -405,14 +405,14 @@ fn what_keeps_the_next_agent_from_getting_the_reply_ends_the_run() {
         (None, false, "x", RunStop::Refused),
         (here(LOCAL), true, "x", RunStop::RouteOff),
         (
-            here((Transport::Private, None)),
+            here((Transport::Private, None, None)),
             false,
             "x",
             RunStop::RouteOff,
         ),
         (here(LOCAL), false, &*long, RunStop::TooLong),
         (
-            here((Transport::Local, Some(short))),
+            here((Transport::Local, Some(short), None)),
             false,
             "x",
             RunStop::TooLong,
@@ -679,8 +679,15 @@ fn a_run_starts_only_the_way_it_was_shown_and_one_at_a_time() {
         assert!(matches!(refused, Err(Error::RunActive)));
     }
     // Asking again is no new request, and starts nothing after the run either.
-    for _ in 0..2 {
-        let again = ledger.submit_once("a", LOCAL, "x", keyed).unwrap();
+    let tighter = crate::provider::TaskLimit {
+        max: 1,
+        overhead: 1,
+        ampersand_extra: 4,
+        angle_bracket_extra: 3,
+    };
+    for limit in [None, Some(tighter)] {
+        let route = (Transport::Local, None, limit);
+        let again = ledger.submit_once("a", route, "x", keyed).unwrap();
         assert!(again.existing);
         assert_eq!(
             (again.task.id, run(&ledger).id),

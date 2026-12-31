@@ -113,7 +113,7 @@ impl Hub {
         let routes: BTreeMap<String, Route> = next
             .and_then(|id| self.providers.get_key_value(&id))
             .map(|(id, provider)| {
-                let route = (provider.capabilities().transport, provider.inbox());
+                let route = super::delivery_route(provider.as_ref());
                 (id.clone(), route)
             })
             .into_iter()

@@ -131,8 +131,12 @@ LEFT JOIN tasks s ON s.id = t.source_task_id WHERE 1 = 1";
 /// The trigram tokenizer cannot match queries shorter than three characters.
 const MIN_FTS_CHARS: usize = 3;
 
-/// An agent's transport, and its policy if it picks its tasks up from an inbox.
-pub(crate) type Route = (Transport, Option<crate::inbox::Policy>);
+/// Delivery rules captured before starting a transaction.
+pub(crate) type Route = (
+    Transport,
+    Option<crate::inbox::Policy>,
+    Option<crate::provider::TaskLimit>,
+);
 
 pub struct Ledger {
     conn: Mutex<Connection>,
@@ -179,7 +183,7 @@ impl Ledger {
     /// and the insert share one write transaction, taken before the check so no other
     /// writer can commit a block in between.
     pub fn create_task_on(&self, agent: &str, transport: Transport, prompt: &str) -> Result<Task> {
-        self.submit(agent, (transport, None), prompt)
+        self.submit(agent, (transport, None, None), prompt)
     }
 
     pub(crate) fn submit(&self, agent: &str, route: Route, prompt: &str) -> Result<Task> {
@@ -470,7 +474,7 @@ fn apply(mut task: Task, event: &ProviderEvent, now: i64, resumes: bool) -> Task
 fn create(
     tx: &Connection,
     agent: &str,
-    (transport, policy): Route,
+    (transport, policy, limit): Route,
     prompt: &str,
     options: AskOptions<'_>,
 ) -> Result<Task> {
@@ -483,6 +487,9 @@ fn create(
     }
     if let Some(policy) = policy {
         policy.check_task(agent, prompt)?;
+    }
+    if let Some(limit) = limit {
+        limit.check(agent, prompt)?;
     }
     let mut task = insert_task(tx, agent, prompt)?;
     if let Some(room_id) = options.room_id {

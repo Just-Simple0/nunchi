@@ -93,7 +93,7 @@ impl Ledger {
             if !changed {
                 return Error::Ledger(err);
             }
-            if let Some((id, (_, None))) = made {
+            if let Some((id, (_, None, _))) = made {
                 #[cfg(test)]
                 assert!(matches!(
                     self.conn.try_lock(),

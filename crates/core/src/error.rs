@@ -25,9 +25,8 @@ pub enum Error {
     )]
     RouteNotConfirmed(String),
     #[error(
-        "the task for agent `{agent}` is too long: {length} characters, limit {limit}; \
-         the length counts JSON escaping (a quote, backslash, line break or emoji counts as \
-         2 or more, other control characters as up to 6); shorten the task"
+        "the task for agent `{agent}` is too long: {length} characters, limit {limit}, \
+         including escaping and added instructions; shorten the task"
     )]
     TaskTooLong {
         agent: String,

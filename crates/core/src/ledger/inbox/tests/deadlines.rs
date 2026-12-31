@@ -34,7 +34,7 @@ fn stored(conn: &Connection) -> Vec<Stored> {
 
 fn submit(ledger: &Ledger) -> String {
     ledger
-        .submit("a", (Transport::Official, Some(POLICY)), "test")
+        .submit("a", (Transport::Official, Some(POLICY), None), "test")
         .unwrap()
         .id
 }

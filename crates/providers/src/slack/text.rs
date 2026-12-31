@@ -11,18 +11,35 @@ pub(super) struct Outgoing {
     pub marker: String,
 }
 
+fn marker(value: u64) -> String {
+    format!("[nunchi:done {value:016x}]")
+}
+
+fn render(address: &str, prompt: &str, marker: &str) -> String {
+    format!(
+        "{address} {}\n\n(nunchi 안내) 최종 답의 마지막 줄에 {marker} 를 그대로 붙여 줘. \
+         중간 진행 메시지에는 붙이지 마. 답이 여러 메시지로 나뉘면 마지막 메시지에만 붙여 줘.",
+        escape(prompt)
+    )
+}
+
+pub(super) fn limit(address: &str) -> nunchi_core::provider::TaskLimit {
+    nunchi_core::provider::TaskLimit {
+        max: MAX_CHARS,
+        overhead: render(address, "", &marker(0)).chars().count(),
+        ampersand_extra: 4,
+        angle_bracket_extra: 3,
+    }
+}
+
 impl Outgoing {
     /// `address` is Slack markup that makes the assistant read the message.
     pub fn new(address: &str, prompt: &str) -> Result<Self, ProviderError> {
         let mut random = [0; 8];
         getrandom::fill(&mut random)
             .map_err(|_| ProviderError::Failed("cannot generate a completion marker".into()))?;
-        let marker = format!("[nunchi:done {:016x}]", u64::from_be_bytes(random));
-        let text = format!(
-            "{address} {}\n\n(nunchi 안내) 최종 답의 마지막 줄에 {marker} 를 그대로 붙여 줘. \
-             중간 진행 메시지에는 붙이지 마. 답이 여러 메시지로 나뉘면 마지막 메시지에만 붙여 줘.",
-            escape(prompt)
-        );
+        let marker = marker(u64::from_be_bytes(random));
+        let text = render(address, prompt, &marker);
         let length = text.chars().count();
         if length > MAX_CHARS {
             return Err(ProviderError::Failed(format!(

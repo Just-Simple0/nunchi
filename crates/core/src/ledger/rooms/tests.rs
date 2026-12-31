@@ -4,7 +4,7 @@ use super::*;
 use crate::model::{AskOptions, EventKind, HistoryQuery, TaskQuery, TaskState, Transport};
 use crate::provider::ProviderEvent;
 
-const ROUTE: (Transport, Option<crate::inbox::Policy>) = (Transport::Local, None);
+const ROUTE: crate::ledger::Route = (Transport::Local, None, None);
 
 fn ledger() -> Ledger {
     Ledger::open(Path::new(":memory:")).unwrap()

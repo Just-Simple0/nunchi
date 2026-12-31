@@ -90,6 +90,15 @@ impl Provider for Agent {
         }
     }
 
+    fn task_limit(&self) -> Option<crate::provider::TaskLimit> {
+        (self.id == "small").then_some(crate::provider::TaskLimit {
+            max: 8,
+            overhead: 1,
+            ampersand_extra: 4,
+            angle_bracket_extra: 3,
+        })
+    }
+
     fn inbox(&self) -> Option<Policy> {
         self.check("inbox");
         if let Some(look) = &mut *lock(&self.on_look) {
@@ -145,7 +154,12 @@ impl Daemon {
                 on_look: Arc::clone(&on_look),
             })
         };
-        let agents = vec![agent("a", false), agent("b", false), agent("mailbox", true)];
+        let agents = vec![
+            agent("a", false),
+            agent("b", false),
+            agent("mailbox", true),
+            agent("small", false),
+        ];
         let ledger = Ledger::open(&crate::ledger_path(dir.path())).unwrap();
         let hub = Arc::new(Hub::new(ledger, agents).unwrap());
         let socket = crate::socket_path(dir.path());
@@ -281,6 +295,17 @@ fn answer(sink: &EventSink, text: &str) {
 
 async fn start() -> Daemon {
     Daemon::start(tempfile::tempdir().unwrap()).await
+}
+
+#[tokio::test]
+async fn recipient_limit_stops_the_run_before_a_second_task() {
+    let mut daemon = start().await;
+    daemon.begin("r", ["a", "small"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    answer(&sink, "ok");
+    assert_eq!(daemon.ended("r").await, RunStop::TooLong);
+    assert_eq!(daemon.count().await, 1);
+    daemon.stop().await;
 }
 
 #[tokio::test]

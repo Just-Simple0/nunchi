@@ -8,7 +8,7 @@ use crate::model::{AskOptions, HistoryQuery, Transport};
 use crate::provider::ProviderEvent;
 use crate::room::{NewRoom, RoomChange};
 
-const ROUTE: (Transport, Option<crate::inbox::Policy>) = (Transport::Local, None);
+const ROUTE: crate::ledger::Route = (Transport::Local, None, None);
 
 fn ledger() -> Ledger {
     let ledger = Ledger::open(Path::new(":memory:")).unwrap();
