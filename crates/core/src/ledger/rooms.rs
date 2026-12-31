@@ -66,7 +66,7 @@ impl Ledger {
             params![room.id, room.name, room.created_ms],
         )?;
         put_agents(&tx, &room)?;
-        tx.commit()?;
+        self.commit(tx, true, None)?;
         Ok(room)
     }
 
@@ -143,7 +143,7 @@ impl Ledger {
             ],
         )?;
         room.run = runs::latest(&tx, &room.id)?;
-        tx.commit()?;
+        self.commit(tx, true, None)?;
         Ok(room)
     }
 

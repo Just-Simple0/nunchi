@@ -203,7 +203,7 @@ impl Ledger {
             return Ok(false);
         }
         let updated = enable_row(&tx, (agent, transport), (changed_ms, changed_ms))?;
-        tx.commit()?;
+        self.commit(tx, updated, None)?;
         Ok(updated)
     }
 }

@@ -288,6 +288,35 @@ async fn a_reply_cut_short_is_a_lost_connection_not_another_protocol() {
 }
 
 #[tokio::test]
+async fn socket_distinguishes_an_uncertain_commit_from_a_refused_insert() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = nunchi_core::socket_path(dir.path());
+    let server = Server::bind(&socket).await.unwrap();
+    let path = nunchi_core::ledger_path(dir.path());
+    let ledger = Ledger::open(&path).unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE bad(id TEXT REFERENCES tasks(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER deferred AFTER INSERT ON tasks
+         BEGIN INSERT INTO bad VALUES('missing'); END;
+         CREATE TRIGGER immediate BEFORE INSERT ON tasks WHEN NEW.prompt='abort'
+         BEGIN SELECT RAISE(ABORT,'ledger commit outcome unknown: misleading'); END;",
+    )
+    .unwrap();
+    exercise(server, ledger, async {
+        let client = Client::new(socket);
+        for (prompt, unknown) in [("abort", false), ("hi", true)] {
+            let err = client.ask("responder", prompt).await.unwrap_err();
+            assert!(matches!(err, Error::Remote(_)));
+            assert_eq!(err.is_outcome_unknown(), unknown, "{err}");
+        }
+        db.execute_batch("DROP TRIGGER deferred").unwrap();
+        client.ask("responder", "hi").await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn rooms_are_made_changed_and_sent_from_over_the_socket() {
     let dir = tempfile::tempdir().unwrap();
     let socket = nunchi_core::socket_path(dir.path());

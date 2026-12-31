@@ -1,4 +1,4 @@
-//! A refusal commits expiry just like a successful read. A storage fault rolls both back.
+//! A refusal commits expiry just like a successful read.
 
 use super::{Ledger, Route, create, idempotency, routes};
 use crate::model::{AskOptions, Task, TaskState};
@@ -78,6 +78,15 @@ impl Ledger {
         clock: impl FnOnce() -> i64,
         run: impl FnOnce(Requests<'_>) -> Result<T>,
     ) -> Result<(T, bool)> {
+        self.with_request_task(clock, run, |_| None)
+    }
+
+    pub(crate) fn with_request_task<T>(
+        &self,
+        clock: impl FnOnce() -> i64,
+        run: impl FnOnce(Requests<'_>) -> Result<T>,
+        made: impl FnOnce(&T) -> Option<(&str, Route)>,
+    ) -> Result<(T, bool)> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let now = clock();
@@ -85,7 +94,7 @@ impl Ledger {
         expire(&tx, now)?;
         let result = run(Requests { conn: &tx, now })?;
         let changed = tx.total_changes() != before;
-        tx.commit()?;
+        self.commit(tx, changed, made(&result))?;
         Ok((result, changed))
     }
 

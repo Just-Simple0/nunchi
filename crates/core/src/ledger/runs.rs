@@ -170,8 +170,8 @@ impl Ledger {
     }
 
     /// Passes the newest reply of a run on, or ends the run and records why it cannot. Does
-    /// nothing when the run has ended or its newest task has no reply yet. An error leaves
-    /// everything as it was. `routes` has the next receiver unless the daemon does not know
+    /// nothing when the run has ended or its newest task has no reply yet.
+    /// `routes` has the next receiver unless the daemon does not know
     /// it, and `off` knows the route blocks the ledger does not.
     pub(crate) fn hand_over(
         &self,
@@ -204,7 +204,7 @@ impl Ledger {
         };
         if let Some(why) = ended {
             end(&tx, &room_id, why)?;
-            tx.commit()?;
+            self.commit(tx, true, None)?;
             return Ok(None);
         }
         let step = run.step + 1;
@@ -213,7 +213,7 @@ impl Ledger {
             author: &last.agent,
             reply,
         };
-        let next = || -> Result<std::result::Result<Task, RunStop>> {
+        let next = || -> Result<std::result::Result<(Task, Route), RunStop>> {
             let room = rooms::load(&tx, &room_id)?;
             let Some((agent, &route)) = room
                 .as_ref()
@@ -237,23 +237,24 @@ impl Ledger {
             };
             // Both of these are found before anything is stored.
             match create(&tx, agent, route, &text, options) {
-                Ok(task) => Ok(Ok(task)),
+                Ok(task) => Ok(Ok((task, route))),
                 Err(Error::RouteDisabled { .. }) => Ok(Err(RunStop::RouteOff)),
                 Err(Error::TaskTooLong { .. }) => Ok(Err(RunStop::TooLong)),
                 Err(err) => Err(err),
             }
         };
         let made = match next()? {
-            Ok(task) => {
+            Ok((task, route)) => {
                 join(&tx, &task, run_id, step)?;
+                self.commit(tx, true, Some((&task.id, route)))?;
                 Some(task)
             }
             Err(why) => {
                 end(&tx, &room_id, why)?;
+                self.commit(tx, true, None)?;
                 None
             }
         };
-        tx.commit()?;
         Ok(made)
     }
 
@@ -274,7 +275,7 @@ impl Ledger {
             None => None,
         };
         let room = room.ok_or_else(|| Error::RunNotFound(run_id.to_owned()))?;
-        tx.commit()?;
+        self.commit(tx, true, None)?;
         Ok(room)
     }
 

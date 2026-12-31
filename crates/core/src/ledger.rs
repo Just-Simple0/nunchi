@@ -136,6 +136,8 @@ pub struct Ledger {
     pickup_limits: BTreeMap<String, u32>,
     pub(crate) markers: Markers,
     lost: lost::Lost,
+    #[cfg(test)]
+    pub(crate) report_commit_failure: std::sync::atomic::AtomicBool,
     /// Read-locked by every [`Ledger::blocking`] call until it ends.
     calls: Arc<RwLock<()>>,
 }
@@ -154,6 +156,8 @@ impl Ledger {
             pickup_limits: BTreeMap::new(),
             markers: Markers::beside(path),
             lost: lost::Lost::default(),
+            #[cfg(test)]
+            report_commit_failure: Default::default(),
             calls: Arc::default(),
         })
     }
@@ -205,7 +209,7 @@ impl Ledger {
         if let Some(run) = options.run {
             runs::start(&tx, &task, run)?;
         }
-        tx.commit()?;
+        self.commit(tx, true, Some((&task.id, route)))?;
         Ok(Submission {
             task,
             existing: false,

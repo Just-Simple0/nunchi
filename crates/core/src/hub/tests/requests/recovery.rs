@@ -2,6 +2,41 @@
 use super::*;
 
 #[tokio::test]
+async fn uncertain_confirmation_only_fails_a_push() {
+    for policy in [None, Some(POLICY)] {
+        let rig = Rig::with_recipient(policy).await;
+        let hub = &rig.hub;
+        hub.ledger.report_commit_failure.store(true, SeqCst);
+        let result = hub
+            .decide_request(rig.row.id.clone(), confirm(&rig.row))
+            .await;
+        assert!(matches!(result, Err(crate::Error::Commit(_))));
+        let D::Delivered(id) = rig.decide(confirm(&rig.row)).await else {
+            panic!("missing confirmation");
+        };
+        hub.ledger.settle_lost().1.unwrap();
+        let task = hub.task(&id).await.unwrap();
+        if policy.is_some() {
+            assert_eq!(task.state, TaskState::Submitted);
+            assert!(matches!(
+                hub.inbox("b".into(), Action::Claim(id.clone()))
+                    .await
+                    .unwrap(),
+                Outcome::Claimed { .. }
+            ));
+            hub.ledger.settle_lost().1.unwrap();
+            assert_eq!(hub.task(&id).await.unwrap().state, TaskState::Working);
+        } else {
+            assert_eq!(task.state, TaskState::Failed);
+            assert_eq!(
+                task.error.as_deref(),
+                Some("not sent: could not confirm the ledger commit")
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn quoted_requests_from_both_senders_are_redacted_before_get_and_replay_cut() {
     use crate::inbox::{Answer, escaped_len};
     use crate::request::{MAX_ANSWER_UNITS, RequestQuery};

@@ -68,6 +68,44 @@ fn is_open(conn: &Connection, task_id: &str) -> bool {
 }
 
 impl Ledger {
+    /// The transaction borrows the locked connection. Record an undelivered push before
+    /// another caller can see its row. For an inbox, the row itself is the delivery.
+    pub(super) fn commit(
+        &self,
+        tx: rusqlite::Transaction<'_>,
+        changed: bool,
+        made: Option<(&str, super::Route)>,
+    ) -> Result<()> {
+        #[cfg(test)]
+        let fail = self
+            .report_commit_failure
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        let result = tx.commit();
+        #[cfg(test)]
+        let result = if fail {
+            result.and(Err(rusqlite::Error::InvalidQuery))
+        } else {
+            result
+        };
+        result.map_err(|err| {
+            if !changed {
+                return Error::Ledger(err);
+            }
+            if let Some((id, (_, None))) = made {
+                #[cfg(test)]
+                assert!(matches!(
+                    self.conn.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                self.lost.note(
+                    id,
+                    Some("not sent: could not confirm the ledger commit".into()),
+                );
+            }
+            Error::Commit(err)
+        })
+    }
+
     /// From here on the run with this id, or the run of the task with this id, makes no
     /// further task. [`Ledger::settle_lost`] stores that.
     pub(crate) fn lose(&self, id: &str) {

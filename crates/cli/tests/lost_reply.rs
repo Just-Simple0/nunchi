@@ -74,7 +74,8 @@ fn refusal() -> String {
 fn ask_warns_of_a_possible_submission_when_no_complete_reply_comes() {
     let cut = "{\"v\":3,\"body\":{\"ty";
     let unreadable = "{\"v\":3,\"body\":{\"type\":\"unheard_of\"}}\n";
-    for reply in ["", cut, "not json\n", unreadable] {
+    let commit = "{\"v\":3,\"body\":{\"type\":\"error\",\"data\":\"ledger commit outcome unknown: full\"}}\n";
+    for reply in ["", cut, "not json\n", unreadable, commit] {
         let home = tempfile::tempdir().unwrap();
         daemon(home.path(), vec![reply.into()]);
         let stderr = failure(home.path(), &["ask", "echo", "hello"]);
@@ -85,7 +86,12 @@ fn ask_warns_of_a_possible_submission_when_no_complete_reply_comes() {
         let keyed = ["ask", "--idempotency-key", "k", "echo", "hello"];
         let stderr = failure(home.path(), &keyed);
         assert!(stderr.contains(MAYBE_SUBMITTED), "{reply:?}: {stderr}");
-        assert!(stderr.contains("same --idempotency-key"), "{stderr}");
+        assert!(stderr.contains("`nunchi history`"), "{stderr}");
+        assert!(
+            stderr.contains("same --idempotency-key and prompt"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("`not sent`, use a new key"), "{stderr}");
     }
 }
 

@@ -84,18 +84,22 @@ impl Hub {
             .blocking(move |ledger: &Ledger| {
                 let _admission = admission;
                 let blocks = lock(&blocks);
-                let (result, updated) = ledger.with_requests(now_ms, |tx| {
-                    tx.decide(&id, &decision, |from, to| {
-                        if !providers.contains_key(from) || recipient.as_deref() != Some(to) {
-                            return None;
-                        }
-                        let target = route?;
-                        let off = blocks
-                            .active
-                            .contains_key(&(to.to_owned(), target.0.as_str()));
-                        Some((target, off))
-                    })
-                })?;
+                let (result, updated) = ledger.with_request_task(
+                    now_ms,
+                    |tx| {
+                        tx.decide(&id, &decision, |from, to| {
+                            if !providers.contains_key(from) || recipient.as_deref() != Some(to) {
+                                return None;
+                            }
+                            let target = route?;
+                            let off = blocks
+                                .active
+                                .contains_key(&(to.to_owned(), target.0.as_str()));
+                            Some((target, off))
+                        })
+                    },
+                    |(_, made)| Some((&made.as_ref()?.id, route?)),
+                )?;
                 drop(blocks);
                 if updated {
                     notify(&changed)
