@@ -78,14 +78,14 @@ fn execute(command: Command, service: &Service) -> anyhow::Result<()> {
                 std::io::stdin().is_terminal(),
                 "`nunchi service uninstall` needs an interactive terminal to confirm; refusing"
             );
-            confirm_uninstall(service, || crate::confirm("Funnel is closed; uninstall?"))
+            confirm_uninstall(service, crate::confirm)
         }
     }
 }
 
 fn confirm_uninstall(
     service: &Service,
-    confirm: impl FnOnce() -> anyhow::Result<bool>,
+    confirm: impl FnOnce(&str) -> anyhow::Result<bool>,
 ) -> anyhow::Result<()> {
     let unchecked = service.funnel_check()?;
     println!(
@@ -94,10 +94,14 @@ fn confirm_uninstall(
          (check with `tailscale funnel status`).",
         terminal_text(&service.home.display().to_string())
     );
-    if let Some(unchecked) = unchecked {
+    if let Some(unchecked) = &unchecked {
         println!("{unchecked}");
     }
-    ensure!(confirm()?, "not confirmed; nothing was removed");
+    let question = match unchecked {
+        Some(_) => "Have you checked that Funnel is closed? Uninstall?",
+        None => "Funnel is closed; uninstall?",
+    };
+    ensure!(confirm(question)?, "not confirmed; nothing was removed");
     service.uninstall()?;
     println!("uninstalled; config, ledger, logs and Keychain items were kept");
     Ok(())
@@ -282,8 +286,7 @@ impl<'a> Service<'a> {
         for job in jobs {
             let state = self.job_state(&job)?;
             let log = job.log_path(&self.home);
-            let refused =
-                log_refusal(&log).with_context(|| format!("reading {}", log.display()))?;
+            let refused = self.log_problem(&job, &state)?;
             println!(
                 "{}\tinstalled={} loaded={} answering={}{}\t{}{}",
                 terminal_text(&self.label(&job)),
@@ -299,6 +302,15 @@ impl<'a> Service<'a> {
             healthy &= state.installed && state.loaded && state.answering && refused.is_none();
         }
         Ok(healthy)
+    }
+
+    /// Why an installed or loaded job cannot write its log.
+    fn log_problem(&self, job: &Job, state: &JobState) -> anyhow::Result<Option<&'static str>> {
+        if !state.installed && !state.loaded {
+            return Ok(None);
+        }
+        let log = job.log_path(&self.home);
+        log_refusal(&log).with_context(|| format!("reading {}", log.display()))
     }
 
     /// How to ask the job whether it works; `None` for a server without a port.

@@ -234,6 +234,16 @@ fn status_reports_a_log_file_its_job_would_refuse() {
 }
 
 #[test]
+fn job_that_is_neither_installed_nor_loaded_has_no_log_problem() {
+    let rig = Rig::new();
+    let log = Job::Daemon.log_path(&rig.fake.home);
+    std::fs::create_dir_all(&log).unwrap();
+    let service = rig.service();
+    let state = service.job_state(&Job::Daemon).unwrap();
+    assert_eq!(service.log_problem(&Job::Daemon, &state).unwrap(), None);
+}
+
+#[test]
 fn locked_home_refuses_install_and_uninstall() {
     let rig = Rig::new();
     rig.install(&["pickle"]).unwrap();

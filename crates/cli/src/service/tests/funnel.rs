@@ -10,7 +10,7 @@ fn refusal(json: &'static str) -> String {
     rig.fake.funnel = Some(Ok(json));
     rig.fake.take_calls();
     let before = rig.snapshot();
-    let err = confirm_uninstall(&rig.service(), || panic!("asked to confirm")).unwrap_err();
+    let err = confirm_uninstall(&rig.service(), |_| panic!("asked to confirm")).unwrap_err();
     assert_eq!(rig.fake.take_calls(), [""; 0]);
     assert!(rig.snapshot() == before);
     format!("{err:#}")
@@ -67,13 +67,20 @@ fn uninstall_asks_when_nothing_public_reaches_a_job_or_tailscale_cannot_tell() {
         let mut rig = Rig::new();
         rig.install(&["pickle"]).unwrap();
         rig.fake.funnel = Some(answer);
-        let mut asked = false;
-        confirm_uninstall(&rig.service(), || {
-            asked = true;
+        let unchecked = rig.service().funnel_check().unwrap().is_some();
+        let mut asked = String::new();
+        confirm_uninstall(&rig.service(), |question| {
+            asked = question.to_owned();
             Ok(true)
         })
         .unwrap();
-        assert!(asked, "{answer:?}");
+        // It must not state as fact what could not be checked.
+        let expected = if unchecked {
+            "Have you checked that Funnel is closed? Uninstall?"
+        } else {
+            "Funnel is closed; uninstall?"
+        };
+        assert_eq!(asked, expected, "{answer:?}");
         assert_eq!(rig.plists(), 0, "{answer:?}");
     }
 }
@@ -177,4 +184,83 @@ fn no_known_port_at_all_is_not_a_passed_check() {
     std::fs::remove_file(rig.service().plist_path(&pickle)).unwrap();
     let said = note(&mut rig, "{}");
     assert!(said.contains("could not check"), "{said}");
+}
+
+/// A public path to pickle's port among other entries, one of them `odd`.
+fn beside_a_known_path(odd: &str) -> &'static str {
+    format!(
+        r#"{{"Web":{{"a.ts.net:443":{{"Handlers":{{
+                "/v1":{{"Proxy":"http://127.0.0.1:18787"}},"/odd":{odd}}}}},
+                "b.ts.net:443":null,"c.ts.net:443":{{"Handlers":null}}}},
+            "TCP":{{"443":{{"HTTPS":true}},"8443":null,"10000":{{"TCPForward":"localhost"}}}},
+            "Foreground":{{"one":{{"Web":{{"d.ts.net:443":{{"Handlers":{{"/":{{"Proxy":":"}}}}}}}}}},"two":null}},
+            "AllowFunnel":{{"a.ts.net:443":true,"a.ts.net:10000":true,"d.ts.net:443":true}}}}"#
+    )
+    .leak()
+}
+
+#[test]
+fn an_odd_entry_does_not_hide_a_known_public_path() {
+    for odd in [
+        "null",
+        r#"{"Proxy":"http://[::1]"}"#,
+        r#"{"Proxy":"http://localhost"}"#,
+        r#"{"Proxy":"localhost"}"#,
+        r#"{"Proxy":"http://127.0.0.1:99999"}"#,
+    ] {
+        let err = refusal(beside_a_known_path(odd));
+        assert!(err.contains("a.ts.net:443/v1 -> "), "{odd}: {err}");
+    }
+}
+
+#[test]
+fn foreground_inside_foreground_still_counts() {
+    let err = refusal(
+        r#"{"Foreground":{"one":{"Foreground":{"two":{
+            "Web":{"a.ts.net:443":{"Handlers":{"/v1":{"Proxy":"http://127.0.0.1:18787"}}}},
+            "AllowFunnel":{"a.ts.net:443":true}}}}}}"#,
+    );
+    assert!(err.contains("a.ts.net:443/v1"), "{err}");
+}
+
+#[test]
+fn unreadable_target_on_a_public_path_is_named() {
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    for proxy in [
+        "localhost",
+        "http://127.0.0.1:99999",
+        "http://10.0.0.2:port",
+        "http://[::1",
+        "http://",
+        "ftp://localhost",
+    ] {
+        let said = note(&mut rig, public_proxy(proxy));
+        let path = format!("https://a.ts.net:443/v1 -> {proxy}");
+        assert!(said.contains(&path), "{proxy}: {said}");
+    }
+    let tcp = note(
+        &mut rig,
+        r#"{"TCP":{"10000":{"TCPForward":"localhost"}},"AllowFunnel":{"a.ts.net:10000":true}}"#,
+    );
+    assert!(tcp.contains("tcp://a.ts.net:10000 -> localhost"), "{tcp}");
+    // Served to the tailnet only, so what it says does not matter.
+    let private = r#"{"Web":{"a.ts.net:443":{"Handlers":{"/":{"Proxy":"localhost"}}}}}"#;
+    assert_eq!(note(&mut rig, private), "");
+}
+
+#[test]
+fn local_url_without_a_port_means_the_default_of_its_scheme() {
+    let mut rig = Rig::new();
+    let config = CONFIG.replace("18787", "443").replace("18788", "80");
+    std::fs::write(rig.fake.home.join("config.toml"), config).unwrap();
+    rig.install(&["pickle", "duet"]).unwrap();
+    for proxy in [
+        "https://localhost",
+        "https+insecure://[::1]/v1",
+        "http://127.0.0.1",
+    ] {
+        rig.fake.funnel = Some(Ok(public_proxy(proxy)));
+        assert!(rig.service().funnel_check().is_err(), "{proxy}");
+    }
 }

@@ -43,11 +43,16 @@ impl Service<'_> {
                          paths first, then run this again: {}",
                         terminal_text(&join(&paths.here))
                     );
-                    if !paths.elsewhere.is_empty() {
-                        unchecked.push(format!(
-                            "these paths may lead to this Mac: {}",
-                            join(&paths.elsewhere)
-                        ));
+                    for (what, paths) in [
+                        ("these paths may lead to this Mac", paths.elsewhere),
+                        (
+                            "the targets of these paths could not be read",
+                            paths.unreadable,
+                        ),
+                    ] {
+                        if !paths.is_empty() {
+                            unchecked.push(format!("{what}: {}", join(&paths)));
+                        }
                     }
                 }
                 Err(err) => unchecked.push(format!("{err:#}")),
@@ -74,9 +79,9 @@ fn join(paths: &BTreeSet<String>) -> String {
 #[serde(deny_unknown_fields)]
 struct Config {
     #[serde(default, rename = "TCP")]
-    tcp: BTreeMap<u16, Tcp>,
+    tcp: BTreeMap<u16, Option<Tcp>>,
     #[serde(default, rename = "Web")]
-    web: BTreeMap<String, Web>,
+    web: BTreeMap<String, Option<Web>>,
     /// Funnel cannot publish a service, so its contents do not matter here.
     #[serde(default, rename = "Services")]
     _services: Option<IgnoredAny>,
@@ -84,7 +89,7 @@ struct Config {
     allow_funnel: BTreeMap<String, bool>,
     /// What `tailscale funnel` without `--bg` serves, per session.
     #[serde(default, rename = "Foreground")]
-    foreground: BTreeMap<String, Config>,
+    foreground: BTreeMap<String, Option<Config>>,
 }
 
 #[derive(Deserialize)]
@@ -105,7 +110,7 @@ struct Tcp {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "PascalCase")]
 struct Web {
-    handlers: BTreeMap<String, Handler>,
+    handlers: Option<BTreeMap<String, Option<Handler>>>,
 }
 
 #[derive(Deserialize)]
@@ -123,22 +128,24 @@ struct Handler {
     _redirect: IgnoredAny,
 }
 
-/// The public paths that lead to one of the jobs' ports.
+/// The public paths that lead, or may lead, to one of the jobs' ports.
 #[derive(Default)]
 struct Paths {
     here: BTreeSet<String>,
     /// To another host, which may still be an address of this Mac.
     elsewhere: BTreeSet<String>,
+    unreadable: BTreeSet<String>,
 }
 
 impl Paths {
     fn add(&mut self, target: &Target, ports: &BTreeSet<u16>, path: impl FnOnce() -> String) {
         let (paths, port) = match *target {
-            Target::Here(port) => (&mut self.here, port),
-            Target::Elsewhere(port) => (&mut self.elsewhere, port),
+            Target::Here(port) => (&mut self.here, Some(port)),
+            Target::Elsewhere(port) => (&mut self.elsewhere, Some(port)),
+            Target::Unreadable => (&mut self.unreadable, None),
             Target::Portless => return,
         };
-        if ports.contains(&port) {
+        if port.is_none_or(|port| ports.contains(&port)) {
             paths.insert(path());
         }
     }
@@ -147,9 +154,12 @@ impl Paths {
 /// The public paths that Funnel forwards to one of `ports`.
 fn public_paths(json: &[u8], ports: &BTreeSet<u16>) -> anyhow::Result<Paths> {
     let config: Config = serde_json::from_slice(json).context("unknown answer")?;
-    let configs: Vec<&Config> = std::iter::once(&config)
-        .chain(config.foreground.values())
-        .collect();
+    let mut configs = vec![&config];
+    let mut next = 0;
+    while let Some(&config) = configs.get(next) {
+        configs.extend(config.foreground.values().flatten());
+        next += 1;
+    }
     let public: BTreeSet<&str> = configs
         .iter()
         .flat_map(|config| &config.allow_funnel)
@@ -159,17 +169,19 @@ fn public_paths(json: &[u8], ports: &BTreeSet<u16>) -> anyhow::Result<Paths> {
     let mut paths = Paths::default();
     for config in &configs {
         for (host, web) in &config.web {
-            for (mount, handler) in &web.handlers {
-                let target = target(&handler.proxy)?;
+            let handlers = web.iter().filter_map(|web| web.handlers.as_ref()).flatten();
+            for (mount, handler) in handlers {
+                let Some(handler) = handler else { continue };
                 if public.contains(host.as_str()) {
-                    paths.add(&target, ports, || {
+                    paths.add(&target(&handler.proxy), ports, || {
                         format!("https://{host}{mount} -> {}", handler.proxy)
                     });
                 }
             }
         }
         for (listen, tcp) in &config.tcp {
-            let target = target(&tcp.forward)?;
+            let Some(tcp) = tcp else { continue };
+            let target = target(&tcp.forward);
             let suffix = format!(":{listen}");
             for host in public.iter().filter(|host| host.ends_with(&suffix)) {
                 paths.add(&target, ports, || {
@@ -185,30 +197,39 @@ fn public_paths(json: &[u8], ports: &BTreeSet<u16>) -> anyhow::Result<Paths> {
 enum Target {
     Here(u16),
     Elsewhere(u16),
-    /// A Unix socket, another host's default port or no target at all.
+    /// A Unix socket or no target at all.
     Portless,
+    Unreadable,
 }
 
 /// Reads a forwarding target: a URL, `host:port` or a bare port.
-fn target(target: &str) -> anyhow::Result<Target> {
+fn target(target: &str) -> Target {
     if target.is_empty() || target.starts_with("unix:") {
-        return Ok(Target::Portless);
+        return Target::Portless;
     }
-    let address = target.split_once("://").map_or(target, |(_, rest)| rest);
-    let address = address.split(['/', '?']).next().unwrap_or_default();
+    let (scheme, address) = match target.split_once("://") {
+        Some((scheme, address)) => (Some(scheme), address),
+        None => (None, target),
+    };
+    let address = address.split(['/', '?', '#']).next().unwrap_or_default();
     if let Ok(port) = address.parse() {
-        return Ok(Target::Here(port));
+        return Target::Here(port);
     }
     let (host, port) = match address.rsplit_once(':') {
         Some((host, port)) if !port.contains(']') => (host, Some(port)),
         _ => (address, None),
     };
-    let here = is_this_mac(host);
-    match port.and_then(|port| port.parse().ok()) {
-        Some(port) if here => Ok(Target::Here(port)),
-        Some(port) => Ok(Target::Elsewhere(port)),
-        None if here => anyhow::bail!("unknown forwarding target"),
-        None => Ok(Target::Portless),
+    let port = match (port, scheme) {
+        (Some(port), _) => port.parse().ok(),
+        (None, Some("http")) => Some(80),
+        (None, Some("https" | "https+insecure")) => Some(443),
+        (None, _) => None,
+    };
+    match port {
+        _ if host.is_empty() || host.starts_with('[') != host.ends_with(']') => Target::Unreadable,
+        Some(port) if is_this_mac(host) => Target::Here(port),
+        Some(port) => Target::Elsewhere(port),
+        None => Target::Unreadable,
     }
 }
 
