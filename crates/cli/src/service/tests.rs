@@ -3,9 +3,10 @@ use crate::inbox::token::Token;
 use crate::launchd::Instance;
 use nunchi_providers::keychain::MemoryStore;
 use std::cell::RefCell;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 mod bridge;
+mod funnel;
 
 const CONFIG: &str = "[agents.pickle]\ntransport='official'\npublic_host='x'\nlisten_port=18787\n\
                       [agents.duet]\ntransport='official'\npublic_host='x'\nlisten_port=18788\n";
@@ -24,6 +25,10 @@ struct Fake {
     /// Jobs that end up loaded although their bootstrap reports a failure.
     misreport_bootstrap: Option<&'static str>,
     refuse_bootout: Option<&'static str>,
+    /// A job that is loaded again once the daemon is unloaded, which happens last.
+    comes_back: Option<String>,
+    /// What Tailscale answers; nothing forwarded when unset.
+    funnel: Option<Result<&'static [u8], &'static str>>,
 }
 
 fn hit(pattern: Option<&str>, label: &str) -> bool {
@@ -73,6 +78,9 @@ impl Host for Fake {
         self.call("bootout", label);
         ensure!(!hit(self.refuse_bootout, label), "refused");
         self.loaded.borrow_mut().remove(label);
+        if label.contains("daemon") {
+            self.loaded.borrow_mut().extend(self.comes_back.clone());
+        }
         Ok(())
     }
     fn terminate(&self, label: &str) -> anyhow::Result<()> {
@@ -86,6 +94,10 @@ impl Host for Fake {
     fn answers(&self, _: &Probe) -> bool {
         true
     }
+    fn funnel_status(&self) -> anyhow::Result<Vec<u8>> {
+        let answer = self.funnel.unwrap_or(Ok(b"{}"));
+        answer.map(Into::into).map_err(anyhow::Error::msg)
+    }
     fn wait(
         &self,
         _: Duration,
@@ -93,6 +105,14 @@ impl Host for Fake {
     ) -> anyhow::Result<bool> {
         check()
     }
+}
+
+fn uninstall(service: &Service) -> anyhow::Result<()> {
+    service.uninstall(service.hold()?)
+}
+
+fn check(service: &Service) -> anyhow::Result<Option<String>> {
+    service.funnel_check(&service.present()?)
 }
 
 struct Rig {
@@ -211,6 +231,89 @@ fn answer_on_the_port_of_a_job_without_a_record_is_not_healthy() {
 }
 
 #[test]
+fn status_reports_a_log_file_its_job_would_refuse() {
+    let rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    let log = Job::Inbox("pickle".into()).log_path(&rig.fake.home);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "").unwrap();
+    assert!(rig.service().status().unwrap());
+    std::fs::remove_file(&log).unwrap();
+    std::os::unix::fs::symlink(rig.dir.path().join("build"), &log).unwrap();
+    assert!(!rig.service().status().unwrap());
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    assert!(!rig.service().status().unwrap());
+}
+
+#[test]
+fn job_that_is_neither_installed_nor_loaded_has_no_log_problem() {
+    let rig = Rig::new();
+    let log = Job::Daemon.log_path(&rig.fake.home);
+    std::fs::create_dir_all(&log).unwrap();
+    let service = rig.service();
+    let state = service.job_state(&Job::Daemon).unwrap();
+    assert_eq!(service.log_problem(&Job::Daemon, &state).unwrap(), None);
+}
+
+#[test]
+fn relative_path_entry_is_not_searched_for_tailscale() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let program = dir.path().join("tailscale");
+    std::fs::write(&program, "").unwrap();
+    std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).unwrap();
+    let relative = Path::new(dir.path().file_name().unwrap());
+    let found = host::tailscale(relative.as_os_str());
+    assert!(
+        found.as_ref().is_none_or(|found| found.is_absolute()),
+        "{found:?}"
+    );
+    let absolute = dir.path().canonicalize().unwrap();
+    assert_eq!(
+        host::tailscale(absolute.as_os_str()),
+        Some(absolute.join("tailscale"))
+    );
+}
+
+#[test]
+fn job_that_comes_back_after_its_removal_keeps_the_binary() {
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    let label = rig.service().label(&Job::Inbox("pickle".into()));
+    rig.fake.comes_back = Some(label.clone());
+    let err = uninstall(&rig.service()).unwrap_err().to_string();
+    assert_eq!(err.matches(&label).count(), 1, "{err}");
+    assert!(rig.service().binary().exists());
+    rig.fake.comes_back = None;
+    uninstall(&rig.service()).unwrap();
+    assert!(!rig.service().binary().exists());
+    assert!(rig.service().present().unwrap().is_empty());
+}
+
+#[test]
+fn job_that_comes_back_after_leaving_the_config_is_still_seen() {
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    std::fs::write(rig.fake.home.join("config.toml"), "").unwrap();
+    let label = rig.service().label(&Job::Inbox("pickle".into()));
+    rig.fake.comes_back = Some(label.clone());
+    let err = uninstall(&rig.service()).unwrap_err().to_string();
+    assert_eq!(err.matches(&label).count(), 1, "{err}");
+    assert!(rig.service().binary().exists());
+}
+
+#[test]
+fn job_that_failed_to_stop_and_is_still_there_is_named_once() {
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    rig.fake.refuse_bootout = Some("inbox.pickle");
+    let label = rig.service().label(&Job::Inbox("pickle".into()));
+    let err = uninstall(&rig.service()).unwrap_err().to_string();
+    assert_eq!(err.matches(&label).count(), 1, "{err}");
+    assert!(err.contains("refused"), "{err}");
+}
+
+#[test]
 fn locked_home_refuses_install_and_uninstall() {
     let rig = Rig::new();
     rig.install(&["pickle"]).unwrap();
@@ -218,11 +321,11 @@ fn locked_home_refuses_install_and_uninstall() {
     lock.lock().unwrap();
     rig.refuses(&["pickle"]);
     let before = rig.snapshot();
-    assert!(rig.service().uninstall().is_err());
+    assert!(confirm_uninstall(&rig.service(), |_| panic!("asked to confirm")).is_err());
     assert_eq!(rig.fake.take_calls(), [""; 0]);
     assert!(rig.snapshot() == before);
     lock.unlock().unwrap();
-    rig.service().uninstall().unwrap();
+    uninstall(&rig.service()).unwrap();
 }
 
 #[test]
@@ -496,7 +599,7 @@ fn uninstall_keeps_a_job_that_did_not_stop_and_can_run_again() {
     let mut rig = Rig::new();
     rig.install(&["pickle", "duet"]).unwrap();
     rig.fake.refuse_bootout = Some("inbox.pickle");
-    assert!(rig.service().uninstall().is_err());
+    assert!(uninstall(&rig.service()).is_err());
     let pickle = Job::Inbox("pickle".into());
     assert_eq!(rig.plists(), 1);
     assert!(rig.service().plist_path(&pickle).exists());
@@ -505,7 +608,7 @@ fn uninstall_keeps_a_job_that_did_not_stop_and_can_run_again() {
 
     rig.fake.refuse_bootout = None;
     for _ in 0..2 {
-        rig.service().uninstall().unwrap();
+        uninstall(&rig.service()).unwrap();
         assert_eq!(rig.plists(), 0);
         assert_eq!(*rig.fake.loaded.borrow(), BTreeSet::new());
         assert!(!rig.service().binary().exists());

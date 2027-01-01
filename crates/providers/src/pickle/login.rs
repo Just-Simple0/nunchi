@@ -27,16 +27,10 @@ use crate::LoginError;
     about = "Log in to Pickle and keep the session in the macOS keychain"
 )]
 struct Args {
-    /// Log in with a code sent by SMS. Without NUMBER it is asked for at the terminal,
-    /// which keeps it out of the shell history
-    #[arg(
-        long,
-        value_name = "NUMBER",
-        num_args = 0..=1,
-        conflicts_with = "kakao",
-        required_unless_present = "kakao"
-    )]
-    phone: Option<Option<String>>,
+    /// Log in with a code sent by SMS. The number and the code are asked for at the
+    /// terminal, which keeps them out of the shell history and the process list
+    #[arg(long, conflicts_with = "kakao", required_unless_present = "kakao")]
+    phone: bool,
     /// Log in with Kakao in the browser (for accounts that signed up with Kakao)
     #[arg(long)]
     kakao: bool,
@@ -59,10 +53,10 @@ pub async fn login(args: &[String], home: &Path) -> Result<(), LoginError> {
         std::iter::once("nunchi login pickle").chain(args.iter().map(String::as_str)),
     )?;
     let session = session(home)?;
-    let issued = match args.phone {
-        Some(Some(phone)) => phone_login(&session, &phone).await?,
-        Some(None) => phone_login(&session, &prompt_line("Phone number: ").await?).await?,
-        None => super::kakao::login(&session, home).await?,
+    let issued = if args.phone {
+        phone_login(&session, &prompt_line("Phone number: ").await?).await?
+    } else {
+        super::kakao::login(&session, home).await?
     };
     session.issue(&issued).await?;
     println!(
@@ -124,7 +118,7 @@ async fn phone_login(session: &Session, raw: &str) -> Result<Value, LoginError> 
         .get("pending_id")
         .filter(|id| !id.is_null())
         .ok_or(ApiError::Malformed("no pending_id in the SMS response"))?;
-    let code = prompt_line("SMS code: ").await?;
+    let code = hidden_code().await?;
     let request = api
         .request(Method::POST, "/api/login-sessions", None)
         .json(&json!({
@@ -161,11 +155,22 @@ async fn prompt_line(prompt: &str) -> Result<String, LoginError> {
     .await
     .map_err(|_| LoginError::Failed("reading the terminal failed".into()))?
     .map_err(|err| LoginError::Failed(format!("reading the terminal: {err}")))?;
-    let line = line.trim().to_owned();
+    entered(&line)
+}
+
+async fn hidden_code() -> Result<String, LoginError> {
+    let line = tokio::task::spawn_blocking(|| crate::terminal::hidden_line("SMS code (hidden): "))
+        .await
+        .map_err(|_| LoginError::Failed("reading the terminal failed".into()))??;
+    entered(&line)
+}
+
+fn entered(line: &str) -> Result<String, LoginError> {
+    let line = line.trim();
     if line.is_empty() {
         return Err(LoginError::Failed("no input".into()));
     }
-    Ok(line)
+    Ok(line.to_owned())
 }
 
 #[cfg(test)]
@@ -173,16 +178,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn phone_flag_takes_an_optional_number() {
+    fn phone_flag_takes_no_number() {
         let parse = |args: &[&str]| {
             Args::try_parse_from(std::iter::once("nunchi login pickle").chain(args.iter().copied()))
         };
-        assert_eq!(parse(&["--phone"]).unwrap().phone, Some(None));
-        assert_eq!(
-            parse(&["--phone", "010-0000-0000"]).unwrap().phone,
-            Some(Some("010-0000-0000".into()))
-        );
-        assert_eq!(parse(&["--kakao"]).unwrap().phone, None);
+        assert!(parse(&["--phone"]).is_ok());
+        assert!(parse(&["--phone", "010-0000-0000"]).is_err());
+        assert!(parse(&["--phone=010-0000-0000"]).is_err());
+        assert!(parse(&["--kakao"]).is_ok());
         assert!(parse(&[]).is_err());
         assert!(parse(&["--phone", "--kakao"]).is_err());
     }
