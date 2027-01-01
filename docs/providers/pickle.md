@@ -34,8 +34,9 @@
 
 ## 2. 로그인과 Keychain
 - CLI 명령
-  - `nunchi login pickle --phone [<번호>]`: SMS 요청 → 인증번호 입력 → 세션 발급.
-    번호를 빼면 터미널에서 물어 봐. 셸 히스토리에 번호가 남지 않아서 이쪽을 권장해.
+  - `nunchi login pickle --phone`: 번호 입력 → SMS 요청 → 인증번호 입력 → 세션 발급.
+    번호는 터미널에서 물어 봐. 명령줄에는 받지 않아. 프로세스 목록과 셸 히스토리에 남기 때문이야.
+    인증번호는 다른 로그인처럼 화면에 보이지 않게 입력받아서 대화형 터미널이 필요해.
   - `nunchi login pickle --kakao`: PKCE → 브라우저 → 리다이렉트 → `id_token` → 세션 발급
   - `nunchi logout pickle`: revoke → Keychain 항목 삭제
 - 카카오로 가입한 번호는 SMS 로그인이 `409 phone_taken(method=kakao)`로 막혀.
