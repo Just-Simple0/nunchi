@@ -111,12 +111,13 @@ fn approvals_hold_the_task_until_every_one_closes() {
     let history: Vec<_> = ledger
         .history(&HistoryQuery {
             search: Some("choice".into()),
+            include_details: true,
             limit: 10,
             ..Default::default()
         })
         .unwrap()
         .into_iter()
-        .map(|e| (e.kind, e.text.raw().to_owned()))
+        .map(|e| (e.kind, e.text.unwrap().raw().to_owned()))
         .collect();
     assert_eq!(
         history,
@@ -201,6 +202,7 @@ fn one_task_reads_only_its_own_approvals_and_events() {
                 all,
                 task_id: Some(task_id.into()),
                 limit: None,
+                include_details: true,
             })
             .unwrap()
             .into_iter()
@@ -246,6 +248,7 @@ fn a_limit_keeps_pending_approvals_first_then_the_newest() {
                 all: true,
                 task_id: None,
                 limit: Some(limit),
+                include_details: true,
             })
             .unwrap()
             .into_iter()

@@ -26,8 +26,11 @@ async fn daemon_rejects_v2_before_decoding_or_dispatching_requests() {
     .await;
 }
 
-#[tokio::test]
-async fn client_rejects_v2_before_decoding_removed_reply() {
+/// Replay a recorded reply to a v3 request over the real client connection.
+pub(super) async fn reply_error<T: std::fmt::Debug>(
+    reply: &str,
+    request: impl AsyncFnOnce(&Client) -> Result<T, Error>,
+) -> Error {
     let dir = tempfile::tempdir().unwrap();
     let socket = nunchi_core::socket_path(dir.path());
     let listener = UnixListener::bind(&socket).unwrap();
@@ -40,7 +43,7 @@ async fn client_rejects_v2_before_decoding_removed_reply() {
             .await
             .unwrap();
         stream
-            .write_all(b"{\"v\":2,\"body\":{\"type\":\"submitted_count\",\"data\":1}}\n")
+            .write_all(format!("{reply}\n").as_bytes())
             .await
             .unwrap();
         assert_eq!(
@@ -48,34 +51,28 @@ async fn client_rejects_v2_before_decoding_removed_reply() {
             3
         );
     };
-    let (result, ()) = tokio::join!(client.agents(), old_daemon);
+    let (result, ()) = timeout(LIMIT, async { tokio::join!(request(&client), old_daemon) })
+        .await
+        .unwrap();
+    result.unwrap_err()
+}
+
+#[tokio::test]
+async fn client_rejects_v2_before_decoding_removed_reply() {
+    let reply = r#"{"v":2,"body":{"type":"submitted_count","data":1}}"#;
     assert!(matches!(
-        result,
-        Err(Error::VersionMismatch {
+        reply_error(reply, Client::agents).await,
+        Error::VersionMismatch {
             daemon: 2,
             client: 3
-        })
+        }
     ));
 }
 
 /// What `client.agents()` fails with when the daemon answers `body`.
 async fn agents_error(body: serde_json::Value) -> Error {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = nunchi_core::socket_path(dir.path());
-    let listener = UnixListener::bind(&socket).unwrap();
-    let client = Client::new(socket);
-    let daemon = async {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut line = String::new();
-        BufReader::new(&mut stream)
-            .read_line(&mut line)
-            .await
-            .unwrap();
-        let reply = format!("{}\n", serde_json::json!({"v": 3, "body": body}));
-        stream.write_all(reply.as_bytes()).await.unwrap();
-    };
-    let (result, ()) = tokio::join!(client.agents(), daemon);
-    result.unwrap_err()
+    let reply = serde_json::json!({"v": 3, "body": body}).to_string();
+    reply_error(&reply, Client::agents).await
 }
 
 #[tokio::test]
@@ -162,8 +159,8 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
     assert_eq!(
         lines,
         [
-            "{\"v\":3,\"body\":{\"op\":\"approvals\",\"all\":true}}\n",
-            "{\"v\":3,\"body\":{\"op\":\"history\",\"agent\":null,\"search\":null,\"limit\":20}}\n",
+            "{\"v\":3,\"body\":{\"op\":\"approvals\",\"all\":true,\"include_details\":false}}\n",
+            "{\"v\":3,\"body\":{\"op\":\"history\",\"agent\":null,\"search\":null,\"limit\":20,\"include_details\":false}}\n",
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\"}}\n",
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\",\"idempotency_key\":\"k\"}}\n",
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\",\"room_id\":\"r\"}}\n",

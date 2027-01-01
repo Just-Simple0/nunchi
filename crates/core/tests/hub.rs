@@ -155,7 +155,10 @@ async fn queued_events_precede_adapter_panic_failure() {
         })
         .await
         .unwrap();
-    let sequence: Vec<_> = events.iter().map(|e| (e.kind, e.text.raw())).collect();
+    let sequence: Vec<_> = events
+        .iter()
+        .map(|e| (e.kind, e.text.as_ref().unwrap().raw()))
+        .collect();
     assert_eq!(
         sequence,
         [
@@ -247,7 +250,7 @@ async fn reply_wins_but_send_error_is_logged() {
         .unwrap();
     assert_eq!(events[1].kind, EventKind::Reply);
     assert_eq!(events[2].kind, EventKind::Failed);
-    assert_eq!(events[2].text, "late failure");
+    assert_eq!(events[2].text, Some("late failure".into()));
     assert_eq!(hub.task(&task.id).await.unwrap(), task);
 }
 
@@ -286,11 +289,9 @@ async fn restart_fails_unfinished_tasks_without_resending() {
             let failed = reopened.task(id).await.unwrap();
             assert_eq!(failed.state, TaskState::Failed);
             assert_eq!(failed.error.as_ref().map(|text| text.raw()), Some(reason));
-            assert!(
-                history
-                    .iter()
-                    .any(|e| &e.task_id == id && e.kind == EventKind::Failed && e.text == reason)
-            );
+            assert!(history.iter().any(|e| &e.task_id == id
+                && e.kind == EventKind::Failed
+                && e.text.as_ref().unwrap().raw() == reason));
         }
     }
 }

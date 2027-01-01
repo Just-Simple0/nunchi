@@ -105,7 +105,7 @@ async fn events(hub: &Hub) -> Vec<(EventKind, String)> {
     events.sort_by_key(|event| event.seq);
     events
         .into_iter()
-        .map(|e| (e.kind, e.text.raw().to_owned()))
+        .map(|e| (e.kind, e.text.unwrap().raw().to_owned()))
         .collect()
 }
 

@@ -153,7 +153,7 @@ async fn accepted_once_then_progress_and_reply_with_sequence_cursor() {
             EventKind::Reply
         ]
     );
-    assert_eq!(events[2].text, "진행");
+    assert_eq!(events[2].text, Some("진행".into()));
 }
 
 #[tokio::test]

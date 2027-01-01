@@ -8,7 +8,7 @@ mod render;
 use std::time::Duration;
 
 use nunchi_core::ipc::Client;
-use nunchi_core::model::{EventKind, HistoryQuery, Submission, Task};
+use nunchi_core::model::{HistoryQuery, Submission, Task};
 use nunchi_core::{Error, Result};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -190,17 +190,10 @@ impl NunchiMcp {
         Parameters(args): Parameters<HistoryArgs>,
     ) -> Result<CallToolResult, McpError> {
         let fence = new_fence()?;
-        // The ledger must drop hidden kinds before matching and LIMIT: a match on hidden
-        // approval text, or a short result, would leak that text one guess at a time.
-        let exclude_kinds = match args.search {
-            Some(_) => EventKind::hidden_kinds(),
-            None => Vec::new(),
-        };
         let query = HistoryQuery {
             agent: args.agent,
             search: args.search,
             limit: rows(args.limit),
-            exclude_kinds,
             ..Default::default()
         };
         let outcome = by(deadline(None), self.client.history(query)).await;
@@ -218,7 +211,7 @@ impl NunchiMcp {
         &self,
         Parameters(args): Parameters<ApprovalsArgs>,
     ) -> Result<CallToolResult, McpError> {
-        let page = self.client.approval_page(args.all, None, rows(args.limit));
+        let page = self.client.approval_page(args.all, rows(args.limit));
         let outcome = by(deadline(None), page).await;
         respond(outcome.map(|page| render::approvals(&page)))
     }

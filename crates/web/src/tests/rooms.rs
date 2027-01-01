@@ -399,7 +399,7 @@ async fn a_daemon_that_does_not_know_rooms_still_shows_the_chats() {
         } else if line.contains(r#""op":"routes""#) {
             "{\"v\":3,\"body\":{\"type\":\"routes\",\"data\":[]}}\n"
         } else if line.contains(r#""op":"approvals""#) {
-            "{\"v\":3,\"body\":{\"type\":\"approvals\",\"data\":[]}}\n"
+            "{\"v\":3,\"body\":{\"type\":\"approval_summaries\",\"data\":[]}}\n"
         } else {
             "{\"v\":3,\"body\":{\"type\":\"history\",\"data\":[]}}\n"
         })

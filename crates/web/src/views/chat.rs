@@ -302,18 +302,18 @@ fn message(
                 ),
                 false => format!("{} → {}", lang.t("나", "Me"), event.agent),
             },
-            Some(&event.text),
+            event.text.as_ref(),
         ),
-        EventKind::Reply => ("theirs", event.agent.clone(), Some(&event.text)),
+        EventKind::Reply => ("theirs", event.agent.clone(), event.text.as_ref()),
         EventKind::Progress => (
             "theirs progress",
             format!("{} · {}", event.agent, lang.t("진행", "Progress")),
-            Some(&event.text),
+            event.text.as_ref(),
         ),
         EventKind::Failed => (
             "failure",
             format!("{} · {}", event.agent, lang.t("실패", "Failed")),
-            Some(&event.text),
+            event.text.as_ref(),
         ),
         EventKind::Delivered => (
             "system",
@@ -342,7 +342,7 @@ fn message(
             @if event.kind == EventKind::Failed {
                 div class="card" {
                     (meta(lang, base, event, &who, room, true))
-                    (failure(lang, &event.text))
+                    @if let Some(text) = text { (failure(lang, text)) }
                 }
                 @if task.is_some_and(|task| task.maybe_handled) {
                     (maybe_handled_warning(lang))

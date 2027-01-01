@@ -407,8 +407,11 @@ async fn a_stop_after_a_hand_over_is_stored_and_before_it_is_sent_lets_only_that
     assert_eq!((run.step, &run.task.id), (1, &second.id));
     assert_eq!(daemon.count().await, 2);
     let events = daemon.client.history(Default::default()).await.unwrap();
-    let marked = |event: &&crate::model::Event| event.task_id == second.id && event.automatic;
-    assert!(events.iter().any(|event| marked(&event)));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.task_id == second.id && event.automatic)
+    );
 
     answer(&sink, "answer");
     daemon.client.wait(&second.id, LIMIT).await.unwrap();
@@ -667,7 +670,8 @@ async fn omitted_progress_advances_the_cursor_and_the_run_passes_the_reply() {
         .await
         .unwrap();
     assert_eq!(events[0].kind, crate::model::EventKind::Progress);
-    assert!(events[0].text.raw().starts_with("[생략한 진행 기록]"));
+    let notice = events[0].text.as_ref().unwrap();
+    assert!(notice.raw().starts_with("[생략한 진행 기록]"));
     answer(&sink, "kept answer");
     let (agent, task, _) = daemon.arrival().await;
     assert_eq!(agent, "b");
@@ -887,7 +891,7 @@ async fn an_event_dropped_when_all_others_are_recorded_ends_the_run_at_once() {
         .unwrap();
     assert_eq!(
         daemon.hub.history(&newest).await.unwrap()[0].text,
-        QUEUE.to_string()
+        Some(QUEUE.to_string().into())
     );
     drop(asked);
     assert_eq!(daemon.ended("r").await, RunStop::Unknown);

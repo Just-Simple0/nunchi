@@ -154,7 +154,7 @@ async fn shutdown_drops_blocked_send_before_reconciliation() {
         .unwrap();
     assert_eq!(history.len(), 2);
     assert_eq!(history[1].kind, EventKind::Failed);
-    assert_eq!(history[1].text, reason);
+    assert_eq!(history[1].text, Some(reason.into()));
 }
 
 /// Knows of a suspension and still waits for something before it can return it.

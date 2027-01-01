@@ -119,7 +119,8 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(events.iter().filter(|e| e.text == NOTICE).count(), 2);
+        let notice = Some(NOTICE.into());
+        assert_eq!(events.iter().filter(|e| e.text == notice).count(), 2);
     }
 
     #[test]
@@ -136,7 +137,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(last[0].text, "z");
+        assert_eq!(last[0].text, Some("z".into()));
     }
 
     #[test]
@@ -221,9 +222,9 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        assert_eq!(tail[0].text, "\0끝");
+        assert_eq!(tail[0].text, Some("\0끝".into()));
         assert_eq!(tail[1].kind, EventKind::Progress);
-        assert_eq!(tail[1].text, NOTICE);
+        assert_eq!(tail[1].text, Some(NOTICE.into()));
         assert_eq!(tail[2].kind, EventKind::Approval);
         assert_eq!(tail[3].kind, EventKind::ApprovalResolved);
         assert_eq!(tail[4].kind, EventKind::Failed);

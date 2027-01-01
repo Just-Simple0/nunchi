@@ -54,12 +54,11 @@ impl Budget {
             | ProviderEvent::Failed(text) => (text.raw().len(), false),
             ProviderEvent::Note(text) => (text.len(), true),
             ProviderEvent::Approval(card) => {
+                let base = card.key.len().saturating_add(card.question.raw().len());
                 let bytes = card
                     .options
                     .iter()
-                    .fold(card.question.raw().len(), |n, option| {
-                        n.saturating_add(option.raw().len())
-                    });
+                    .fold(base, |n, option| n.saturating_add(option.raw().len()));
                 (bytes, true)
             }
             ProviderEvent::ApprovalResolved { key, outcome } => (
@@ -103,13 +102,33 @@ mod tests {
     }
 
     #[test]
+    fn details_long_key_counts_towards_the_single_event_limit() {
+        let mut budget = Budget::default();
+        let request = |size| {
+            ProviderEvent::Approval(ApprovalRequest {
+                key: "k".repeat(size),
+                kind: ApprovalKind::Card,
+                question: "?".into(),
+                options: vec!["a".into()],
+            })
+        };
+        budget
+            .reserve(Adapter::Muse, &request(256 * 1024 - 2))
+            .unwrap();
+        let error = budget
+            .reserve(Adapter::Muse, &request(256 * 1024 - 1))
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Muse event exceeds 256 KiB");
+    }
+
+    #[test]
     fn approval_labels_count_towards_the_single_event_limit() {
         let mut budget = Budget::default();
         budget
-            .reserve(Adapter::Muse, &card(256 * 1024 - 1))
+            .reserve(Adapter::Muse, &card(256 * 1024 - 4))
             .unwrap();
         let error = budget
-            .reserve(Adapter::Muse, &card(256 * 1024))
+            .reserve(Adapter::Muse, &card(256 * 1024 - 3))
             .unwrap_err();
         assert_eq!(error.to_string(), "Muse event exceeds 256 KiB");
     }
@@ -125,7 +144,7 @@ mod tests {
             budget
                 .reserve(adapter, &ProviderEvent::Progress("x".into()))
                 .unwrap();
-            budget.reserve(adapter, &card(256 * 1024 - 1)).unwrap();
+            budget.reserve(adapter, &card(256 * 1024 - 4)).unwrap();
             assert!(
                 budget
                     .reserve(adapter, &ProviderEvent::Note("x".into()))

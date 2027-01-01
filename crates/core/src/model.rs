@@ -311,7 +311,9 @@ pub struct Event {
     pub task_id: String,
     pub agent: String,
     pub kind: EventKind,
-    pub text: ExternalText,
+    /// Absent for approval events unless the caller requested details.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<ExternalText>,
     pub ts_ms: i64,
     /// The room its task was sent from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,6 +336,9 @@ pub struct HistoryQuery {
     pub search: Option<String>,
     /// Newest events to return; clamped to 1..=1000.
     pub limit: u32,
+    /// Send even false: older daemons must refuse rather than return unfiltered history.
+    #[serde(default)]
+    pub include_details: bool,
     /// Event kinds left out before search matching and the limit apply, so a hidden
     /// event can neither match a search nor take a slot in the result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -352,6 +357,9 @@ pub struct HistoryQuery {
 pub struct ApprovalQuery {
     /// Include the ones that are no longer pending.
     pub all: bool,
+    /// Like HistoryQuery::include_details, always sent by clients that know this field.
+    #[serde(default)]
+    pub include_details: bool,
     /// Only this task's approvals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,

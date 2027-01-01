@@ -107,9 +107,10 @@ async fn progress_limit_keeps_the_reply_and_one_notice() {
         })
         .await
         .unwrap();
-    assert_eq!(tail[0].text, "2048");
+    assert_eq!(tail[0].text, Some("2048".into()));
     assert_eq!(tail[1].kind, EventKind::Progress);
-    assert!(tail[1].text.raw().starts_with("[생략한 진행 기록]"));
+    let notice = tail[1].text.as_ref().unwrap();
+    assert!(notice.raw().starts_with("[생략한 진행 기록]"));
     assert_eq!(tail[2].kind, EventKind::Reply);
 }
 
@@ -162,7 +163,7 @@ async fn accepted_emits_are_recorded_and_later_ones_get_sink_closed() {
         .await
         .unwrap()
         .into_iter()
-        .map(|e| (e.kind, e.text))
+        .map(|e| (e.kind, e.text.unwrap()))
         .collect();
     assert_eq!(history.len(), 3);
     assert_eq!(history[0], (EventKind::Submitted, "hello".into()));

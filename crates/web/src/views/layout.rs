@@ -157,7 +157,7 @@ pub(super) struct Menu {
 pub(super) async fn nav(lang: Lang, app: &App, section: Section<'_>) -> Menu {
     let base = &app.secrets.base;
     let agents = Agents::read(app).await;
-    let waiting = data::approvals(&app.client, false, None).await;
+    let waiting = data::pending(&app.client).await;
     let rooms = data::rooms(&app.client, RoomQuery::default()).await;
     // An older daemon can still refresh the rest of the menu.
     let requests = app
