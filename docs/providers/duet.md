@@ -116,7 +116,8 @@ Duet에게는 자기 작업과 자기가 남긴 부탁만 보여. 기록 검색,
    nunchi를 새로 빌드하면 같은 `install`을 다시 실행해. 확인은 `nunchi service status`, 제거는 6절대로 경로를 닫은 뒤 `nunchi service uninstall`이야.
    자세한 내용은 `pickle-inbox.md` 1절의 상시 실행을 봐. 터미널에서 `nunchi inbox serve duet`을 직접 띄워도 되지만, 그때는 새 빌드로 데몬과 함께 다시 시작해.
    ```sh
-   tailscale funnel --bg --set-path=/duet http://127.0.0.1:8788/duet
+   port=8788   # config.toml의 listen_port를 바꿨으면 그 값
+   tailscale funnel --bg --set-path=/duet "http://127.0.0.1:$port/duet"
    tailscale funnel status
    ```
 3. claude.ai의 커넥터 화면에서 **Add custom connector**를 누르고 `https://<기기>.<tailnet>.ts.net/duet/mcp`를 넣어.

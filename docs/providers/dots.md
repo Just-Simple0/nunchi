@@ -186,8 +186,9 @@ nunchi service status                # 브리지는 인증 없이 열려 있는 
 1. Funnel(사람이 직접): 스파이크 때 만든 루트 `/` 같은 예전 규칙이 있으면 먼저 `tailscale funnel reset`을 실행해.
    `public_base_url = "https://<기기>.<tailnet>.ts.net"`(포트 없음)으로 설정하고 브리지를 띄운 뒤(`nunchi service install …` 또는 `nunchi dots serve`) 별도 터미널에서 공개해.
    ```sh
+   port=8765   # config.toml의 bridge_port를 바꿨으면 그 값
    for p in /.well-known /authorize /token /revoke /consent /mcp; do
-     tailscale funnel --bg --set-path=$p http://127.0.0.1:8765$p
+     tailscale funnel --bg --set-path=$p "http://127.0.0.1:$port$p"
    done
    tailscale funnel status   # Dots만 쓰면 이 6줄뿐이야. /v1과 루트 /는 없어야 해
    ```
