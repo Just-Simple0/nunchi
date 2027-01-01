@@ -36,17 +36,25 @@ pub(super) enum Action<'a> {
 }
 
 pub(super) fn prepare(home: &Path, settings: &Settings) -> anyhow::Result<()> {
+    refuse_links(home, settings)?;
     nunchi_core::prepare_home(home)?;
     let root = home.join("dots");
-    ensure!(!root.is_symlink(), "dots directory must not be a symlink");
     nunchi_core::prepare_home(&root)?;
     if settings.directory != root {
-        ensure!(
-            !settings.directory.is_symlink(),
-            "test directory must not be a symlink"
-        );
         nunchi_core::prepare_home(&settings.directory)?;
     }
+    Ok(())
+}
+
+fn refuse_links(home: &Path, settings: &Settings) -> anyhow::Result<()> {
+    ensure!(
+        !home.join("dots").is_symlink(),
+        "dots directory must not be a symlink"
+    );
+    ensure!(
+        !settings.directory.is_symlink(),
+        "test directory must not be a symlink"
+    );
     ensure!(
         !settings.directory.join("data").is_symlink()
             && !settings.directory.join("data/bridge.sqlite3").is_symlink(),
@@ -100,7 +108,9 @@ impl Python {
     }
 }
 
+/// Changes nothing and reads no key. The checks that run no program come first.
 pub(super) fn require_runtime(home: &Path, settings: &Settings) -> anyhow::Result<()> {
+    refuse_links(home, settings)?;
     ensure!(
         Path::new(SANDBOX).is_file() && access(SANDBOX, Access::EXEC_OK).is_ok(),
         "dots-bridge requires {SANDBOX}; refusing to run without the sandbox"

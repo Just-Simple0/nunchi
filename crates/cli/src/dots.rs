@@ -194,6 +194,9 @@ mod tests {
         let s = settings(home.path());
         std::os::unix::fs::symlink(other.path(), &s.directory).unwrap();
         assert!(prepare(home.path(), &s).is_err());
+        // Also before the version check runs the Python found behind the link.
+        let err = launcher::require_runtime(home.path(), &s).unwrap_err();
+        assert!(err.to_string().contains("must not be a symlink"), "{err}");
     }
 
     #[test]
