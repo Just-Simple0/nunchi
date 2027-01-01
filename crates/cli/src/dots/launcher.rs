@@ -12,13 +12,18 @@ const PROFILE: &str = r##"
 (allow default)
 (deny file-write* process-exec job-creation lsopen appleevent-send)
 (deny file-read* (subpath (param "ROOT")))
-(allow file-read-metadata (literal (param "ROOT")))
+(allow file-read-metadata (literal (param "ROOT")) (literal (param "DOTS"))
+       (literal (param "PARENT")) (literal (param "LOCK")) (literal (param "SOCKET")))
+(allow file-read* (subpath (param "VENV")))
+(allow file-write-create file-write-unlink file-write-mode
+       (require-all (literal (param "SOCKET")) (vnode-type SOCKET)))
 (allow file-read* file-write* (subpath (param "BRIDGE"))
        (literal (param "LOG")) (literal (param "ROTATED")))
 (deny file-write* (subpath (param "VENV"))
       (literal (param "SCRIPT")) (literal (param "CONFIG"))
       (literal (param "PY")) (literal (param "REAL")) (literal (param "APP")))
 (allow process-exec (literal (param "PY")) (literal (param "REAL")) (literal (param "APP")))
+(deny file-write* (literal (param "DAEMON")))
 (deny network-outbound (remote unix-socket (path-literal (param "DAEMON"))))
 (deny mach-lookup
       (global-name-regex #"^com\.apple\.(SecurityServer|securityd|launchd|xpc\.launchd|lsd|appleeventsd|coreservices\.(launchservicesd|appleevents))"))
@@ -60,7 +65,7 @@ impl Python {
     fn resolve(home: &Path, settings: &Settings) -> anyhow::Result<Self> {
         let python = &settings.python;
         let root = home.canonicalize()?;
-        let dir = root.join(settings.directory.strip_prefix(home)?);
+        let venv = root.join("dots/venv");
         let configured = python
             .parent()
             .context("missing Python directory")?
@@ -81,11 +86,11 @@ impl Python {
             _ => resolved.clone(),
         };
         ensure!(
-            (!python.starts_with(home) || python.starts_with(&settings.directory))
+            (!python.starts_with(home) || python.starts_with(home.join("dots/venv")))
                 && [&configured, &resolved, &application]
                     .iter()
-                    .all(|p| !p.starts_with(&root) || p.starts_with(&dir)),
-            "bridge_python is inside the nunchi home but outside the bridge directory; use dots/venv/bin/python or an external Python"
+                    .all(|p| !p.starts_with(&root) || p.starts_with(&venv)),
+            "bridge_python inside the nunchi home must be in dots/venv; use dots/venv/bin/python or an external Python"
         );
         Ok(Self {
             configured,
@@ -121,6 +126,17 @@ pub(super) fn isolated_command(
     let python = Python::resolve(home, settings)?;
     let home = home.canonicalize()?;
     let dir = settings.directory.canonicalize()?;
+    let dots = home.join("dots");
+    // A stale socket may exist; resolve its parent, never follow the final component.
+    let parent = match action {
+        Action::Serve(_) | Action::Launchd(_) => settings
+            .socket
+            .parent()
+            .context("missing bridge socket directory")?
+            .canonicalize()?,
+        Action::Revoke(_) => dir.clone(),
+    };
+    let socket = parent.join(settings.socket.file_name().context("missing socket name")?);
     // Without launchd both exceptions name an already allowed directory.
     let (log, rotated) = match action {
         Action::Launchd(_) => {
@@ -133,7 +149,11 @@ pub(super) fn isolated_command(
     for (name, path) in [
         ("ROOT=", &home),
         ("BRIDGE=", &dir),
-        ("VENV=", &dir.join("venv")),
+        ("DOTS=", &dots),
+        ("VENV=", &dots.join("venv")),
+        ("PARENT=", &parent),
+        ("LOCK=", &parent.join("bridge.lock")),
+        ("SOCKET=", &socket),
         ("SCRIPT=", &dir.join("serve.py")),
         ("CONFIG=", &dir.join("bridge.toml")),
         ("PY=", &python.configured),

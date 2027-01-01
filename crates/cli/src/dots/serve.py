@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 
 TCP_LIMIT: Final = 64
 REQUEST_SECONDS: Final = 15
+DRAIN_SECONDS: Final = 60
 DAY: Final = 86400
 PUBLIC: Final = frozenset({".well-known", "authorize", "token", "revoke", "consent", "mcp"})
 
@@ -187,6 +188,7 @@ def protocol() -> type[H11Protocol]:
 
     class BridgeProtocol(H11Protocol):
         timer: TimerHandle | None = None
+        drain: TimerHandle | None = None
 
         def connection_made(self, transport: Transport) -> None:
             super().connection_made(transport)
@@ -197,7 +199,20 @@ def protocol() -> type[H11Protocol]:
                 return
             admitted.add(self)
             self.app = self.public
-            self.timer = self.loop.call_later(REQUEST_SECONDS, transport.abort)
+            # Resume writing only after the whole backlog has drained.
+            transport.set_write_buffer_limits(high=0)
+            self.timer = self.loop.call_later(REQUEST_SECONDS, transport.close)
+
+        def pause_writing(self) -> None:
+            super().pause_writing()
+            if self in admitted:
+                self.drain = self.loop.call_later(DRAIN_SECONDS, self.transport.abort)
+
+        def resume_writing(self) -> None:
+            if self.drain is not None:
+                self.drain.cancel()
+                self.drain = None
+            super().resume_writing()
 
         async def public(self, scope: Scope, receive: Receive, send: Send) -> None:
             path = scope["path"]
@@ -215,7 +230,7 @@ def protocol() -> type[H11Protocol]:
             # The parser also enters IDLE for the next keep-alive or pipelined request.
             if self.conn.their_state in (h11.IDLE, h11.SEND_BODY):
                 if self.timer is None:
-                    self.timer = self.loop.call_later(REQUEST_SECONDS, self.transport.abort)
+                    self.timer = self.loop.call_later(REQUEST_SECONDS, self.transport.close)
             elif self.timer is not None:
                 self.timer.cancel()
                 self.timer = None
@@ -224,6 +239,8 @@ def protocol() -> type[H11Protocol]:
             admitted.discard(self)
             if self.timer is not None:
                 self.timer.cancel()
+            if self.drain is not None:
+                self.drain.cancel()
             super().connection_lost(exc)
 
     return BridgeProtocol

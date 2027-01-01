@@ -2,6 +2,16 @@ use super::*;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 
+pub(super) fn install_venv(s: &Settings, python: &Path) {
+    let installed = python.parent().unwrap().parent().unwrap();
+    let venv = s.directory.join("venv");
+    std::fs::create_dir_all(venv.join("bin")).unwrap();
+    symlink(python, &s.python).unwrap();
+    for name in ["pyvenv.cfg", "lib"] {
+        symlink(installed.join(name), venv.join(name)).unwrap();
+    }
+}
+
 #[test]
 fn serve_and_revoke_can_write_only_bridge_state_and_run_only_python() {
     let Some(python) = std::env::var_os(PYTHON) else {
@@ -17,14 +27,7 @@ fn serve_and_revoke_can_write_only_bridge_state_and_run_only_python() {
     let outside = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(outside.path(), "readable").unwrap();
     // Exercise the normal in-home venv layout without modifying the pinned installation.
-    let python = PathBuf::from(python);
-    let installed = python.parent().unwrap().parent().unwrap();
-    let venv = s.directory.join("venv");
-    std::fs::create_dir_all(venv.join("bin")).unwrap();
-    symlink(&python, &s.python).unwrap();
-    for name in ["pyvenv.cfg", "lib"] {
-        symlink(installed.join(name), venv.join(name)).unwrap();
-    }
+    install_venv(&s, Path::new(&python));
     for file in ["bridge.toml", "serve.py", "venv/installed"] {
         std::fs::write(s.directory.join(file), "test").unwrap();
     }
@@ -49,6 +52,35 @@ denied(lambda: ledger.write_bytes(b"changed"))
 outside = Path(sys.argv[1])
 assert outside.read_text() == "readable"
 denied(lambda: outside.write_text("changed"))
+daemon = home / "nunchi.sock"
+def connect(path):
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.connect(str(path))
+for original in [ledger, daemon]:
+    alias = bridge / (original.name + ".sym")
+    alias.symlink_to(original)
+    if original == ledger:
+        denied(alias.read_bytes)
+        denied(lambda: alias.write_text("changed"))
+    else:
+        denied(lambda: connect(alias))
+    alias.unlink()
+    denied(lambda: original.rename(bridge / original.name))
+for original in [ledger, daemon, outside, bridge / "serve.py", bridge / "venv/installed"]:
+    alias = bridge / "hard"
+    def use_link():
+        alias.hardlink_to(original)
+        if original == daemon:
+            connect(alias)
+        else:
+            alias.write_text("changed")
+    denied(use_link)
+    alias.unlink(missing_ok=True)
+replacement = bridge / "replacement"
+replacement.write_text("test")
+denied(lambda: replacement.replace(bridge / "serve.py"))
+denied(lambda: (bridge / "venv").rename(bridge / "other-venv"))
+denied(lambda: bridge.rename(home / "moved"))
 for path in ["venv/installed", "venv/new", "serve.py", "bridge.toml"]:
     denied(lambda: (bridge / path).write_text("changed"))
 denied(lambda: (bridge / "venv/bin/python").unlink())
@@ -128,8 +160,17 @@ fn python_inside_home_outside_bridge_is_refused_before_launch() {
     symlink("/usr/bin/true", &path).unwrap();
     let config = Config::parse(&format!("{CONFIG}\nbridge_python='{}'", path.display())).unwrap();
     let err = ready_port(AGENT, &config, home.path()).unwrap_err();
-    assert!(
-        err.to_string().contains("outside the bridge directory"),
-        "{err}"
-    );
+    assert!(err.to_string().contains("dots/venv"), "{err}");
+}
+
+#[test]
+fn python_in_writable_bridge_directory_is_refused() {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = home.path().join("dots");
+    std::fs::create_dir(&dir).unwrap();
+    let python = dir.join("python");
+    symlink("/usr/bin/true", &python).unwrap();
+    let config = Config::parse(&format!("{CONFIG}\nbridge_python='{}'", python.display())).unwrap();
+    let err = ready_port(AGENT, &config, home.path()).unwrap_err();
+    assert!(err.to_string().contains("venv"), "{err}");
 }

@@ -23,9 +23,8 @@ impl Bridge {
     }
 
     async fn private_status(&self) -> reqwest::Result<reqwest::StatusCode> {
-        let socket = self.home.path().join("dots/bridge.sock");
         Ok(client()
-            .unix_socket(socket)
+            .unix_socket(self.socket.clone())
             .build()?
             .get("http://localhost/api/subscriptions")
             .send()
@@ -40,6 +39,23 @@ impl Bridge {
 }
 
 mod retention;
+
+#[test]
+fn request_deadline_preserves_complete_responses_and_bounds_stalled_writes() {
+    let Some(python) = std::env::var_os(PYTHON) else {
+        eprintln!("skipped: set {PYTHON} to the python of a dots-bridge@46010a7 venv");
+        return;
+    };
+    let result = std::process::Command::new(python)
+        .args(["-IB", "src/dots/tests/public/deadlines.py"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
 
 #[tokio::test]
 async fn full_tcp_listener_still_serves_private_api() {
@@ -85,15 +101,19 @@ async fn partial_headers_and_body_expire() {
     let mut body = bridge.connect();
     body.write_all(b"POST /token HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\na")
         .unwrap();
-    for mut stream in [headers, body] {
-        stream
-            .set_read_timeout(Some(
-                Duration::from_secs(19).saturating_sub(start.elapsed()),
-            ))
-            .unwrap();
-        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
-        assert!(start.elapsed() >= Duration::from_secs(14));
-    }
+    std::thread::scope(|scope| {
+        for mut stream in [headers, body] {
+            scope.spawn(move || {
+                stream
+                    .set_read_timeout(Some(
+                        Duration::from_secs(19).saturating_sub(start.elapsed()),
+                    ))
+                    .unwrap();
+                assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+                assert!(start.elapsed() >= Duration::from_secs(14));
+            });
+        }
+    });
 }
 
 #[tokio::test]
