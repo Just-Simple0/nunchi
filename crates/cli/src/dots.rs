@@ -27,7 +27,7 @@ pub(super) enum Command {
         #[arg(long, hide = true)]
         launchd: bool,
     },
-    /// Revoke all OAuth grants and subscriptions in the local bridge database
+    /// Revoke all local OAuth grants and subscriptions while serve is stopped
     Revoke,
     /// List active subscriptions over the private Unix socket
     Subscriptions,
@@ -113,10 +113,11 @@ fn dispatch(command: Command, home: &Path, store: Arc<dyn SecretStore>) -> anyho
         }
         Command::Revoke => {
             prepare(home, &settings)?;
+            let lock = rotate::maintenance_lock(&settings)?;
             rotate::refuse_damaged(&settings)?;
             launcher::require_runtime(home, &settings)?;
             let keys = Keys::load_or_create(&*store, home, &settings)?;
-            execute(launcher(&settings, &keys, Action::Revoke(home))?)
+            execute(launcher(&settings, &keys, Action::Revoke(home))?, lock)
         }
     }
 }
@@ -137,7 +138,7 @@ fn serve(
     // Before the keys: a rotation must not delete one between here and the bridge's exit.
     let lock = rotate::bridge_lock(
         settings,
-        "dots-bridge is already running for this home, or a key rotation is in progress",
+        "dots-bridge is already running for this home, or a key rotation or revoke is in progress",
     )?;
     launcher::require_runtime(home, settings)?;
     let keys = Keys::load_or_create(store, home, settings)?;
@@ -156,15 +157,15 @@ fn serve(
         // The bridge keeps this pid and socket.
         Instance::record(&job, home)?;
     }
-    // Nothing is spawned from here on, so only the bridge inherits the lock and the socket.
-    fcntl_setfd(&lock, FdFlags::empty())?;
     if let Some(socket) = &adopted {
         fcntl_setfd(socket, FdFlags::empty())?;
     }
-    execute(bridge)
+    execute(bridge, lock)
 }
 
-fn execute(mut bridge: std::process::Command) -> anyhow::Result<()> {
+fn execute(mut bridge: std::process::Command, lock: std::fs::File) -> anyhow::Result<()> {
+    // Only the final exec inherits the flock, through sandbox-exec and Python.
+    fcntl_setfd(&lock, FdFlags::empty())?;
     // Keep the bridge's stdout, signals and exit status intact.
     Err(bridge.exec()).context("starting dots-bridge through /usr/bin/sandbox-exec")
 }

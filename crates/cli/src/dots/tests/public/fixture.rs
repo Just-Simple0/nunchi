@@ -18,6 +18,13 @@ impl Drop for Bridge {
 }
 
 impl Bridge {
+    pub(super) fn stop(&mut self) {
+        let pid = rustix::process::Pid::from_child(&self.child);
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        assert_eq!(self.child.wait().unwrap().code(), Some(143));
+        assert!(!self.socket.exists());
+    }
+
     pub(super) async fn start() -> Option<Self> {
         Self::start_with(|_, _, _| {}).await
     }
@@ -155,12 +162,9 @@ async fn foreground_serve_uses_private_data_without_launchd_log_permissions() {
         };
         assert_eq!(status, 401, "{case}");
         assert_eq!(data.metadata().unwrap().permissions().mode() & 0o777, 0o700);
-        assert!(data.join("bridge.sqlite3").is_file());
         assert!(!job().log_path(bridge.home.path()).exists());
-        let pid = rustix::process::Pid::from_child(&bridge.child);
-        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-        assert_eq!(bridge.child.wait().unwrap().code(), Some(143));
-        assert!(!bridge.socket.exists());
+        bridge.stop();
+        assert!(data.join("bridge.sqlite3").is_file());
     }
 }
 
@@ -204,8 +208,13 @@ async fn separate_socket(external: bool) {
     assert!(!home.path().join("dots/data/bridge.sqlite3").exists());
     let mut bridge = Bridge::launch(home, (s, keys), listener).await;
     assert_eq!(bridge.private_status().await.unwrap(), 401);
-    let pid = rustix::process::Pid::from_child(&bridge.child);
-    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
-    assert_eq!(bridge.child.wait().unwrap().code(), Some(143));
-    assert!(!endpoint.exists());
+    bridge.stop();
+    let s = Settings::parse(&config.agents[AGENT], bridge.home.path()).unwrap();
+    let result = launcher(&s, &bridge.keys, Action::Revoke(bridge.home.path()))
+        .unwrap()
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let reply: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(reply["revoked"], true);
 }

@@ -28,20 +28,25 @@ fn seed(home: &Path, s: &Settings, keys: &Keys) {
 
 #[tokio::test]
 async fn startup_prunes_only_expired_terminal_messages_after_thirty_days() {
-    let Some(bridge) = Bridge::start_with(seed).await else {
+    let Some(mut bridge) = Bridge::start_with(seed).await else {
         return;
     };
+    // Uvicorn sets Date on tick zero, then awaits prune before acting on SIGTERM.
+    // Wait for that tick, not just a listening socket, and reap before opening SQLite.
+    let response = client()
+        .build()
+        .unwrap()
+        .get(bridge.url("/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert!(response.headers().contains_key("date"));
+    bridge.stop();
     let db = Connection::open(bridge.home.path().join("dots/data/bridge.sqlite3")).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let rows = loop {
-        let rows: String = db.query_row(
-            "SELECT group_concat(request_id) FROM (SELECT request_id FROM messages ORDER BY request_id)",
-            [], |r| r.get(0)).unwrap();
-        if !rows.contains("old") || Instant::now() >= deadline {
-            break rows;
-        }
-        tokio::task::yield_now().await;
-    };
+    let rows: String = db.query_row(
+        "SELECT group_concat(request_id) FROM (SELECT request_id FROM messages ORDER BY request_id)",
+        [], |r| r.get(0)).unwrap();
     assert_eq!(rows, "queued,recent,waiting");
     let logins: i64 = db
         .query_row("SELECT count(*) FROM oauth_pending", [], |r| r.get(0))
