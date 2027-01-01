@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use nunchi_core::model::TaskState;
+use nunchi_core::model::{Task, TaskState};
 use nunchi_core::provider::ProviderEvent;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -27,7 +27,8 @@ async fn agent_and_user_text_is_only_ever_text() {
     }
 }
 
-const HIDDEN: &str = "marked\u{202e}\u{2066}\u{200b}\u{2028}end";
+/// Appended to a word of its own for each place, so that no place passes on another's text.
+const HIDDEN: &str = "\u{202e}\u{2066}\u{200b}\u{2028}end";
 
 async fn only_ever_text(lang: Lang) {
     let (daemon, web) = logged_in_with(lang).await;
@@ -43,16 +44,20 @@ async fn only_ever_text(lang: Lang) {
     let waiting = daemon.ask(HOSTILE, HOSTILE).await;
     daemon.approval(&waiting, HOSTILE, HOSTILE, HOSTILE);
     // One of each place an assistant's text can be shown, with characters that cannot be seen.
-    let working = daemon.ask("helper", HIDDEN).await;
-    daemon.record(&working.id, ProviderEvent::Progress(HIDDEN.into()));
-    let replied = daemon.ask("helper", HIDDEN).await;
-    daemon.record(&replied.id, ProviderEvent::Reply(HIDDEN.into()));
-    let lost = daemon.ask("helper", HIDDEN).await;
-    daemon.record(&lost.id, ProviderEvent::Failed(HIDDEN.into()));
-    let asking = daemon.ask("helper", HIDDEN).await;
-    daemon.approval(&asking, "hidden", HIDDEN, HIDDEN);
+    let hidden = |word: &str| format!("{word}{HIDDEN}");
+    let working = daemon.ask("helper", &hidden("working")).await;
+    daemon.record(&working.id, ProviderEvent::Progress(hidden("progress")));
+    let replied = daemon.ask("helper", &hidden("prompt")).await;
+    daemon.record(&replied.id, ProviderEvent::Reply(hidden("reply")));
+    let lost = daemon.ask("helper", &hidden("lost")).await;
+    daemon.record(&lost.id, ProviderEvent::Failed(hidden("failure")));
+    let asking = daemon.ask("helper", &hidden("asking")).await;
+    daemon.approval(&asking, "hidden", &hidden("question"), &hidden("option"));
     // The daemon refuses a hostile id here, but keeps any reason text.
-    let reason = format!(r#"<script>alert(1)</script>"'><img src=x>{HIDDEN}"#);
+    let reason = format!(
+        r#"<script>alert(1)</script>"'><img src=x>{}"#,
+        hidden("route")
+    );
     daemon
         .client()
         .disable_route("helper", &reason)
@@ -76,18 +81,23 @@ async fn only_ever_text(lang: Lang) {
         format!("/task?id={hostile}"),
     ];
     let failed_detail = format!("/part/task?id={}", failed.id);
-    let mut shows_hidden = vec![
-        "/part/chat".to_owned(),
-        "/part/tasks".to_owned(),
-        "/part/tasks?filter=now".to_owned(),
-        "/part/approvals?all=true".to_owned(),
-        "/part/search?q=marked".to_owned(),
+    let detail = |task: &Task| format!("/part/task?id={}", task.id);
+    // Where each word has to be, written out.
+    let shows_hidden: [(String, &[&str]); 9] = [
+        (
+            "/part/chat".into(),
+            &["progress", "reply", "failure", "working", "route"],
+        ),
+        ("/part/tasks".into(), &["working", "prompt"]),
+        ("/part/tasks?filter=now".into(), &["working", "progress"]),
+        ("/part/approvals?all=true".into(), &["question", "option"]),
+        ("/part/search?q=reply".into(), &["reply"]),
+        (detail(&working), &["working", "progress"]),
+        (detail(&replied), &["prompt", "reply"]),
+        (detail(&lost), &["failure"]),
+        (detail(&asking), &["question", "option"]),
     ];
-    paths.extend(["/part/tasks?filter=now", "/part/search?q=marked"].map(str::to_owned));
-    for task in [&working, &replied, &lost, &asking] {
-        shows_hidden.push(format!("/part/task?id={}", task.id));
-        paths.push(format!("/part/task?id={}", task.id));
-    }
+    paths.extend(shows_hidden.iter().map(|(path, _)| path.clone()));
     for task in [&answered, &failed, &waiting] {
         paths.push(format!("/task?id={}", task.id));
         paths.push(format!("/part/task?id={}", task.id));
@@ -113,12 +123,12 @@ async fn only_ever_text(lang: Lang) {
             "{path} has a hidden character"
         );
     }
-    for path in &shows_hidden {
+    for (path, words) in &shows_hidden {
         let body = &bodies.iter().find(|(p, _)| p == path).unwrap().1;
-        assert!(
-            body.contains(r"marked\u{202e}\u{2066}\u{200b}\u{2028}end"),
-            "{path}"
-        );
+        for word in *words {
+            let shown = format!(r"{word}\u{{202e}}\u{{2066}}\u{{200b}}\u{{2028}}end");
+            assert!(body.contains(&shown), "{path} lacks {word}");
+        }
     }
     // The text is there, escaped, so the checks above are not passing on empty pages.
     for path in [
