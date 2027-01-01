@@ -637,12 +637,19 @@ async fn a_stop_that_cannot_be_stored_is_tried_again_without_any_news() {
 #[tokio::test]
 async fn omitted_progress_advances_the_cursor_and_the_run_passes_the_reply() {
     let mut daemon = start().await;
-    daemon.begin("r", ["a", "b"]).await;
+    let first = daemon.begin("r", ["a", "b"]).await;
     let (_, _, sink) = daemon.arrival().await;
+    daemon
+        .db()
+        .execute("UPDATE tasks SET updated_ms=0 WHERE id=?1", [&first.id])
+        .unwrap();
     let oversized = ProviderEvent::Progress("x".repeat(8 * 1024 * 1024 + 1));
     sink.emit_with_state(oversized, "cursor", "42")
         .await
         .unwrap();
+    let working = daemon.client.status(&first.id).await.unwrap();
+    assert_eq!(working.state, TaskState::Working);
+    assert_ne!(working.updated_ms, 0);
     assert_eq!(
         sink.state().get("cursor").await.unwrap().as_deref(),
         Some("42")

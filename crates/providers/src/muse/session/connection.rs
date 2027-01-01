@@ -142,7 +142,7 @@ async fn open(
             Some(old) => {
                 let rotation = format!("서버 키 회전 {}→{}", &old[..16], &hex[..16]);
                 events
-                    .emit_with_state(ProviderEvent::Progress(rotation), &key, &hex)
+                    .emit_with_state(ProviderEvent::Note(rotation), &key, &hex)
                     .await?;
             }
             None => sink.state().set(&key, &hex).await?,

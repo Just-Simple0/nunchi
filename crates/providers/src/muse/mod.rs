@@ -75,7 +75,7 @@ impl Provider for Muse {
     }
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
-        let mut events = budget::TaskEvents::new(&sink);
+        let mut events = budget::TaskEvents::new(&sink, crate::task_events::Adapter::Muse);
         let mut session = serial(&self.queue, |event| events.emit(event)).await?;
         if let Some(reason) = self.latch.reason() {
             return Err(ProviderError::Blocked {

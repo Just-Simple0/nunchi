@@ -291,10 +291,10 @@ impl Queue<'_> {
                 } else {
                     ProviderEvent::Progress(answer.text)
                 };
-                let next = match Ledger::try_append(conn, task, &event, self.now)? {
-                    super::Append::Stored(next) => next,
-                    super::Append::ProgressLimit(_) => return Ok(Outcome::ProgressLimit),
-                };
+                if !super::insert_event(conn, &id, &event, self.now)? {
+                    return Ok(Outcome::ProgressLimit);
+                }
+                let next = Ledger::apply_event(conn, task, &event, self.now)?;
                 conn.execute(
                     "UPDATE inbox SET deadline=?2,lease=?3 WHERE task_id=?1",
                     params![

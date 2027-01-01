@@ -80,7 +80,9 @@ impl Provider for Pickle {
     }
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
-        let _turn = serial(&self.queue, |event| sink.emit(event)).await?;
+        use crate::task_events::{Adapter, TaskEvents};
+        let mut events = TaskEvents::new(&sink, Adapter::Pickle);
+        let _turn = serial(&self.queue, |event| events.emit(event)).await?;
         if let Some(reason) = self.latch.reason() {
             return Err(ProviderError::Blocked {
                 reason: format!("not sent: an earlier Pickle task hit a block signal ({reason})"),
@@ -91,7 +93,7 @@ impl Provider for Pickle {
             &self.latch,
             &self.settings,
             &task.prompt,
-            &sink,
+            &mut events,
         )
         .await;
         if let Err(ProviderError::Blocked { reason }) = &outcome {
@@ -135,7 +137,7 @@ pub(crate) async fn serial<'a, T>(
     match queue.try_lock() {
         Ok(turn) => Ok(turn),
         Err(_) => {
-            emit(ProviderEvent::Progress("앞 작업 대기 중".into()))?;
+            emit(ProviderEvent::Note("앞 작업 대기 중".into()))?;
             Ok(queue.lock().await)
         }
     }

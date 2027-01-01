@@ -382,10 +382,10 @@ fn check_pushes(
 /// missed events.
 fn notice(count: usize, at_least: bool, missed: bool) -> Option<ProviderEvent> {
     match unstored(count, at_least) {
-        Some(ProviderEvent::Progress(text)) if missed => {
-            Some(ProviderEvent::Progress(format!("{text} {MAY_MISS}")))
+        Some(ProviderEvent::Note(text)) if missed => {
+            Some(ProviderEvent::Note(format!("{text} {MAY_MISS}")))
         }
-        None if missed => Some(ProviderEvent::Progress(format!(
+        None if missed => Some(ProviderEvent::Note(format!(
             "[저장하지 않은 메시지] {MAY_MISS}"
         ))),
         event => event,

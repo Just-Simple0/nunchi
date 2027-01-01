@@ -254,25 +254,18 @@ impl Ledger {
     }
 
     fn append(tx: &Connection, current: Task, event: &ProviderEvent, now: i64) -> Result<Task> {
-        match Self::try_append(tx, current, event, now)? {
-            Append::Stored(task) => Ok(task),
-            Append::ProgressLimit(task) => {
-                // Unlike the inbox, an adapter has no refusal to show the user.
-                progress::note_once(tx, &task.id, now)?;
-                Ok(task)
-            }
+        if !insert_event(tx, &current.id, event, now)? {
+            progress::note(tx, &current.id, progress::Note::Omission, now)?;
         }
+        Self::apply_event(tx, current, event, now)
     }
 
-    fn try_append(
+    fn apply_event(
         tx: &Connection,
         current: Task,
         event: &ProviderEvent,
         now: i64,
-    ) -> Result<Append> {
-        if !insert_event(tx, &current.id, event.kind(), &event.text(), now)? {
-            return Ok(Append::ProgressLimit(current));
-        }
+    ) -> Result<Task> {
         let task = if current.state.is_terminal() {
             current
         } else {
@@ -287,6 +280,7 @@ impl Ledger {
                 ProviderEvent::Delivered
                 | ProviderEvent::LeaseExpired
                 | ProviderEvent::Progress(_)
+                | ProviderEvent::Note(_)
                 | ProviderEvent::Reply(_)
                 | ProviderEvent::Failed(_) => false,
             };
@@ -301,7 +295,7 @@ impl Ledger {
             )?;
             next
         };
-        Ok(Append::Stored(task))
+        Ok(task)
     }
 
     pub fn task(&self, id: &str) -> Result<Option<Task>> {
@@ -466,7 +460,7 @@ fn migrate(conn: &Connection) -> Result<()> {
 fn apply(mut task: Task, event: &ProviderEvent, now: i64, resumes: bool) -> Task {
     match event {
         ProviderEvent::LeaseExpired => task.state = TaskState::Submitted,
-        ProviderEvent::Delivered | ProviderEvent::Progress(_) => {
+        ProviderEvent::Delivered | ProviderEvent::Progress(_) | ProviderEvent::Note(_) => {
             if task.state == TaskState::Submitted {
                 task.state = TaskState::Working;
             }
@@ -563,7 +557,7 @@ fn insert_task(conn: &Connection, agent: &str, prompt: &str) -> Result<Task> {
             task.updated_ms
         ],
     )?;
-    insert_event(
+    write_event(
         conn,
         &task.id,
         EventKind::Submitted,
@@ -573,23 +567,28 @@ fn insert_task(conn: &Connection, agent: &str, prompt: &str) -> Result<Task> {
     Ok(task)
 }
 
-enum Append {
-    Stored(Task),
-    ProgressLimit(Task),
-}
-
 /// Returns false only for a progress report that exceeds this task's budget.
 fn insert_event(
     conn: &Connection,
     task_id: &str,
-    kind: EventKind,
-    text: &str,
+    event: &ProviderEvent,
     ts_ms: i64,
 ) -> Result<bool> {
-    if kind == EventKind::Progress && !progress::fits(conn, task_id, text)? {
-        return Ok(false);
+    match event {
+        ProviderEvent::Progress(text) if !progress::fits(conn, task_id, text)? => return Ok(false),
+        ProviderEvent::Note(text) => {
+            progress::note(conn, task_id, progress::Note::Adapter(text), ts_ms)?;
+        }
+        ProviderEvent::Delivered
+        | ProviderEvent::LeaseExpired
+        | ProviderEvent::Progress(_)
+        | ProviderEvent::Approval(_)
+        | ProviderEvent::ApprovalResolved { .. }
+        | ProviderEvent::Reply(_)
+        | ProviderEvent::Failed(_) => {
+            write_event(conn, task_id, event.kind(), &event.text(), ts_ms)?;
+        }
     }
-    write_event(conn, task_id, kind, text, ts_ms)?;
     Ok(true)
 }
 

@@ -1,59 +1,9 @@
 use crate::pickle::{Seen, still_working};
-use nunchi_core::provider::{EventSink, ProviderError, ProviderEvent};
+pub(super) use crate::task_events::TaskEvents;
+use nunchi_core::provider::ProviderError;
 
-const MAX_EVENT: usize = 256 * 1024;
 const MAX_REPLY: usize = 1024 * 1024;
 const MAX_ITEMS: usize = 1024;
-
-pub struct TaskEvents<'a> {
-    pub hub: &'a EventSink,
-}
-
-impl<'a> TaskEvents<'a> {
-    pub fn new(hub: &'a EventSink) -> Self {
-        Self { hub }
-    }
-
-    pub fn emit(&self, event: ProviderEvent) -> Result<(), ProviderError> {
-        Self::check_size(&event)?;
-        self.hub.emit(event)
-    }
-
-    pub async fn emit_with_state(
-        &self,
-        event: ProviderEvent,
-        key: &str,
-        value: &str,
-    ) -> Result<(), ProviderError> {
-        Self::check_size(&event)?;
-        self.hub.emit_with_state(event, key, value).await
-    }
-
-    fn check_size(event: &ProviderEvent) -> Result<(), ProviderError> {
-        let size = match event {
-            ProviderEvent::Progress(text)
-            | ProviderEvent::Reply(text)
-            | ProviderEvent::Failed(text) => text.len(),
-            ProviderEvent::Approval(card) => {
-                card.options.iter().fold(card.question.len(), |n, option| {
-                    n.saturating_add(option.len())
-                })
-            }
-            ProviderEvent::ApprovalResolved { key, outcome } => {
-                key.len()
-                    + 1
-                    + nunchi_core::model::ApprovalState::from(*outcome)
-                        .as_str()
-                        .len()
-            }
-            ProviderEvent::Delivered | ProviderEvent::LeaseExpired => return Ok(()),
-        };
-        if size > MAX_EVENT {
-            return Err(ProviderError::Failed("Muse event exceeds 256 KiB".into()));
-        }
-        Ok(())
-    }
-}
 
 #[derive(Default)]
 pub struct ReplyBudget {
@@ -109,26 +59,5 @@ impl ReplyBudget {
             parts.push(&files);
         }
         Some(parts.join("\n\n"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nunchi_core::{model::ApprovalKind, provider::ApprovalRequest};
-
-    #[test]
-    fn approval_labels_count_towards_the_single_event_limit() {
-        let card = |bytes| {
-            ProviderEvent::Approval(ApprovalRequest {
-                key: "ask".into(),
-                kind: ApprovalKind::Card,
-                question: "?".into(),
-                options: vec!["b".repeat(bytes)],
-            })
-        };
-        TaskEvents::check_size(&card(256 * 1024 - 1)).unwrap();
-        let error = TaskEvents::check_size(&card(256 * 1024)).unwrap_err();
-        assert_eq!(error.to_string(), "Muse event exceeds 256 KiB");
     }
 }

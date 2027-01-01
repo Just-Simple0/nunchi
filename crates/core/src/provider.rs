@@ -41,6 +41,8 @@ pub enum ProviderEvent {
     Delivered,
     LeaseExpired,
     Progress(String),
+    /// An adapter's own bounded diagnostic, never a message from the assistant.
+    Note(String),
     /// The final answer; completes the task.
     Reply(String),
     /// The task cannot finish; fails it.
@@ -61,7 +63,7 @@ impl ProviderEvent {
         match self {
             Self::Delivered => EventKind::Delivered,
             Self::LeaseExpired => EventKind::LeaseExpired,
-            Self::Progress(_) => EventKind::Progress,
+            Self::Progress(_) | Self::Note(_) => EventKind::Progress,
             Self::Reply(_) => EventKind::Reply,
             Self::Failed(_) => EventKind::Failed,
             Self::Approval(_) => EventKind::Approval,
@@ -73,7 +75,9 @@ impl ProviderEvent {
         match self {
             Self::Delivered => Cow::Borrowed(""),
             Self::LeaseExpired => Cow::Borrowed("lease expired; available for pickup"),
-            Self::Progress(text) | Self::Reply(text) | Self::Failed(text) => Cow::Borrowed(text),
+            Self::Progress(text) | Self::Note(text) | Self::Reply(text) | Self::Failed(text) => {
+                Cow::Borrowed(text)
+            }
             Self::Approval(request) => Cow::Borrowed(&request.question),
             Self::ApprovalResolved { key, outcome } => Cow::Owned(format!(
                 "{key} {}",

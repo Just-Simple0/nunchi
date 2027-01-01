@@ -3,7 +3,7 @@ use nunchi_core::ledger_path;
 use rusqlite::Connection;
 
 #[tokio::test]
-async fn omitted_rotation_still_updates_the_pin_and_is_not_repeated() {
+async fn rotation_after_full_progress_is_recorded_with_the_pin_once() {
     let rig = Rig::new("").await;
     let db = Connection::open(ledger_path(rig.home.path())).unwrap();
     let old = "00".repeat(32);
@@ -36,13 +36,6 @@ async fn omitted_rotation_still_updates_the_pin_and_is_not_repeated() {
         })
         .await;
     assert_eq!(done.result.as_deref(), Some("first answer"));
-    assert!(
-        rig.events()
-            .await
-            .iter()
-            .any(|(kind, text)| *kind == EventKind::Progress
-                && text.starts_with("[생략한 진행 기록]"))
-    );
     let pin = || -> String {
         db.query_row(
             "SELECT value FROM provider_state WHERE key LIKE 'pin:sha256:%'",
@@ -77,7 +70,61 @@ async fn omitted_rotation_still_updates_the_pin_and_is_not_repeated() {
         .into_iter()
         .filter(|(kind, text)| *kind == EventKind::Progress && text.starts_with("서버 키 회전"))
         .collect();
-    assert!(rotations.is_empty(), "{rotations:?}");
+    assert_eq!(
+        rotations,
+        [(
+            EventKind::Progress,
+            format!("서버 키 회전 {}→{}", &old[..16], &current[..16])
+        )]
+    );
+}
+
+#[tokio::test]
+async fn rotation_beyond_the_approval_budget_fails_and_keeps_the_old_pin() {
+    let rig = Rig::new("").await;
+    let db = Connection::open(ledger_path(rig.home.path())).unwrap();
+    let old = "00".repeat(32);
+    let mut polls = 0;
+    let done = rig
+        .run(|path, b| {
+            if path == "/approvals" {
+                polls += 1;
+                if polls == 2 {
+                    assert_eq!(
+                        db.execute(
+                            "UPDATE provider_state SET value=?1 WHERE key LIKE 'pin:sha256:%'",
+                            [&old],
+                        )
+                        .unwrap(),
+                        1
+                    );
+                    let cards: Vec<_> = (0..2048)
+                        .map(|id| json!({"approval_id":id,"status":"pending"}))
+                        .collect();
+                    return (200, json!({"pending":cards}));
+                }
+            }
+            normal(path, b)
+        })
+        .await;
+    assert_eq!(done.error.as_deref(), Some("Muse event budget exceeded"));
+    let stored: i64 = db
+        .query_row(
+            "SELECT count(*) FROM events WHERE kind='approval'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored, 2048);
+    let pin: String = db
+        .query_row(
+            "SELECT value FROM provider_state WHERE key LIKE 'pin:sha256:%'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(pin, old);
+    assert_eq!(polls, 2);
 }
 
 #[tokio::test]
