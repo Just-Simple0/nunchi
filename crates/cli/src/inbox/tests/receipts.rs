@@ -45,7 +45,7 @@ async fn progress_byte_limit_keeps_replays_and_final_answers_available() {
                 assert_eq!(saved, json!({"state":"working","replayed":false}));
             }
             let reason = reply("extra", false, "x").await.unwrap_err();
-            assert!(reason.contains("progress") && reason.contains("final"));
+            assert_eq!(reason, PROGRESS_LIMIT);
             assert_eq!(reply("0", false, "x").await.unwrap()["replayed"], true);
             assert_eq!(
                 reply("extra", true, "x").await.unwrap()["state"],

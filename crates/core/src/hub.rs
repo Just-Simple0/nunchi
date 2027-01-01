@@ -15,7 +15,7 @@ use tokio::sync::{OwnedRwLockReadGuard, RwLock, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-use crate::inbox::{Action, Outcome};
+use crate::inbox::{Action, ClaimRoute, Outcome};
 use crate::ledger::overview::TaskOverview;
 use crate::ledger::{BlockSignal, Ledger, PendingBlock, check_idempotency_key, now_ms};
 use crate::model::{
@@ -387,17 +387,19 @@ impl Hub {
                 let _admission = admission;
                 // As for submission, hold the memory block lock through the claim commit.
                 let pending = matches!(action, Action::Claim(_)).then(|| lock(&blocks));
-                if let Some(routes) = &pending
-                    && routes
+                let route = if pending.as_ref().is_some_and(|routes| {
+                    routes
                         .active
                         .contains_key(&(agent.clone(), transport.as_str()))
-                {
-                    return Ok(Outcome::RouteOff);
-                }
+                }) {
+                    ClaimRoute::BlockedInMemory
+                } else {
+                    ClaimRoute::CheckLedger(transport)
+                };
                 // A failed claim or reply may have committed. Replaying its receipt
                 // changes nothing, so wake waiters now. The relay never calls inbox.
                 let wake_on_error = matches!(action, Action::Claim(_) | Action::Reply { .. });
-                let result = ledger.inbox_on((&agent, transport), policy, action);
+                let result = ledger.inbox_on((&agent, route), policy, action);
                 if result
                     .as_ref()
                     .map_or(wake_on_error, |(_, updated)| *updated)

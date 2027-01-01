@@ -1,8 +1,8 @@
 //! The task, lease, event and replay receipt always commit together.
 use super::{Ledger, TASK_COLUMNS, now_ms, task_from_row};
 use crate::Result;
-use crate::inbox::{Action, Outcome, Policy, Preview};
-use crate::model::{TaskState, Transport};
+use crate::inbox::{Action, ClaimRoute, Outcome, Policy, Preview};
+use crate::model::TaskState;
 use crate::provider::ProviderEvent;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -49,27 +49,24 @@ impl Ledger {
         policy: Policy,
         action: Action,
     ) -> Result<(Outcome, bool)> {
-        self.inbox_on((agent, Transport::Official), policy, action)
+        let route = ClaimRoute::CheckLedger(crate::model::Transport::Official);
+        self.inbox_on((agent, route), policy, action)
     }
 
     pub(crate) fn inbox_on(
         &self,
-        (agent, transport): (&str, Transport),
+        (agent, route): (&str, ClaimRoute),
         policy: Policy,
         action: Action,
     ) -> Result<(Outcome, bool)> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if matches!(action, Action::Claim(_))
-            && super::routes::stored_block(&tx, agent, transport)?.is_some()
-        {
-            return Ok((Outcome::RouteOff, false));
-        }
         let now = now_ms();
         let expired = self.expire(&tx, now)?;
         let before = tx.total_changes();
         let result = Queue {
             conn: &tx,
+            route,
             now,
             policy,
         }
@@ -150,6 +147,7 @@ pub(super) fn was_claimed(conn: &Connection, task_id: &str) -> Result<bool> {
 
 struct Queue<'a> {
     conn: &'a Connection,
+    route: ClaimRoute,
     now: i64,
     policy: Policy,
 }
@@ -233,6 +231,12 @@ impl Queue<'_> {
                 }
                 if task.state != TaskState::Submitted {
                     return Ok(Outcome::Conflict);
+                }
+                let ClaimRoute::CheckLedger(transport) = self.route else {
+                    return Ok(Outcome::RouteOff);
+                };
+                if super::routes::stored_block(conn, agent, transport)?.is_some() {
+                    return Ok(Outcome::RouteOff);
                 }
                 let lease = uuid::Uuid::now_v7().to_string();
                 let claims = conn.query_row(

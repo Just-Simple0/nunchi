@@ -121,9 +121,10 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 | `GET /v1/inbox/count` | `check.sh` 전용. 가져갈 작업 수 | `{"count": n}` |
 | `GET /v1/inbox` | 오래된 순으로 최대 31개, 미리보기 64자까지. JSON 전체 16 KiB 미만 | `{"tasks":[{id, created_at, preview}]}` |
 | `GET /v1/tasks/{id}` | nunchi의 안내와 작업 본문 전체 | `{id, notice, task, text, state, claims}` |
-| `POST /v1/tasks/{id}/claim` | `{}`로 가져가기. 경로가 꺼졌으면 409와 JSON `error`, 살아 있는 lease는 409, 종료·미등록·다른 비서 작업은 404 | `{lease_expires_at, claims}`와 `X-Nunchi-Lease` 헤더 |
+| `POST /v1/tasks/{id}/claim` | `{}`로 가져가기. 종료·미등록·다른 비서 작업은 404, 이미 수령한 작업은 409, 대기 중인데 경로가 꺼졌으면 409와 JSON `error` | `{lease_expires_at, claims}`와 `X-Nunchi-Lease` 헤더 |
 | `POST /v1/tasks/{id}/reply` | `{text, final, idempotency_key}`. 같은 수령 회차에서 같은 키로 재시도하면 같은 `state` | `{state, replayed}` |
 - 경로가 꺼지면 새 작업 접수와 수령을 막아. 수령을 거절한 작업은 원래 기한까지 대기하고, 경로를 다시 켜면 가져갈 수 있어. 작업 수·목록·본문 조회와 이미 수령한 작업의 답변은 계속 받아.
+  단, 경로가 꺼진 동안 리스가 끝나면 경로를 다시 켤 때까지 재수령할 수 없어서 답을 보낼 수 없어.
 - `claims`는 수령 전 0, 첫 수령 때 1이고 성공할 때마다 1씩 늘어. 전에 수령한 적이 있는 작업은 `notice`에 통화·메시지·예약·결제 중복 방지 안내가 붙어.
   `claims`가 2 이상이거나, 1인데 리스가 끝나 `submitted`로 돌아온 작업이 그래. 그래서 다시 `claim`하기 전에도 보여. 첫 수령 중에는 안 붙어.
 - `{id}`가 하이픈을 넣은 36바이트 UUID가 아니면 데몬에 묻지 않고 404를 돌려줘. 다만 본문이나 리스 헤더도 잘못됐으면 그 오류(400·409·413·415·422)가 먼저 나올 수 있어. MCP 입구는 없는 작업과 같은 오류를 돌려줘.

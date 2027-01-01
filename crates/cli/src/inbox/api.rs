@@ -63,12 +63,14 @@ pub(super) async fn task(State(inbox): State<Arc<Inbox>>, Path(id): Path<String>
 pub(super) async fn claim(
     State(inbox): State<Arc<Inbox>>,
     Path(id): Path<String>,
-    Json(body): Json<serde_json::Value>,
+    body: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
-    if body != json!({}) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    inbox.dispatch(Action::Claim(id)).await
+    let status = match body {
+        Ok(Json(body)) if body == json!({}) => return inbox.dispatch(Action::Claim(id)).await,
+        Ok(_) => StatusCode::BAD_REQUEST,
+        Err(rejection) => rejection.status(),
+    };
+    (status, Json(json!({"error":"invalid claim body"}))).into_response()
 }
 pub(super) async fn reply(
     State(inbox): State<Arc<Inbox>>,

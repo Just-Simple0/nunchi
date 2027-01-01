@@ -30,6 +30,7 @@ impl Claimed {
         let action = reply_with(&self.task.id, Some(&self.lease), key, is_final, text);
         Queue {
             conn: &self.ledger.lock(),
+            route: ClaimRoute::CheckLedger(Transport::Official),
             policy: POLICY,
             now: self.task.created_ms + after_ms,
         }
