@@ -113,7 +113,7 @@
     다음 조회가 같은 카드를 다시 받아.
   - 백엔드가 끝내 닫지 않는 pending 카드는 지금은 provider_state의 `cards` 맵을 직접 고쳐야만 지울 수 있어.
     실제 계정에서 이런 카드가 생기는지와 복구 절차는 8절 검증 항목이야.
-- **P1 범위(결정 2026-12-19):** 감지, 기록, `nunchi approvals` 목록까지만 해. 답은 사람이 폰의 Pickle 앱에서 직접 해.
+- **P1 범위(결정 2026-12-19):** 감지, 기록, `nunchi approvals` 목록까지만 해. 목록에는 질문과 선택지가 나오지 않아. 답은 사람이 폰의 Pickle 앱에서 직접 해.
   CLI로 답을 보내는 기능은 P7 대시보드 승인함과 같이 설계해. MCP에는 앞으로도 목록 조회만 둬.
 - core 변경: `TaskState`에 `InputRequired`, `AwaitingApproval`을 추가하고
   `ProviderEvent::Approval{..}`·`ApprovalResolved`를 추가해. 비서 이름으로 분기하지 않아.

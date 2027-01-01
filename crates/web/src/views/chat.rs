@@ -9,7 +9,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
 use nunchi_core::model::{
-    AgentInfo, Delivery, Event, EventKind, HistoryQuery, Route, TaskQuery, TaskSummary,
+    AgentInfo, Delivery, Event, EventKind, HIDDEN_KINDS, HistoryQuery, Route, TaskQuery,
+    TaskSummary,
 };
 use nunchi_core::room::{Room, RoomRef};
 use nunchi_core::text::reveal;
@@ -61,7 +62,7 @@ async fn read(app: &App, scope: Scope<'_>) -> Result<Chat, Unavailable> {
         HistoryQuery {
             agent: agent.clone(),
             limit: EVENTS,
-            exclude_kinds: vec![EventKind::Approval, EventKind::ApprovalResolved],
+            exclude_kinds: HIDDEN_KINDS.to_vec(),
             room_id: room_id.clone(),
             ..Default::default()
         },

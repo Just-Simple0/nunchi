@@ -51,6 +51,7 @@ fn requeued_tasks_expire_once_unless_reclaimed_before_the_new_deadline() {
     let claim = |id: &str, now| {
         let queue = Queue {
             conn: &conn,
+            route: ClaimRoute::CheckLedger(Transport::Official),
             policy,
             now,
         };

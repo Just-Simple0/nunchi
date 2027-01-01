@@ -107,6 +107,9 @@ pub struct Submission {
     pub existing: bool,
 }
 
+/// Event kinds whose ledger text is approval detail: the question, or the agent's key.
+pub const HIDDEN_KINDS: [EventKind; 2] = [EventKind::Approval, EventKind::ApprovalResolved];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {

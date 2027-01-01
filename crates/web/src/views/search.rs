@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use maud::{Html, html};
-use nunchi_core::model::{EventKind, HistoryQuery};
+use nunchi_core::model::{EventKind, HIDDEN_KINDS, HistoryQuery};
 use nunchi_core::text::reveal;
 use serde::Deserialize;
 
@@ -31,7 +31,7 @@ async fn results(lang: Lang, app: &App, search: &str) -> Result<Html, Unavailabl
         HistoryQuery {
             search: Some(search.to_owned()),
             limit: 100,
-            exclude_kinds: vec![EventKind::Approval, EventKind::ApprovalResolved],
+            exclude_kinds: HIDDEN_KINDS.to_vec(),
             ..Default::default()
         },
     )

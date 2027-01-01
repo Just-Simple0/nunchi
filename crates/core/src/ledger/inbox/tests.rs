@@ -139,6 +139,7 @@ fn progress_renews_lease_and_old_holder_cannot_answer_after_reclaim() {
         ledger.expire(&conn, now).unwrap();
         Queue {
             conn: &conn,
+            route: ClaimRoute::CheckLedger(Transport::Official),
             policy: POLICY,
             now,
         }
