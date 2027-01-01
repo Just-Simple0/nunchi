@@ -26,7 +26,9 @@ These are documented design limits, not vulnerabilities:
 
 - Programs running as your own macOS user can reach the daemon and read nunchi's Keychain items while the Keychain is unlocked.
 - Prompts and replies are stored unencrypted, readable only by your macOS user.
-- Any agent you connect over MCP can read history and send tasks.
+- Any agent you connect over MCP can read the history of every assistant in this nunchi home and send tasks. Approval details are left out and long texts are cut. Connect only tools you trust.
+- Turning a blocked route back on asks for `yes` in a terminal. That prevents accidents, and the MCP tools can't do it, but any program running as your user, an agent with a shell included, can answer it. Blocks apply to one nunchi home, not to the account.
+- The Dots bridge runs restricted, but it can still read your files outside the nunchi home and use the network.
 - Release binaries are not signed or notarized by Apple.
 
-See the [README](README.md#before-you-start) for details. For problems in an assistant itself, contact its maker.
+The results of the 0.3.2 security review are in [docs/security-review-0.3.2.md](docs/security-review-0.3.2.md) (Korean). See the [README](README.md#before-you-start) for details. For problems in an assistant itself, contact its maker.
