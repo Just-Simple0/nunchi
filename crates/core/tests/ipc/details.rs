@@ -60,8 +60,6 @@ async fn details_old_history_request_keeps_events_without_their_text() {
     for (i, kind) in [(1, "approval"), (2, "approval_resolved")] {
         assert_eq!(events[i]["kind"], kind);
         assert!(events[i].get("text").is_none());
-        // The 0.3.2 reader requires a string here.
-        assert!(serde_json::from_value::<String>(events[i]["text"].clone()).is_err());
     }
 }
 
@@ -81,11 +79,15 @@ async fn summaries_reject_full_replies_from_older_builds() {
     let history = r#"{"v":3,"body":{"type":"history","data":[{"seq":1,"task_id":"t","agent":"responder","kind":"approval","text":"private-question","ts_ms":1}]}}"#;
     let error = reply_error(approvals, async |client| client.approvals(true).await).await;
     assert!(matches!(error, Error::DaemonOutdated));
-    let error = reply_error(history, async |client| {
-        client.history(HistoryQuery::default()).await
-    })
-    .await;
-    assert!(matches!(error, Error::DaemonOutdated));
+    // A visible event whose text is missing is refused too, never shown as empty.
+    let without_text = r#"{"v":3,"body":{"type":"history","data":[{"seq":1,"task_id":"t","agent":"responder","kind":"reply","ts_ms":1}]}}"#;
+    for reply in [history, without_text] {
+        let error = reply_error(reply, async |client| {
+            client.history(HistoryQuery::default()).await
+        })
+        .await;
+        assert!(matches!(error, Error::DaemonOutdated));
+    }
 }
 
 #[tokio::test]
