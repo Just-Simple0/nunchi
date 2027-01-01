@@ -61,7 +61,8 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   - 로그는 `$NUNCHI_HOME/logs/`의 `daemon.log`, `inbox-<비서>.log`, `bridge-dots.log`야. 프로세스마다 5 MiB 파일을 최대 두 개까지 남겨.
     로그 경로가 심볼릭 링크거나 일반 파일이 아니면 작업이 시작하지 못하거나, 회전할 때부터 기록을 버려. launchd가 표준 오류를 버려서 흔적이 남지 않으니 `nunchi service status`가 설치한 작업의 로그 경로를 확인해. 문제가 있으면 그 줄에 `problem:`으로 이유를 적고 종료 코드 1로 끝나. 그 항목을 치운 뒤 같은 `install`을 다시 실행해.
   - `uninstall`해도 설정·원장·로그·Keychain 항목은 남아.
-  - `uninstall`은 확인을 묻기 전에 `tailscale funnel status --json`을 읽어. Funnel이 설치한 작업의 포트로 공개 경로를 아직 넘기고 있으면 그 경로를 알려 주고 거절해. 경로를 먼저 닫아.
+  - `uninstall`은 확인을 묻기 전에 `tailscale funnel status --json`을 읽어. 답의 어떤 값에든 설치한 작업의 포트 번호가 있으면 어디서 찾았는지 알려 주고 거절해.
+    해석하지 않고 찾기만 해서 tailnet에만 보이는 경로나 같은 포트 번호를 쓰는 다른 기기로 가는 경로여도 거절하는데, Tailscale에서 그 경로를 닫으면 `uninstall`이 진행돼.
     Tailscale을 찾지 못하거나 답을 읽지 못하면 그렇다고 알리고 확인을 받은 뒤 진행해. 그때는 직접 확인해. nunchi는 Funnel을 바꾸지 않아.
   - 남은 한계: 로그인 직후 launchd가 포트를 잡기 전 짧은 틈에는 다른 프로세스가 먼저 잡을 수 있어. `uninstall`하면 포트가 풀려.
     Mac이 잠든 동안에는 요청을 받지 못해.
