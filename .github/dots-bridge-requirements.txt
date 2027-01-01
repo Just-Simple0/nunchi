@@ -1,4 +1,5 @@
-# What dots-bridge@46010a7 needs to build and run on macOS arm64 with Python 3.11, for CI only.
+# What dots-bridge@46010a7 needs to build and run on macOS arm64 with Python 3.11, for CI and for
+# the install in docs/providers/dots.md, which downloads this file from the release tag.
 # To renew, from a checkout of that commit:
 #   echo 'hatchling>=1.27' | uv pip compile pyproject.toml - --python-version 3.11 \
 #     --python-platform aarch64-apple-darwin --generate-hashes --no-annotate --no-header

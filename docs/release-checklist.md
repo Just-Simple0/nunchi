@@ -8,7 +8,7 @@
 |---|---|---|
 | 네 게이트 통과 | `cargo fmt --all --check`, `cargo clippy --workspace --locked --all-targets -- -D warnings`, `cargo build --workspace --locked`, `cargo test --workspace --locked` | 2026-12-26 `2dde224`: CI에서 통과. 2026-12-31 `a01ede0`에 0.3.1 버전 변경을 더한 상태: 로컬에서 통과 |
 | `main`의 CI 통과 | GitHub Actions `rust` | 2026-12-26 `2dde224`: `rust`, `msrv`, `dots-bridge`, `Audit` 통과 |
-| 외부 라이브러리의 알려진 취약점 | Rust는 CI `Audit`(job `dependencies`)가 `Cargo.lock`을 검사(로컬은 표 아래 명령). Dots 브리지의 `installed.txt`는 OSV에 조회하고, 취약점이 있는 옛 버전도 넣어 검사가 동작하는지 함께 확인 | 2026-12-25 `e03cf98`: Rust 351개, Python 63개에서 0건. `dots-bridge` 자체는 이 방법으로 확인하지 못함. 2026-12-25 `47278b1`: cargo-deny 0.22.2 통과(로컬) |
+| 외부 라이브러리의 알려진 취약점 | Rust는 CI `Audit`(job `dependencies`)가 `Cargo.lock`을 검사(로컬은 표 아래 명령). Dots 브리지의 설치 목록은 `scripts/audit-dots-bridge.sh`가 OSV에 조회해(CI `Audit`의 job `dots-bridge-list`). 취약점이 있는 옛 버전을 함께 물어 검사가 동작하는지도 확인해. 두 검사가 통과해야 Release가 초안을 만들어. 운영 홈의 `installed.txt`는 `dots-bridge` 줄을 빼고 목록의 버전과 같은지 봐 | 2026-12-25 `e03cf98`: Rust 351개, Python 63개에서 0건. `dots-bridge` 자체는 이 방법으로 확인하지 못함. 2026-12-25 `47278b1`: cargo-deny 0.22.2 통과(로컬) |
 | 옮긴 코드의 출처와 고지 | `THIRD_PARTY_NOTICES.md` | 2026-12-25 `e03cf98`: oheasy, openpickle, dots-bridge, htmx 항목이 있음 |
 
 의존성 검사를 로컬에서 돌릴 때는 저장소 루트에서 아래를 실행해(Apple Silicon, `cargo`가 PATH에 있어야 해). 도구, 권고 목록, 크레이트를 모두 임시 폴더에 받아서 500MB쯤 써. 끝나면 휴지통으로 옮기니, 공간은 휴지통을 비워야 돌아와. 마지막 줄이 `audit exit 0`이면 통과야. 취약점, `deny.toml`에서 허용하지 않은 라이선스, crates.io가 아닌 출처가 있으면 실패해. 관리 중단(unmaintained), unsound, yanked는 경고만 떠. 설정은 `deny.toml`이야.

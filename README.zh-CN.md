@@ -91,7 +91,7 @@ unset NUNCHI_HOME
 |---|---|---|---|---|
 | Pickle | 官方（inbox） | 公网地址、定时任务 | 定时任务拉取时（最快每 5 分钟一次）；每日额度用完可能延至次日 | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
 | Duet | 官方（inbox） | 公网地址、连接器 | 按你让 Duet 定期检查的计划（也可能更晚），或你主动让它检查时 | [duet.md](docs/providers/duet.md) |
-| Dots | 官方（bridge） | 公网地址、Python 3.11+、插件 | 发送后立即通知 Dots，但回复可能需要几分钟；订阅过期后需让 Dots 重新订阅 | [dots.md](docs/providers/dots.md) |
+| Dots | 官方（bridge） | 公网地址、Python 3.11、插件 | 发送后立即通知 Dots，但回复可能需要几分钟；订阅过期后需让 Dots 重新订阅 | [dots.md](docs/providers/dots.md) |
 | Muse | 非官方 | 浏览器 Cookie 登录 | 发送后立即开始；简短回复也通常需要约 1 分钟 | [muse.md](docs/providers/muse.md) |
 | 全部四个助手 | Slack | Slack 机器人、每个助手独立频道 | @提及时立即响应，或等助手检查频道时 | [slack.md](docs/providers/slack.md) |
 

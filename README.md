@@ -91,7 +91,7 @@ Configuration lives in `~/.nunchi/config.toml`. Without that file, only `echo` i
 |---|---|---|---|---|
 | Pickle | Official (inbox) | Public URL, scheduled task | When the scheduled task polls (every 5 minutes at fastest); may wait until the next day if daily quota runs out | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
 | Duet | Official (inbox) | Public URL, connector | On the schedule you asked Duet to check (or later), or when you tell it to check | [duet.md](docs/providers/duet.md) |
-| Dots | Official (bridge) | Public URL, Python 3.11+, plugin | Dots is notified as soon as you send, but a reply can take a few minutes; when the subscription expires, ask Dots to subscribe again | [dots.md](docs/providers/dots.md) |
+| Dots | Official (bridge) | Public URL, Python 3.11, plugin | Dots is notified as soon as you send, but a reply can take a few minutes; when the subscription expires, ask Dots to subscribe again | [dots.md](docs/providers/dots.md) |
 | Muse | Unofficial | Browser cookie login | Starts immediately; even short replies take about a minute | [muse.md](docs/providers/muse.md) |
 | All four | Slack | Slack bot, dedicated channel per assistant | Immediately on mention, or when the assistant checks the channel | [slack.md](docs/providers/slack.md) |
 

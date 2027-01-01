@@ -91,7 +91,7 @@ La configuración va en `~/.nunchi/config.toml`. Si el archivo no existe, solo s
 |---|---|---|---|---|
 | Pickle | Oficial (inbox) | URL pública, tarea programada | Cuando la tarea programada consulta (como muy pronto, cada 5 minutos); si se agota la cuota diaria, puede demorar hasta el día siguiente | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
 | Duet | Oficial (inbox) | URL pública, conector | Según el horario en que pediste a Duet revisar (o más tarde), o cuando le pidas revisar | [duet.md](docs/providers/duet.md) |
-| Dots | Oficial (bridge) | URL pública, Python 3.11+, plugin | Dots recibe el aviso en cuanto envías la tarea, pero la respuesta puede tardar unos minutos; si vence la suscripción, pídele que se suscriba de nuevo | [dots.md](docs/providers/dots.md) |
+| Dots | Oficial (bridge) | URL pública, Python 3.11, plugin | Dots recibe el aviso en cuanto envías la tarea, pero la respuesta puede tardar unos minutos; si vence la suscripción, pídele que se suscriba de nuevo | [dots.md](docs/providers/dots.md) |
 | Muse | No oficial | Inicio de sesión con cookie del navegador | Empieza al instante; incluso respuestas cortas tardan alrededor de 1 minuto | [muse.md](docs/providers/muse.md) |
 | Los cuatro | Slack | Bot de Slack, canal dedicado por asistente | Al instante con mención, o cuando el asistente revise el canal | [slack.md](docs/providers/slack.md) |
 

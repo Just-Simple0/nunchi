@@ -63,6 +63,23 @@ jobs:
             exit 1
           fi
 
+  # A release waits for the two checks of audit.yml. Keep them the same as there.
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Runs cargo-deny 0.22.2.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          arguments: --all-features --locked
+          command: check
+          command-arguments: -W unmaintained -W unsound advisories licenses sources
+      - run: scripts/audit-dots-bridge.sh
+
   # Runs third-party build code, so it gets no write permission and no cache.
   build:
     name: build (${{ matrix.target }})
@@ -144,7 +161,7 @@ jobs:
   draft:
     name: draft release
     if: github.event_name == 'push'
-    needs: [check, checksums]
+    needs: [check, checksums, audit]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

@@ -70,9 +70,32 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - 소켓 디렉터리 소유자를 확인할 때는 기존 잠금 파일에 있던 `rustix`의 `getuid`를 써.
 
 ## 3. 사이드카 설치와 키
-- 설치(사람이 1회, 문서로 안내): Python 3.11+ 가상환경을 `$NUNCHI_HOME/dots/venv`에 만들고,
-  `pip install 'git+https://github.com/uezo/dots-bridge@46010a7'`로 커밋을 고정해 설치해.
-  의존성(fastmcp, mcp, httpx 등)은 dots-bridge의 버전 범위로 풀려. 공급망 위험으로 표시하고 설치 로그에 버전을 남겨.
+- 설치(사람이 1회): Python 3.11 가상환경을 `$NUNCHI_HOME/dots/venv`에 만들고, 설치한 nunchi 버전의 목록(`.github/dots-bridge-requirements.txt`)에 있는 버전과 해시로만 의존성을 받은 뒤 브리지를 커밋으로 고정해 설치해. CI의 `dots-bridge` job과 같은 두 `pip install`이야. `nunchi`가 PATH에 없으면 전체 경로를 써.
+  ```bash
+  home="${NUNCHI_HOME:-$HOME/.nunchi}"
+  venv="$home/dots/venv"
+  list="$home/dots/requirements.txt"
+  version=$(nunchi --version | awk '{print $2}')
+  mkdir -p "$home/dots" && chmod 700 "$home" "$home/dots" &&
+  curl --proto '=https' -fsSL -o "$list" "https://raw.githubusercontent.com/Just-Simple0/nunchi/v$version/.github/dots-bridge-requirements.txt" &&
+  python3.11 -m venv "$venv" &&
+  "$venv/bin/python" -c 'import platform, sys; sys.exit(None if (sys.version_info[:2], sys.platform, platform.machine()) == ((3, 11), "darwin", "arm64") else "this list is for Apple Silicon and Python 3.11")' &&
+  "$venv/bin/pip" install --require-hashes --only-binary :all: -r "$list" &&
+  "$venv/bin/pip" install --no-deps --no-build-isolation \
+    'git+https://github.com/uezo/dots-bridge@46010a7bd840ae673cccf432d321e53732243152' &&
+  "$venv/bin/pip" freeze > "$home/dots/installed.txt"
+  ```
+- **목록은 Apple Silicon과 Python 3.11용이야.** 다른 조합이면 위 명령이 오류로 멈추고 아무 패키지도 설치하지 않아. pip만으로는 다른 Python 버전에서도 이 목록이 설치될 수 있어서, 가상환경을 만든 바로 뒤에 확인해.
+  다른 조합에서 쓰려면 목록 머리말의 명령에서 `--python-version`과 `--python-platform`을 바꿔 목록을 만들고, 받은 파일 대신 `list`에 넣어. 위의 `python3.11`과 확인 줄의 값도 같이 바꿔. 그렇게 만든 목록은 CI와 주간 검사를 거치지 않아.
+- **이미 있는 가상환경 다시 만들기:** 목록이나 브리지 커밋이 바뀌었거나, 목록 없이 설치했던 경우야. 쓰던 것은 새것이 동작할 때까지 남겨 둬.
+  1. 위 명령에서 `venv="$home/dots/venv.new"`로, 마지막 줄의 `installed.txt`를 `installed.new.txt`로 바꿔 실행해(`installed.txt`는 아직 쓰는 가상환경의 기록이야). 브리지는 떠 있어도 돼.
+  2. `tailscale funnel reset` → serve 중지(띄운 방식에 따른 중지와 시작은 아래 "키 회전"을 봐).
+  3. `mv "$home/dots/venv" "$home/dots/venv.old" && mv "$home/dots/venv.new" "$home/dots/venv"`
+  4. serve 시작 → 4절대로 Funnel 재개 → `nunchi ask --wait dots "연결 확인"`으로 확인해. 안 되면 serve를 멈추고 폴더 이름을 되돌려.
+  5. 동작하면 `mv "$home/dots/installed.new.txt" "$home/dots/installed.txt"`로 기록을 바꾸고 `venv.old`를 휴지통으로 옮겨.
+
+  옮긴 가상환경의 `bin/pip` 같은 스크립트는 예전 경로를 가리켜. `"$venv/bin/python" -m pip`로 불러. nunchi는 `bin/python`만 써서 상관없어.
+- **남는 공급망 위험:** dots-bridge는 비공식 프로젝트이고 해시 목록이 아니라 커밋으로만 고정돼. 해시는 받은 파일이 목록을 만들 때와 같은지만 확인해. 목록 속 버전의 취약점은 `scripts/audit-dots-bridge.sh`가 OSV에 알려진 것만 찾고, dots-bridge 자체와 가상환경에 딸려 오는 pip는 검사하지 않아. 설치한 가상환경은 저절로 바뀌지 않으니 nunchi를 업데이트하면 목록이 바뀌었는지 봐. 설치한 버전은 `installed.txt`에 남아.
 - 디렉터리 `$NUNCHI_HOME/dots/`(0700): `bridge.toml`(0600), `data/bridge.sqlite3`.
 - **키 3개는 Keychain에만 둬:** service `nunchi`, account `dots-owner-key`·`dots-api-key`·`dots-storage-key`.
   기본 홈이 아니면 다른 Keychain 항목처럼 홈별로 account를 나눠.
@@ -213,7 +236,7 @@ redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 �
    실제 브리지를 쓰는 테스트는 `NUNCHI_DOTS_BRIDGE_PYTHON`에 고정 커밋 가상환경의 python을 지정해야 돌고, 없으면 건너뛰어(CI의 `dots-bridge` job은 건너뛴 테스트가 있으면 실패해).
    CI에서는 job `dots-bridge`가 돌려. 남의 Python 코드를 실행하니 시크릿, 쓰기 권한, 공유 캐시를 주지 않고 `rust` job과 나눴어.
    브리지는 커밋으로, 의존성은 `.github/dots-bridge-requirements.txt`의 버전과 해시로 고정해(wheel만 설치). PyPI나 GitHub가 멈추면 이 job만 실패해.
-   이 목록은 CI에만 써. 3절의 설치는 여전히 버전 범위로 풀려. 고정 커밋을 바꾸면 목록 머리말의 명령으로 다시 만들어.
+   3절의 설치도 같은 목록을 써. 고정 커밋을 바꾸면 목록 머리말의 명령으로 다시 만들고, 3절과 `ci.yml`의 커밋도 같이 바꿔.
 3. **실계정:** 운영 홈에서 CLI `nunchi ask --wait dots "…" --timeout 900`과 OMO MCP `send_task` → `get_result`가 `completed`면 연동 완료야.
 - **3단계 결과(2026-12-22, 통과):** 운영 홈에서 Funnel 7규칙(`/v1` + 브리지 6경로, 루트 없음)으로 등록·OAuth·구독이 됐어.
   CLI `ask --wait dots` completed(약 25초), OMO MCP `send_task` completed(약 15초), 진행 보고가 있는 작업도 delivered → progress → reply로 끝났어(약 75초).
