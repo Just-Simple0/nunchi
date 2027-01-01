@@ -106,17 +106,23 @@ fn dispatch(command: Command, home: &Path, store: Arc<dyn SecretStore>) -> anyho
             Ok(())
         }
         Command::Serve { launchd } => {
-            // Before the keys: reading them spawns `security`, which must not inherit it.
-            let adopted = launchd
-                .then(|| crate::launchd::listener(settings.port))
-                .transpose()?;
-            serve(home, &settings, &*store, adopted)
+            // Protect launchd's descriptor from the probe as well as Keychain children.
+            // Defer reporting a handover error until after the read-only preflight.
+            let adopted = launchd.then(|| crate::launchd::listener(settings.port));
+            launcher::require_runtime(home, &settings)?;
+            let Some(socket) = adopted else {
+                return serve(home, &settings, &*store, None);
+            };
+            let log = crate::job_log(&job(), home)?;
+            socket
+                .and_then(|socket| serve(home, &settings, &*store, Some(socket)))
+                .inspect_err(|err| log.error(&format!("{err:#}")))
         }
         Command::Revoke => {
+            launcher::require_runtime(home, &settings)?;
             prepare(home, &settings)?;
             let lock = rotate::maintenance_lock(&settings)?;
             rotate::refuse_damaged(&settings)?;
-            launcher::require_runtime(home, &settings)?;
             let keys = Keys::load_or_create(&*store, home, &settings)?;
             execute(launcher(&settings, &keys, Action::Revoke(home))?, lock)
         }
@@ -141,7 +147,6 @@ fn serve(
         settings,
         "dots-bridge is already running for this home, or a key rotation or revoke is in progress",
     )?;
-    launcher::require_runtime(home, settings)?;
     let keys = Keys::load_or_create(store, home, settings)?;
     let action = match adopted {
         Some(_) => Action::Launchd(home),

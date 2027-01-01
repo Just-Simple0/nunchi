@@ -108,19 +108,29 @@ fn incompatible_packages_stop_install_serve_and_revoke_before_keys() {
             };
             check(ready_port(AGENT, &Config::parse(CONFIG).unwrap(), home).unwrap_err());
             assert!(!s.directory.join("data").exists());
-            let store = Arc::new(MemoryStore::default());
-            for command in [Command::Serve { launchd: false }, Command::Revoke] {
-                check(dispatch(command, home, store.clone()).unwrap_err());
+            let data = s.directory.join("data");
+            fs::create_dir(&data).unwrap();
+            let db = data.join("bridge.sqlite3");
+            let damaged = b"not a database".repeat(256);
+            fs::write(&db, &damaged).unwrap();
+            for dir in [home, &s.directory] {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o750)).unwrap();
             }
-            assert!(matches!(
-                nunchi_providers::dots::delete_key(
-                    &*store,
-                    home,
-                    &s,
-                    nunchi_providers::dots::KeyKind::Owner
-                ),
-                Err(nunchi_providers::dots::KeyError::NotFound(_))
-            ));
+            for command in [
+                Command::Serve { launchd: false },
+                Command::Revoke,
+                Command::Serve { launchd: true },
+            ] {
+                check(dispatch(command, home, Arc::new(crate::testing::Untouchable)).unwrap_err());
+                for dir in [home, &s.directory] {
+                    assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o750);
+                }
+                assert_eq!(fs::read_dir(home).unwrap().count(), 2);
+                assert_eq!(fs::read_dir(&s.directory).unwrap().count(), 2);
+                assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+                assert_eq!(fs::read(&db).unwrap(), damaged);
+                assert!(!s.directory.join("bridge.lock").exists());
+            }
             assert!(!s.directory.join("bridge.toml").exists());
         }
     }

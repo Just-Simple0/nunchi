@@ -63,6 +63,31 @@ fn bridge_joins_an_installed_inbox_and_leaves_with_it() {
 }
 
 #[test]
+fn incompatible_bridge_stops_mixed_install_before_any_token_lookup() {
+    let rig = rig();
+    let lib = rig.fake.home.join("dots/venv/lib");
+    let version = std::fs::read_dir(lib)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let metadata = version.join("site-packages/h11-1.dist-info/METADATA");
+    std::fs::write(metadata, "Name: h11\nVersion: 0.0.1\n").unwrap();
+    let before = rig.snapshot();
+    let mut service = rig.service();
+    service.store = Arc::new(crate::testing::Untouchable);
+    for agents in [["pickle", "dots"], ["dots", "pickle"]] {
+        let err = service
+            .install(&agents.map(String::from), &rig.dir.path().join("build"))
+            .unwrap_err();
+        assert!(err.to_string().contains("h11: installed 0.0.1"), "{err}");
+        assert!(rig.fake.take_calls().is_empty());
+        assert!(before == rig.snapshot());
+    }
+}
+
+#[test]
 fn bridge_that_could_not_start_changes_nothing() {
     let mut rig = rig();
     for bridge in [

@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn protected_store_run_preserves_transactions_and_errors_without_recreating_files() {
+    let Some(python) = std::env::var_os(PYTHON) else {
+        eprintln!("skipped: set {PYTHON} to the pinned Python");
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let mut s = settings(home.path());
+    s.python = python.into();
+    prepare(home.path(), &s).unwrap();
+    let keys = Keys::load_or_create(&MemoryStore::default(), home.path(), &s).unwrap();
+    let result = launcher::isolated_command(&s, &keys, &Action::Serve(home.path()))
+        .unwrap()
+        .args(["-IB", "src/dots/tests/store.py"])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
 fn serve_never_opens_an_existing_database_outside_sqlite() {
     let Some(python) = std::env::var_os(PYTHON) else {
         eprintln!("skipped: set {PYTHON} to the pinned Python");
