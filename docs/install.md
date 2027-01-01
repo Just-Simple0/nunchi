@@ -74,7 +74,7 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 
 ### Installing the new version
 
-**If you use the official Dots route and come from 0.3.1 or older,** rebuild the bridge's Python environment once. After running the install command, do steps 1 to 3 of "이미 있는 가상환경 다시 만들기" in [section 3 of dots.md](providers/dots.md) (Korean), restart as described below, and finish with steps 4 and 5. If you restart first, nunchi may refuse to start the bridge because it has versions we haven't tested. It tells you so.
+**If you use the official Dots route and come from 0.3.1 or older,** rebuild the bridge's Python environment once. After running the install command, do steps 1 to 3 of "이미 있는 가상환경 다시 만들기" in [section 3 of dots.md](providers/dots.md) (Korean), restart as described below, and then finish with the rest of step 4 and step 5. The restart replaces the start in step 4, so don't start the bridge twice. If you restart first, nunchi may refuse to start the bridge because it has versions we haven't tested. It tells you so.
 
 Run the install command again. Restarting the daemon fails tasks in progress, except those in the official Pickle and Duet inboxes, so let them finish first. If your installed version is newer than the latest release, the script leaves it alone and tells you. To downgrade anyway, set `NUNCHI_VERSION`. Older versions may not be able to open history written by a newer one. After updating, restart any daemon, server, or MCP client you started in a terminal. If you use launchd auto-start, run `nunchi service install <assistants>` again, naming every assistant that uses an official route, to switch to the new binary.
 
