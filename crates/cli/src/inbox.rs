@@ -83,16 +83,17 @@ fn settings(agent: &str, config: &Config) -> anyhow::Result<Settings> {
     Ok(Settings::parse(agent, section)?)
 }
 
-/// The port `serve` would listen on, once the agent has everything `serve` needs to start.
-pub(super) fn ready_port(
+pub(super) fn configured_port(agent: &str, config: &Config) -> anyhow::Result<u16> {
+    Ok(settings(agent, config)?.listen_port)
+}
+
+pub(super) fn require_token(
     agent: &str,
-    config: &Config,
     home: &Path,
     store: Arc<dyn SecretStore>,
-) -> anyhow::Result<u16> {
-    let port = settings(agent, config)?.listen_port;
+) -> anyhow::Result<()> {
     Token::in_home(agent.to_owned(), home, store)?.load()?;
-    Ok(port)
+    Ok(())
 }
 
 pub(super) async fn run(command: Command, client: Client) -> anyhow::Result<()> {
