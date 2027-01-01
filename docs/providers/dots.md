@@ -121,6 +121,7 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - **남는 공급망 위험:** dots-bridge는 비공식 프로젝트이고 해시 목록이 아니라 커밋으로만 고정돼. 해시는 받은 파일이 목록을 만들 때와 같은지만 확인해. 목록 속 버전의 취약점은 `scripts/audit-dots-bridge.sh`가 OSV에 알려진 것만 찾고, dots-bridge 자체와 가상환경에 딸려 오는 pip는 검사하지 않아. 설치한 가상환경은 저절로 바뀌지 않으니 nunchi를 업데이트하면 목록이 바뀌었는지 봐.
   주간 검사는 `main`의 목록을 보니, 예전 버전을 설치했으면 최신 버전의 `scripts/audit-dots-bridge.sh`에 그 예전 목록(`"$home/dots/venv/requirements.txt"`)을 넣어 실행해.
 - 디렉터리 `$NUNCHI_HOME/dots/`(0700): `bridge.toml`(0600), `data/bridge.sqlite3`.
+  브리지가 실행 중일 때는 SQLite 잠금이 풀린 틈에 WAL 정리가 겹쳐 DB가 손상될 수 있으니, 읽기 전용이라도 `sqlite3` 같은 다른 프로그램으로 이 DB를 열지 마.
 - **키 3개는 Keychain에만 둬:** service `nunchi`, account `dots-owner-key`·`dots-api-key`·`dots-storage-key`.
   기본 홈이 아니면 다른 Keychain 항목처럼 홈별로 account를 나눠.
   `nunchi dots serve`가 없으면 만들고(owner·api는 `token_urlsafe(32)` 상당, storage는 Fernet 키), `DOTS_BRIDGE_*` 환경 변수로만 넘겨.
@@ -128,19 +129,19 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - `storage_key`를 잃으면 기존 DB를 못 열어(웹훅 주소·서명 키가 Fernet 암호화). 키를 회전하려면 DB를 버리고 다시 연결해야 해.
 - **키 회전:** 같은 홈에서 `nunchi dots rotate-key <owner|api|storage>`로 지워. 이 홈의 Keychain 항목(계정 이름은 명령이 계산해)만 지우고,
   지운 계정과 남은 단계를 출력해. 키 값은 출력하지 않아. 항목이 없으면 오류(종료 코드 1)야.
-  `dots/bridge.lock`을 잡지 못하면(serve가 키를 읽는 중이거나 실행 중) 거절해. 반대로 회전 중에 띄운 `serve`는 키를 읽지 않고 실패해.
+  `serve`, `revoke`, `rotate-key`는 같은 `bridge.lock`을 써. 하나가 실행 중이면 나머지는 DB를 열거나 키를 읽기 전에 거절해.
   아래의 "serve 중지"와 "serve 시작"은 띄운 방식에 따라 달라. launchd는 죽은 브리지를 다시 띄우니까 프로세스를 죽여서는 멈출 수 없어.
   - `nunchi service`로 띄웠을 때: 중지는 `nunchi service uninstall`(데몬과 inbox도 함께 멈춰), 시작은 전에 쓴 비서를 모두 적은 `nunchi service install …`.
   - 터미널에서 띄웠을 때: 중지는 Ctrl-C, 시작은 `nunchi dots serve`.
 
-  `nunchi dots revoke`는 로컬 DB의 OAuth 권한과 구독을 **전부** 해지해. 해지에 실패하면 키나 DB를 옮기지 말고 원인을 먼저 확인해.
+  `nunchi dots revoke`는 로컬 DB의 OAuth 권한과 구독을 **전부** 해지해. 반드시 Funnel을 닫고 serve를 중지한 뒤 실행해. 해지에 실패하면 키나 DB를 옮기지 말고 원인을 먼저 확인해.
   - `owner_key` 유출·의심: `tailscale funnel reset` → serve 중지 → `nunchi dots revoke` 성공 확인 → `nunchi dots rotate-key owner` →
     serve 시작(새 키 생성) → 4절대로 Funnel 재개 → 플러그인 다시 연결 → dot에게 재구독 요청.
     DB에 OAuth·구독 행이 남아 있거나, 테이블이 있는데 확인할 OAuth·구독 테이블 중 일부가 없으면 `rotate-key owner`가 거절해(테이블이 하나도 없으면 빈 DB로 봐).
     테이블이 없다고 나오면 `nunchi dots revoke`를 실행해. 빠진 테이블을 만들어 줘. 그래도 반복되면 설치한 dots-bridge가 고정 버전과 다른지 확인해.
   - `api_key`: `tailscale funnel reset` → serve 중지 → `nunchi dots rotate-key api` → serve 시작 → 4절대로 Funnel 재개.
     데몬은 다음 작업부터 새 키를 읽어.
-  - `storage_key`: `tailscale funnel reset` → 기존 키가 있을 때 `nunchi dots revoke` 성공 확인 → serve 중지 →
+  - `storage_key`: `tailscale funnel reset` → serve 중지 → 기존 키가 있을 때 `nunchi dots revoke` 성공 확인 →
     `data/bridge.sqlite3`와 부속 파일(`-wal`·`-shm`·`-journal`)을 소유자만 읽을 수 있는 다른 디렉터리로 이동 → `nunchi dots rotate-key storage` →
     serve 시작 → 4절대로 Funnel 재개 → 처음부터 연결해. DB 파일이 남아 있으면 `rotate-key storage`가 거절해.
 - **DB가 손상됐을 때:** `nunchi dots revoke`와 `nunchi dots rotate-key owner`가 "is damaged"라고 거절해. 권한이 남았는지 확인할 수 없어서야. 그냥 `serve`만 하면 로그에 `DatabaseError`가 남아.
@@ -271,7 +272,7 @@ redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 �
 
 ## 8. 검증과 단계
 1. **스파이크(사람, Rust 코드 없음):** 3·4절 절차를 `dots-bridge` CLI로 직접 해 보고, `dots-bridge send "연결 확인. 짧게 답해 줘" --wait --timeout 600`이 답을 받는지 확인해.
-   스파이크용 키는 임시 `bridge.toml`에 두고, 끝나면 `dots-bridge revoke`와 플러그인 연결 해제로 폐기해.
+   스파이크용 키는 임시 `bridge.toml`에 두고, 끝나면 Funnel을 닫고 브리지를 중지한 뒤 `dots-bridge revoke`와 플러그인 연결 해제로 폐기해.
    **결과(2026-12-22, 통과):** 내 계정에서 MCP Events가 동작해. 보낸 뒤 웹훅은 바로 `accepted`(200)이고, `reply_to_app` 답까지 약 21초 걸렸어.
    `:8443`은 ChatGPT가 닿지 못해서 443 경로 분기로 바꿨어(0절 2번). 키와 연결은 폐기했어(`revoke`, 구독 0건).
    참고: 내장 실행기는 요청 로그를 꺼 둬(`access_log=False`).

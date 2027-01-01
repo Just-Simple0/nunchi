@@ -15,7 +15,7 @@ const HOME: &str = "NUNCHI_DOTS_LAUNCHD_HOME";
 const CASE: &str = "NUNCHI_DOTS_LAUNCHD_CASE";
 
 /// Starts the calling test in a child with `case`.
-fn child(home: &Path, case: &str) -> Child {
+pub(super) fn child(home: &Path, case: &str) -> Child {
     std::process::Command::new(std::env::current_exe().unwrap())
         .env(HOME, home)
         .env(CASE, case)
@@ -32,7 +32,7 @@ fn child(home: &Path, case: &str) -> Child {
 }
 
 /// The home and case the parent chose, when this process is the child.
-fn chosen() -> Option<(PathBuf, String)> {
+pub(super) fn chosen() -> Option<(PathBuf, String)> {
     Some((std::env::var_os(HOME)?.into(), std::env::var(CASE).unwrap()))
 }
 
@@ -114,7 +114,7 @@ fn loopback() -> (TcpListener, u16) {
 }
 
 /// The value the child printed after `name`.
-fn printed(out: &mut BufReader<ChildStdout>, name: &str) -> String {
+pub(super) fn printed(out: &mut BufReader<ChildStdout>, name: &str) -> String {
     let mut line = String::new();
     while out.read_line(&mut line).unwrap() > 0 {
         if let Some((_, value)) = line.trim_end().split_once(name) {
@@ -142,7 +142,7 @@ pub(in crate::dots) fn use_stand_in(command: &mut std::process::Command) {
     }
 }
 
-fn script(body: &'static str) -> PathBuf {
+pub(super) fn script(body: &'static str) -> PathBuf {
     SCRIPT.set(Some(body));
     if let Some(python) = std::env::var_os(PYTHON) {
         return python.into();

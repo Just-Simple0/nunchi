@@ -1,5 +1,60 @@
 use super::*;
 use crate::dots::rotate::remaining_grants;
+use std::io::BufReader;
+
+#[test]
+fn revoke_owns_the_lock_across_exec_until_python_exits() {
+    if let Some((home, _)) = launchd::chosen() {
+        let python = launchd::script(
+            "import os, sys\nprint(f'revoking={os.getpid()}', flush=True)\nsys.stdin.read()\nsys.exit(17)",
+        );
+        let config = format!("{CONFIG}\nbridge_python='{}'", python.display());
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        dispatch(Command::Revoke, &home, Arc::new(MemoryStore::default())).unwrap();
+        panic!("revoke did not exec");
+    }
+    let home = tempfile::tempdir().unwrap();
+    let mut child = launchd::child(home.path(), "revoke");
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    assert_eq!(
+        launchd::printed(&mut out, "revoking="),
+        child.id().to_string()
+    );
+    // No Python in the default location: even a broken lock cannot replace the test runner.
+    let s = settings(home.path());
+    let err = serve(home.path(), &s, &MemoryStore::default(), None).unwrap_err();
+    assert!(err.to_string().contains("revoke is in progress"), "{err}");
+    assert_eq!(child.wait().unwrap().code(), Some(17));
+    let _released = rotate::bridge_lock(&s, "still locked after exit").unwrap();
+}
+
+#[test]
+fn revoke_refuses_a_busy_bridge_before_inspecting_the_database() {
+    if crate::testing::rerun_alone() {
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    let s = settings(home);
+    prepare(home, &s).unwrap();
+    std::fs::write(home.join("config.toml"), CONFIG).unwrap();
+    let data = s.directory.join("data");
+    std::fs::create_dir(&data).unwrap();
+    std::fs::write(data.join("bridge.sqlite3"), b"invalid database".repeat(256)).unwrap();
+    let revoke = || {
+        dispatch(Command::Revoke, home, Arc::new(MemoryStore::default()))
+            .unwrap_err()
+            .to_string()
+    };
+    let held = rotate::bridge_lock(&s, "busy").unwrap();
+    let refused = revoke();
+    assert!(
+        refused.starts_with("nunchi dots serve") && refused.contains("close Funnel"),
+        "{refused}"
+    );
+    drop(held);
+    assert!(revoke().contains("is damaged"));
+}
 
 #[test]
 fn revoke_empties_grants_and_subscriptions_in_the_pinned_bridge() {

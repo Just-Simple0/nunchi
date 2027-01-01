@@ -39,13 +39,7 @@ pub(in crate::dots) fn rotate_key(
     settings: &Settings,
     kind: KeyKind,
 ) -> anyhow::Result<(String, &'static str)> {
-    // Same flock as serve, held until the key is gone.
-    let _lock = bridge_lock(
-        settings,
-        "nunchi dots serve is running for this home: close Funnel (`tailscale funnel reset`), \
-         run `nunchi service uninstall` (launchd restarts a killed bridge) or press Ctrl-C \
-         in its terminal, do this key step, then install or serve again",
-    )?;
+    let _lock = maintenance_lock(settings)?;
     let database = settings.directory.join("data/bridge.sqlite3");
     let next = match kind {
         KeyKind::Owner => {
@@ -81,6 +75,17 @@ pub(in crate::dots) fn rotate_key(
         }
     };
     Ok((delete_key(store, home, settings, kind)?, next))
+}
+
+/// Even a read-only SQLite connection must not overlap a running bridge.
+pub(super) fn maintenance_lock(settings: &Settings) -> anyhow::Result<File> {
+    bridge_lock(
+        settings,
+        "nunchi dots serve or another maintenance command is running for this home: \
+         wait for maintenance to finish or close Funnel (`tailscale funnel reset`), \
+         run `nunchi service uninstall` (launchd restarts a killed bridge) or press Ctrl-C \
+         in its terminal, then retry",
+    )
 }
 
 /// Takes the lock of this home's bridge, or fails with `busy`. The file is close-on-exec.
