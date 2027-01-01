@@ -87,9 +87,8 @@ fn confirm_uninstall(
     service: &Service,
     confirm: impl FnOnce(&str) -> anyhow::Result<bool>,
 ) -> anyhow::Result<()> {
-    // Held to the end, so that the check, the question and the removal see the same jobs.
-    let lock = service.exclusive()?;
-    let unchecked = service.funnel_check()?;
+    let held = service.hold()?;
+    let unchecked = service.funnel_check(&held.jobs)?;
     println!(
         "This stops the daemon and every agent server of {}.\n\
          Their ports become free for any process, so close their Funnel paths first \
@@ -102,7 +101,7 @@ fn confirm_uninstall(
         None => question.into(),
     };
     ensure!(confirm(&question)?, "not confirmed; nothing was removed");
-    service.uninstall(&lock)?;
+    service.uninstall(held)?;
     println!("uninstalled; config, ledger, logs and Keychain items were kept");
     Ok(())
 }
@@ -252,12 +251,27 @@ impl<'a> Service<'a> {
         Ok(())
     }
 
-    fn uninstall(&self, _held: &HomeLock) -> anyhow::Result<()> {
+    fn hold(&self) -> anyhow::Result<Held> {
+        let lock = self.exclusive()?;
+        Ok(Held {
+            jobs: self.present()?,
+            _lock: lock,
+        })
+    }
+
+    /// Removes the jobs in `held` and no others.
+    fn uninstall(&self, held: Held) -> anyhow::Result<()> {
         let mut failures = Vec::new();
-        for job in self.present()?.iter().rev() {
+        for job in held.jobs.iter().rev() {
             if let Err(err) = self.unload(job).and_then(|()| self.remove_files(job)) {
                 failures.push(format!("{}: {err:#}", self.label(job)));
             }
+        }
+        for job in self.present()?.difference(&held.jobs) {
+            failures.push(format!(
+                "{}: appeared meanwhile; left alone",
+                self.label(job)
+            ));
         }
         ensure!(
             failures.is_empty(),
@@ -335,6 +349,12 @@ impl<'a> Service<'a> {
             disabled: self.host.disabled(&label)?,
         })
     }
+}
+
+/// The home's lock and the jobs found under it, so that an uninstall removes what it checked.
+struct Held {
+    jobs: BTreeSet<Job>,
+    _lock: HomeLock,
 }
 
 /// Holds the home's flock. Closing the file is not enough: macOS posix_spawn copies descriptors

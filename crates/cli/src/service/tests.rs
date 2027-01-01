@@ -103,7 +103,11 @@ impl Host for Fake {
 }
 
 fn uninstall(service: &Service) -> anyhow::Result<()> {
-    service.uninstall(&service.exclusive()?)
+    service.uninstall(service.hold()?)
+}
+
+fn check(service: &Service) -> anyhow::Result<Option<String>> {
+    service.funnel_check(&service.present()?)
 }
 
 struct Rig {

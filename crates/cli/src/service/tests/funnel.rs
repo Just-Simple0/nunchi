@@ -55,14 +55,14 @@ fn the_lines_that_name_the_port_are_shown_trimmed_and_capped() {
     let mut rig = Rig::new();
     rig.install(&["pickle"]).unwrap();
     rig.fake.funnel = Some(Ok(answer(OBJECTS[0], "18787")));
-    let err = rig.service().funnel_check().unwrap_err().to_string();
+    let err = check(&rig.service()).unwrap_err().to_string();
     assert!(
         err.contains(": \"Proxy\": \"http://127.0.0.1:18787/v1\". Close"),
         "{err}"
     );
     let long = format!("  18787 {}\n", "x".repeat(500)).repeat(20);
     rig.fake.funnel = Some(Ok(long.leak().as_bytes()));
-    let err = rig.service().funnel_check().unwrap_err().to_string();
+    let err = check(&rig.service()).unwrap_err().to_string();
     assert!(err.contains("and 15 more"), "{err}");
     assert!(err.len() < 1000, "{}", err.len());
 }
@@ -74,7 +74,7 @@ fn other_numbers_pass_the_check() {
     for template in OBJECTS.iter().chain(&["{}"]) {
         for port in ["9", "118787", "187870"] {
             rig.fake.funnel = Some(Ok(answer(template, port)));
-            let said = rig.service().funnel_check().unwrap();
+            let said = check(&rig.service()).unwrap();
             assert_eq!(said, None, "{port} in {template}");
         }
     }
@@ -87,7 +87,7 @@ fn job_on_a_port_a_target_can_leave_out_is_named_as_unchecked() {
     std::fs::write(rig.fake.home.join("config.toml"), config).unwrap();
     rig.install(&["pickle", "duet"]).unwrap();
     rig.fake.funnel = Some(Ok(br#"{"a":"443 80"}"#));
-    let said = rig.service().funnel_check().unwrap().unwrap();
+    let said = check(&rig.service()).unwrap().unwrap();
     for agent in ["pickle", "duet"] {
         let label = rig.service().label(&Job::Inbox(agent.into()));
         assert!(said.contains(&label), "{said}");
@@ -107,7 +107,7 @@ fn unanswered_check_is_said_with_the_question() {
         let mut rig = Rig::new();
         rig.install(&["pickle"]).unwrap();
         rig.fake.funnel = Some(funnel);
-        let said = rig.service().funnel_check().unwrap().unwrap();
+        let said = check(&rig.service()).unwrap().unwrap();
         assert!(said.contains("could not check"), "{said}");
         let mut asked = String::new();
         confirm_uninstall(&rig.service(), |question| {
@@ -139,7 +139,7 @@ fn nothing_can_be_installed_while_the_question_is_open() {
 /// What the check says, without refusing, once Tailscale answers `json`.
 fn note(rig: &mut Rig, json: &'static [u8]) -> String {
     rig.fake.funnel = Some(Ok(json));
-    rig.service().funnel_check().unwrap().unwrap_or_default()
+    check(&rig.service()).unwrap().unwrap_or_default()
 }
 
 /// The labels of the server jobs whose port the check cannot know.
@@ -156,7 +156,7 @@ fn unknown_port(break_duet: fn(&Path)) {
     assert!(!said.contains("pickle"), "{said}");
     // The port that is known still refuses.
     rig.fake.funnel = Some(Ok(answer(OBJECTS[0], "18787")));
-    assert!(rig.service().funnel_check().is_err());
+    assert!(check(&rig.service()).is_err());
 }
 
 #[test]
@@ -190,4 +190,33 @@ fn only_the_daemon_is_asked_about_without_claiming_anything() {
     })
     .unwrap();
     assert_eq!(asked, QUESTION);
+}
+
+#[test]
+fn job_that_appears_while_the_question_is_open_is_left_alone() {
+    let rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    rig.fake.take_calls();
+    let service = rig.service();
+    let duet = Job::Inbox("duet".into());
+    let label = service.label(&duet);
+    let err = confirm_uninstall(&service, |_| {
+        std::fs::write(service.plist_path(&duet), "<plist/>").unwrap();
+        rig.fake.loaded.borrow_mut().insert(label.clone());
+        Ok(true)
+    })
+    .unwrap_err();
+    assert!(err.to_string().contains(&label), "{err}");
+    assert_eq!(
+        rig.fake.take_calls(),
+        [
+            "bootout dev.nunchi.inbox.pickle",
+            "bootout dev.nunchi.daemon"
+        ]
+    );
+    assert!(rig.fake.loaded.borrow().contains(&label));
+    assert_eq!(rig.plists(), 1);
+    assert!(service.plist_path(&duet).exists());
+    // It may run the installed binary.
+    assert!(service.binary().exists());
 }

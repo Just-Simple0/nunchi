@@ -16,10 +16,10 @@ const SHOWN_CHARS: usize = 120;
 impl Service<'_> {
     /// Refuses while Tailscale's answer holds an installed job's port, which any process could
     /// take once the job is gone. `Some` says what could not be checked.
-    pub(super) fn funnel_check(&self) -> anyhow::Result<Option<String>> {
+    pub(super) fn funnel_check(&self, jobs: &BTreeSet<Job>) -> anyhow::Result<Option<String>> {
         let mut ports = BTreeSet::new();
         let mut unsearchable = Vec::new();
-        for job in self.present()?.iter().filter(|&job| *job != Job::Daemon) {
+        for job in jobs.iter().filter(|&job| *job != Job::Daemon) {
             match self.installed_plist(job)?.as_deref().and_then(plist::port) {
                 // A target may leave these out, so not finding them proves nothing.
                 Some(80 | 443) | None => unsearchable.push(self.label(job)),
