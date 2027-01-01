@@ -4,7 +4,7 @@ use std::process::Command;
 
 use anyhow::{Context, ensure};
 use nunchi_providers::dots::{Keys, Settings};
-use rustix::fs::{Access, access};
+use rustix::fs::{Access, Mode, OFlags, access, fchmod, mkdir, open};
 
 const SANDBOX: &str = "/usr/bin/sandbox-exec";
 const PROFILE: &str = r##"
@@ -12,18 +12,16 @@ const PROFILE: &str = r##"
 (allow default)
 (deny file-write* process-exec job-creation lsopen appleevent-send)
 (deny file-read* (subpath (param "ROOT")))
-(allow file-read-metadata (literal (param "ROOT")) (literal (param "DOTS"))
-       (literal (param "PARENT")) (literal (param "LOCK")) (literal (param "SOCKET")))
-(allow file-read* (subpath (param "VENV")))
-(allow file-write-create file-write-unlink file-write-mode
-       (require-all (literal (param "SOCKET")) (vnode-type SOCKET)))
-(allow file-read* file-write* (subpath (param "BRIDGE"))
-       (literal (param "LOG")) (literal (param "ROTATED")))
-(deny file-write* (subpath (param "VENV"))
-      (literal (param "SCRIPT")) (literal (param "CONFIG"))
-      (literal (param "PY")) (literal (param "REAL")) (literal (param "APP")))
-(allow process-exec (literal (param "PY")) (literal (param "REAL")) (literal (param "APP")))
-(deny file-write* (literal (param "DAEMON")))
+(define (exact key) (literal (param key)))
+(allow file-read-metadata (exact "ROOT") (exact "DOTS"))
+(allow file-read* (subpath (param "BRIDGE")) (subpath (param "VENV")))
+(allow file-write* (require-all (subpath (param "DATA")) (require-not (exact "DATA"))))
+(if (param "SOCKET") (begin
+  (allow file-read-metadata (exact "PARENT") (exact "LOCK") (exact "SOCKET"))
+  (allow file-write-create file-write-unlink file-write-mode
+         (require-all (exact "SOCKET") (vnode-type SOCKET) (require-not (exact "DAEMON"))))))
+(if (param "LOG") (allow file-read* file-write* (exact "LOG") (exact "ROTATED")))
+(allow process-exec (exact "PY") (exact "REAL") (exact "APP"))
 (deny network-outbound (remote unix-socket (path-literal (param "DAEMON"))))
 (deny mach-lookup
       (global-name-regex #"^com\.apple\.(SecurityServer|securityd|launchd|xpc\.launchd|lsd|appleeventsd|coreservices\.(launchservicesd|appleevents))"))
@@ -126,46 +124,48 @@ pub(super) fn isolated_command(
     let python = Python::resolve(home, settings)?;
     let home = home.canonicalize()?;
     let dir = settings.directory.canonicalize()?;
+    let data = dir.join("data");
+    match mkdir(&data, Mode::RWXU) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => (),
+        Err(err) => return Err(err).context("creating dots-bridge data directory"),
+    }
+    // Apply the mode to the directory we opened, never through a symlink.
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let directory =
+        open(&data, flags, Mode::empty()).context("opening dots-bridge data directory")?;
+    fchmod(&directory, Mode::RWXU).context("securing dots-bridge data directory")?;
     let dots = home.join("dots");
-    // A stale socket may exist; resolve its parent, never follow the final component.
-    let parent = match action {
-        Action::Serve(_) | Action::Launchd(_) => settings
-            .socket
-            .parent()
-            .context("missing bridge socket directory")?
-            .canonicalize()?,
-        Action::Revoke(_) => dir.clone(),
-    };
-    let socket = parent.join(settings.socket.file_name().context("missing socket name")?);
-    // Without launchd both exceptions name an already allowed directory.
-    let (log, rotated) = match action {
-        Action::Launchd(_) => {
-            let path = super::job().log_path(&home);
-            (path.clone(), path.with_extension("log.1"))
-        }
-        Action::Serve(_) | Action::Revoke(_) => (dir.clone(), dir.clone()),
-    };
     let mut bridge = Command::new(SANDBOX);
-    for (name, path) in [
-        ("ROOT=", &home),
-        ("BRIDGE=", &dir),
-        ("DOTS=", &dots),
-        ("VENV=", &dots.join("venv")),
-        ("PARENT=", &parent),
-        ("LOCK=", &parent.join("bridge.lock")),
-        ("SOCKET=", &socket),
-        ("SCRIPT=", &dir.join("serve.py")),
-        ("CONFIG=", &dir.join("bridge.toml")),
-        ("PY=", &python.configured),
-        ("REAL=", &python.resolved),
-        ("APP=", &python.application),
-        ("DAEMON=", &nunchi_core::socket_path(&home)),
-        ("LOG=", &log),
-        ("ROTATED=", &rotated),
-    ] {
+    let mut param = |name: &str, path: &Path| {
         let mut parameter = OsString::from(name);
         parameter.push(path);
         bridge.arg("-D").arg(parameter);
+    };
+    param("ROOT=", &home);
+    param("BRIDGE=", &dir);
+    param("DATA=", &data);
+    param("DOTS=", &dots);
+    param("VENV=", &dots.join("venv"));
+    param("PY=", &python.configured);
+    param("REAL=", &python.resolved);
+    param("APP=", &python.application);
+    param("DAEMON=", &nunchi_core::socket_path(&home));
+    if matches!(action, Action::Serve(_) | Action::Launchd(_)) {
+        // Resolve the parent, never follow the final component of a stale socket.
+        let parent = settings
+            .socket
+            .parent()
+            .context("missing bridge socket directory")?
+            .canonicalize()?;
+        let socket = parent.join(settings.socket.file_name().context("missing socket name")?);
+        param("PARENT=", &parent);
+        param("LOCK=", &parent.join("bridge.lock"));
+        param("SOCKET=", &socket);
+    }
+    if matches!(action, Action::Launchd(_)) {
+        let log = super::job().log_path(&home);
+        param("LOG=", &log);
+        param("ROTATED=", &log.with_extension("log.1"));
     }
     bridge
         .args(["-p", PROFILE])

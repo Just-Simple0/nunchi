@@ -113,10 +113,11 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - 브리지를 시작할 때와 그 뒤 하루마다 브리지의 `prune`을 실행해. 만료된 지 30일이 지난 `messages` 행만 지우고 전송 대기·전송 중인 행은 남겨.
   답을 기다리는 메시지, `received_messages`의 수신 기록, OAuth 정보와 구독, nunchi 원장은 지우지 않아. 정리에 실패하면 경고를 남기고 계속 요청을 받아.
 - macOS의 `/usr/bin/sandbox-exec`로 `serve`와 `revoke`를 실행해. 이 프로그램이 없으면 격리 없이 실행하는 대신 오류로 멈춰.
-  위 소켓을 제외하면 브리지 폴더와 launchd가 넘긴 로그 및 회전본에만 쓸 수 있어. `dots/venv/`, `serve.py`, `bridge.toml`, Python 실행 파일은 바꿀 수 없어.
-  `$NUNCHI_HOME` 안에서는 이 경로들과 읽기 전용인 `dots/venv/`를 제외한 파일 내용을 읽을 수 없어. 홈과 `dots/` 자체의 메타데이터 조회는 허용해.
+  브리지는 `data/` 안에만 파일을 쓸 수 있어. `serve`는 지정한 소켓도 관리하고, launchd로 띄우면 로그와 회전본 한 개에도 쓸 수 있어.
+  nunchi가 시작 전에 `data/`를 만들고 권한을 0700으로 맞춰. 심볼릭 링크면 거절해. `bridge.lock`은 읽기 전용으로 넘겨.
+  `$NUNCHI_HOME` 안에서 파일 내용을 읽을 수 있는 곳은 브리지 폴더, 공용 `dots/venv/`, launchd가 넘긴 로그와 회전본이야. 홈과 `dots/` 자체의 메타데이터 조회는 허용해.
   실행할 수 있는 프로그램은 설정한 Python뿐이야. 가상환경 경로와 실제 실행 파일, macOS 프레임워크가 다시 실행하는 `Python.app` 경로만 허용하고 `-B`로 바이트코드 캐시를 쓰지 않게 해.
-  `$NUNCHI_HOME` 안의 `bridge_python`은 `dots/venv/` 아래만 허용해. 브리지가 쓸 수 있는 폴더에 Python을 두면 설치 사전 검사와 `serve`·`revoke`에서 거절해.
+  `$NUNCHI_HOME` 안의 `bridge_python`은 `dots/venv/` 아래만 허용해. 홈 안의 다른 경로를 지정하면 설치 사전 검사와 `serve`·`revoke`에서 거절해.
   데몬의 `nunchi.sock` 연결, Keychain 서비스 조회, launchd 작업 생성, Launch Services로 앱 열기, Apple 이벤트 전송과 관련 서비스 조회도 막아.
   **별도 사용자로 실행하는 건 아니야.** 같은 macOS 사용자 권한으로 실행하고, 웹훅을 포함한 네트워크와 `$NUNCHI_HOME` 밖의 다른 파일 읽기는 제한하지 않아.
   브리지 자체는 전달받은 키와 DB를 읽을 수 있으니 신뢰하는 Python과 패키지만 써.

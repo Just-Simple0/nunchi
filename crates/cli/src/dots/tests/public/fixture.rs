@@ -92,6 +92,78 @@ async fn separate_socket_with_external_python() {
     separate_socket(true).await;
 }
 
+#[tokio::test]
+async fn foreground_serve_uses_private_data_without_launchd_log_permissions() {
+    let Some(python) = std::env::var_os(PYTHON) else {
+        eprintln!("skipped: set {PYTHON} to the python of a dots-bridge@46010a7 venv");
+        return;
+    };
+    for case in ["fresh", "existing", "separate"] {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let mut s = if case == "separate" {
+            let raw = format!(
+                "{CONFIG}\nbridge_socket='{}/test.sock'",
+                home.path().display()
+            );
+            let config = Config::parse(&raw).unwrap();
+            Settings::parse(&config.agents[AGENT], home.path()).unwrap()
+        } else {
+            settings(home.path())
+        };
+        prepare(home.path(), &s).unwrap();
+        s.python = PathBuf::from(&python);
+        let keys = Keys::load_or_create(&MemoryStore::default(), home.path(), &s).unwrap();
+        let data = s.directory.join("data");
+        if case == "existing" {
+            // Same pinned schema and storage key as an existing 0.3.1 installation.
+            assert!(
+                launcher(&s, &keys, Action::Revoke(home.path()))
+                    .unwrap()
+                    .stdout(Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let lock = rotate::bridge_lock(&s, "busy").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        s.port = listener.local_addr().unwrap().port();
+        let mut cmd = launcher(&s, &keys, Action::Serve(home.path())).unwrap();
+        drop(listener);
+        let child = cmd.args(["--lock", "0"]).stdin(lock).spawn().unwrap();
+        let mut bridge = Bridge {
+            child,
+            home,
+            port: s.port,
+            keys,
+            socket: s.socket,
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // The socket path appears at bind, before listen can accept a request.
+        let status = loop {
+            if bridge.socket.exists() {
+                match bridge.private_status().await {
+                    Ok(status) => break status,
+                    Err(err) if err.is_connect() => {}
+                    Err(err) => panic!("{case}: {err}"),
+                }
+            }
+            assert!(bridge.child.try_wait().unwrap().is_none(), "{case}");
+            assert!(Instant::now() < deadline, "{case}");
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(status, 401, "{case}");
+        assert_eq!(data.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(data.join("bridge.sqlite3").is_file());
+        assert!(!job().log_path(bridge.home.path()).exists());
+        let pid = rustix::process::Pid::from_child(&bridge.child);
+        rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+        assert_eq!(bridge.child.wait().unwrap().code(), Some(143));
+        assert!(!bridge.socket.exists());
+    }
+}
+
 async fn separate_socket(external: bool) {
     let Some(python) = std::env::var_os(PYTHON) else {
         eprintln!("skipped: set {PYTHON} to the python of a dots-bridge@46010a7 venv");
