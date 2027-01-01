@@ -11,7 +11,7 @@ pub(crate) use host::{bridge_answers, inbox_answers};
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -261,22 +261,25 @@ impl<'a> Service<'a> {
 
     /// Removes the jobs in `held` and no others.
     fn uninstall(&self, held: Held) -> anyhow::Result<()> {
-        let mut failures = Vec::new();
+        let mut left = BTreeMap::new();
         for job in held.jobs.iter().rev() {
             if let Err(err) = self.unload(job).and_then(|()| self.remove_files(job)) {
-                failures.push(format!("{}: {err:#}", self.label(job)));
+                left.insert(self.label(job), format!("{err:#}"));
             }
         }
-        for job in self.present()?.difference(&held.jobs) {
-            failures.push(format!(
-                "{}: appeared meanwhile; left alone",
-                self.label(job)
-            ));
+        // The binary stays while anything of this home could still run it.
+        for job in self.present()? {
+            left.entry(self.label(&job))
+                .or_insert_with(|| "still there; left alone".into());
         }
+        let left: Vec<_> = left
+            .iter()
+            .map(|(label, why)| format!("{label}: {why}"))
+            .collect();
         ensure!(
-            failures.is_empty(),
+            left.is_empty(),
             "not everything was removed; run it again: {}",
-            failures.join("; ")
+            left.join("; ")
         );
         self.remove_binary()
     }

@@ -25,6 +25,8 @@ struct Fake {
     /// Jobs that end up loaded although their bootstrap reports a failure.
     misreport_bootstrap: Option<&'static str>,
     refuse_bootout: Option<&'static str>,
+    /// A job that is loaded again once the daemon is unloaded, which happens last.
+    comes_back: Option<String>,
     /// What Tailscale answers; nothing forwarded when unset.
     funnel: Option<Result<&'static [u8], &'static str>>,
 }
@@ -76,6 +78,9 @@ impl Host for Fake {
         self.call("bootout", label);
         ensure!(!hit(self.refuse_bootout, label), "refused");
         self.loaded.borrow_mut().remove(label);
+        if label.contains("daemon") {
+            self.loaded.borrow_mut().extend(self.comes_back.clone());
+        }
         Ok(())
     }
     fn terminate(&self, label: &str) -> anyhow::Result<()> {
@@ -268,6 +273,21 @@ fn relative_path_entry_is_not_searched_for_tailscale() {
         host::tailscale(absolute.as_os_str()),
         Some(absolute.join("tailscale"))
     );
+}
+
+#[test]
+fn job_that_comes_back_after_its_removal_keeps_the_binary() {
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    let label = rig.service().label(&Job::Inbox("pickle".into()));
+    rig.fake.comes_back = Some(label.clone());
+    let err = uninstall(&rig.service()).unwrap_err().to_string();
+    assert_eq!(err.matches(&label).count(), 1, "{err}");
+    assert!(rig.service().binary().exists());
+    rig.fake.comes_back = None;
+    uninstall(&rig.service()).unwrap();
+    assert!(!rig.service().binary().exists());
+    assert!(rig.service().present().unwrap().is_empty());
 }
 
 #[test]
