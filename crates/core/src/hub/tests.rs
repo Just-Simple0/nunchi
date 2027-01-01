@@ -140,9 +140,11 @@ where
 async fn a_full_event_queue_refuses_an_event_and_loses_none() {
     let agent = Agent(|sink: EventSink| async move {
         // Without an await in between, nothing is recorded meanwhile.
-        for _ in 0..QUEUE {
-            sink.emit(ProviderEvent::Progress("queued".into()))?;
+        // Fill the queue without exhausting the task's progress budget.
+        for _ in 1..QUEUE {
+            sink.emit(ProviderEvent::Delivered)?;
         }
+        sink.emit(ProviderEvent::Progress("queued".into()))?;
         let refused = sink.emit(ProviderEvent::Progress("refused".into()));
         let waits = ProviderEvent::Progress("waited for room".into());
         sink.emit_with_state(waits, "key", "value").await?;
@@ -156,14 +158,19 @@ async fn a_full_event_queue_refuses_an_event_and_loses_none() {
     let error = task.error.expect("the queue took every event");
     assert!(error.contains("4096 are waiting"), "{error}");
     let db = rusqlite::Connection::open(&path).unwrap();
-    let count = |text: &str| {
-        let sql = "SELECT count(*) FROM events WHERE kind = 'progress' AND text = ?1";
-        db.query_row(sql, [text], |row| row.get::<_, u32>(0))
+    let count = |kind: &str, text: &str| {
+        let sql = "SELECT count(*) FROM events WHERE kind = ?1 AND text = ?2";
+        db.query_row(sql, [kind, text], |row| row.get::<_, u32>(0))
             .unwrap()
     };
+    assert_eq!(count("delivered", ""), u32::try_from(QUEUE - 1).unwrap());
     assert_eq!(
-        (count("queued"), count("refused"), count("waited for room")),
-        (QUEUE as u32, 0, 1)
+        (
+            count("progress", "queued"),
+            count("progress", "refused"),
+            count("progress", "waited for room")
+        ),
+        (1, 0, 1)
     );
 }
 

@@ -10,6 +10,7 @@ mod lost;
 #[cfg(test)]
 mod migration_tests;
 pub mod overview;
+mod progress;
 mod requests;
 pub(crate) use requests::Requests;
 #[cfg(test)]
@@ -225,7 +226,8 @@ impl Ledger {
         })
     }
 
-    /// Appends the event and applies it to the task. A task in a terminal state keeps its
+    /// Appends the event and applies it to the task. Excess progress is replaced by
+    /// a single notice per task. A task in a terminal state keeps its
     /// state and approvals; the event is only logged. The transition to a terminal state
     /// closes the task's still-pending approvals.
     pub fn record(&self, task_id: &str, event: &ProviderEvent) -> Result<Task> {
@@ -252,7 +254,18 @@ impl Ledger {
     }
 
     fn append(tx: &Connection, current: Task, event: &ProviderEvent, now: i64) -> Result<Task> {
-        insert_event(tx, &current.id, event.kind(), &event.text(), now)?;
+        if !insert_event(tx, &current.id, event, now)? {
+            progress::note(tx, &current.id, progress::Note::Omission, now)?;
+        }
+        Self::apply_event(tx, current, event, now)
+    }
+
+    fn apply_event(
+        tx: &Connection,
+        current: Task,
+        event: &ProviderEvent,
+        now: i64,
+    ) -> Result<Task> {
         let task = if current.state.is_terminal() {
             current
         } else {
@@ -267,6 +280,7 @@ impl Ledger {
                 ProviderEvent::Delivered
                 | ProviderEvent::LeaseExpired
                 | ProviderEvent::Progress(_)
+                | ProviderEvent::Note(_)
                 | ProviderEvent::Reply(_)
                 | ProviderEvent::Failed(_) => false,
             };
@@ -446,7 +460,7 @@ fn migrate(conn: &Connection) -> Result<()> {
 fn apply(mut task: Task, event: &ProviderEvent, now: i64, resumes: bool) -> Task {
     match event {
         ProviderEvent::LeaseExpired => task.state = TaskState::Submitted,
-        ProviderEvent::Delivered | ProviderEvent::Progress(_) => {
+        ProviderEvent::Delivered | ProviderEvent::Progress(_) | ProviderEvent::Note(_) => {
             if task.state == TaskState::Submitted {
                 task.state = TaskState::Working;
             }
@@ -543,7 +557,7 @@ fn insert_task(conn: &Connection, agent: &str, prompt: &str) -> Result<Task> {
             task.updated_ms
         ],
     )?;
-    insert_event(
+    write_event(
         conn,
         &task.id,
         EventKind::Submitted,
@@ -553,7 +567,32 @@ fn insert_task(conn: &Connection, agent: &str, prompt: &str) -> Result<Task> {
     Ok(task)
 }
 
+/// Returns false only for a progress report that exceeds this task's budget.
 fn insert_event(
+    conn: &Connection,
+    task_id: &str,
+    event: &ProviderEvent,
+    ts_ms: i64,
+) -> Result<bool> {
+    match event {
+        ProviderEvent::Progress(text) if !progress::fits(conn, task_id, text)? => return Ok(false),
+        ProviderEvent::Note(text) => {
+            progress::note(conn, task_id, progress::Note::Adapter(text), ts_ms)?;
+        }
+        ProviderEvent::Delivered
+        | ProviderEvent::LeaseExpired
+        | ProviderEvent::Progress(_)
+        | ProviderEvent::Approval(_)
+        | ProviderEvent::ApprovalResolved { .. }
+        | ProviderEvent::Reply(_)
+        | ProviderEvent::Failed(_) => {
+            write_event(conn, task_id, event.kind(), &event.text(), ts_ms)?;
+        }
+    }
+    Ok(true)
+}
+
+fn write_event(
     conn: &Connection,
     task_id: &str,
     kind: EventKind,
@@ -977,9 +1016,11 @@ mod tests {
                 [&task.id],
             )
             .unwrap();
-        let progress = ProviderEvent::Progress("\0".repeat((8 << 20) + 1));
-        ledger.record(&task.id, &progress).unwrap();
-        ledger.record(&task.id, &progress).unwrap();
+        // Final replies can still exceed the history limit together.
+        let other = ledger.create_task("echo", "next").unwrap();
+        let reply = ProviderEvent::Reply("\0".repeat((8 << 20) + 1));
+        ledger.record(&task.id, &reply).unwrap();
+        ledger.record(&other.id, &reply).unwrap();
         let err = ledger
             .history(&HistoryQuery {
                 limit: 4,

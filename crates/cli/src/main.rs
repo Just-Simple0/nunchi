@@ -20,7 +20,7 @@ use nunchi_core::config::Config;
 use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, MAX_WAIT, STOP_LIMIT, Server};
 use nunchi_core::ledger::Ledger;
-use nunchi_core::model::{HIDDEN_KINDS, HistoryQuery, Task, TaskState};
+use nunchi_core::model::{EventKind, HistoryQuery, Task, TaskState};
 use nunchi_core::text::reveal;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
@@ -330,7 +330,7 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
             let filtered = agent.is_some() || search.is_some();
             // A match or a limit would tell what a hidden text says, so a search skips them.
             let exclude_kinds = match search {
-                Some(_) => HIDDEN_KINDS.to_vec(),
+                Some(_) => EventKind::hidden_kinds(),
                 None => Vec::new(),
             };
             let events = client
@@ -353,7 +353,7 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                 );
             }
             for event in events {
-                let text = if HIDDEN_KINDS.contains(&event.kind) {
+                let text = if event.kind.hides_text() {
                     "(approval details: see the agent's app or nunchi web)".into()
                 } else {
                     terminal_text(&event.text)

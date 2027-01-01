@@ -4,10 +4,10 @@
 //! - [`EventSink::emit`] reports task events. It returns [`ProviderError::SinkClosed`]
 //!   once the hub will no longer record events (the daemon is shutting down); a
 //!   background poll loop should stop on that error. It returns [`ProviderError::Failed`]
-//!   while [`QUEUE`] events of the task already wait to be recorded. Every emit that
-//!   returned `Ok` is recorded, unless the stop runs out of time, which is logged.
+//!   while [`QUEUE`] events of the task already wait to be recorded. The ledger omits
+//!   excess progress reports and records one notice. A shutdown timeout is logged.
 //! - [`EventSink::emit_with_state`] reports an event and changes a state value together:
-//!   either both are stored or neither is. It waits for room in the queue.
+//!   even an omitted progress report advances the state. It waits for room in the queue.
 //! - [`EventSink::state`] is a per-agent key-value store that survives restarts,
 //!   e.g. for a polling cursor. Keys are scoped to the adapter's agent id.
 //! - Returning [`ProviderError::Blocked`] from `send` (even after emitting events)
@@ -41,6 +41,8 @@ pub enum ProviderEvent {
     Delivered,
     LeaseExpired,
     Progress(String),
+    /// An adapter's own bounded diagnostic, never a message from the assistant.
+    Note(String),
     /// The final answer; completes the task.
     Reply(String),
     /// The task cannot finish; fails it.
@@ -61,7 +63,7 @@ impl ProviderEvent {
         match self {
             Self::Delivered => EventKind::Delivered,
             Self::LeaseExpired => EventKind::LeaseExpired,
-            Self::Progress(_) => EventKind::Progress,
+            Self::Progress(_) | Self::Note(_) => EventKind::Progress,
             Self::Reply(_) => EventKind::Reply,
             Self::Failed(_) => EventKind::Failed,
             Self::Approval(_) => EventKind::Approval,
@@ -73,7 +75,9 @@ impl ProviderEvent {
         match self {
             Self::Delivered => Cow::Borrowed(""),
             Self::LeaseExpired => Cow::Borrowed("lease expired; available for pickup"),
-            Self::Progress(text) | Self::Reply(text) | Self::Failed(text) => Cow::Borrowed(text),
+            Self::Progress(text) | Self::Note(text) | Self::Reply(text) | Self::Failed(text) => {
+                Cow::Borrowed(text)
+            }
             Self::Approval(request) => Cow::Borrowed(&request.question),
             Self::ApprovalResolved { key, outcome } => Cow::Owned(format!(
                 "{key} {}",
@@ -160,7 +164,7 @@ impl EventSink {
 
     /// Records `event`, after every event emitted before it, and stores `value` under the
     /// agent's state `key` in one ledger transaction. Returns once that is done; on an error
-    /// neither is stored.
+    /// neither is stored. Omitting excess progress still stores `value`.
     pub async fn emit_with_state(
         &self,
         event: ProviderEvent,

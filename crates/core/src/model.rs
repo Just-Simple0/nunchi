@@ -107,48 +107,62 @@ pub struct Submission {
     pub existing: bool,
 }
 
-/// Event kinds whose ledger text is approval detail: the question, or the agent's key.
-pub const HIDDEN_KINDS: [EventKind; 2] = [EventKind::Approval, EventKind::ApprovalResolved];
+// Declare each kind and its ledger spelling together so ALL cannot omit a variant.
+macro_rules! event_kinds {
+    ($($kind:ident => $name:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum EventKind {
+            $(#[serde(rename = $name)] $kind),+
+        }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EventKind {
-    Submitted,
-    LeaseExpired,
-    Delivered,
-    Progress,
-    Reply,
-    Failed,
-    Approval,
-    ApprovalResolved,
+        impl EventKind {
+            const ALL: &'static [Self] = &[$(Self::$kind),+];
+
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$kind => $name),+
+                }
+            }
+        }
+    };
+}
+
+event_kinds! {
+    Submitted => "submitted",
+    LeaseExpired => "lease_expired",
+    Delivered => "delivered",
+    Progress => "progress",
+    Reply => "reply",
+    Failed => "failed",
+    Approval => "approval",
+    ApprovalResolved => "approval_resolved",
 }
 
 impl EventKind {
-    pub fn as_str(self) -> &'static str {
+    /// Whether the ledger text contains approval details (a question or an agent's key).
+    pub const fn hides_text(self) -> bool {
         match self {
-            Self::Submitted => "submitted",
-            Self::LeaseExpired => "lease_expired",
-            Self::Delivered => "delivered",
-            Self::Progress => "progress",
-            Self::Reply => "reply",
-            Self::Failed => "failed",
-            Self::Approval => "approval",
-            Self::ApprovalResolved => "approval_resolved",
+            Self::Approval | Self::ApprovalResolved => true,
+            Self::Submitted
+            | Self::LeaseExpired
+            | Self::Delivered
+            | Self::Progress
+            | Self::Reply
+            | Self::Failed => false,
         }
     }
 
+    /// Exclude these before matching or limiting a public history search.
+    pub fn hidden_kinds() -> Vec<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .filter(|k| k.hides_text())
+            .collect()
+    }
+
     pub(crate) fn parse(text: &str) -> Option<Self> {
-        match text {
-            "submitted" => Some(Self::Submitted),
-            "lease_expired" => Some(Self::LeaseExpired),
-            "delivered" => Some(Self::Delivered),
-            "progress" => Some(Self::Progress),
-            "reply" => Some(Self::Reply),
-            "failed" => Some(Self::Failed),
-            "approval" => Some(Self::Approval),
-            "approval_resolved" => Some(Self::ApprovalResolved),
-            _ => None,
-        }
+        Self::ALL.iter().copied().find(|kind| kind.as_str() == text)
     }
 }
 

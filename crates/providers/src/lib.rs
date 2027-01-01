@@ -3,6 +3,7 @@ pub mod inbox;
 mod muse;
 pub mod pickle;
 mod slack;
+mod task_events;
 mod terminal;
 #[cfg(test)]
 mod testing;
