@@ -58,7 +58,7 @@ echo "audit exit $?"
    home="${NUNCHI_HOME:-$HOME/.nunchi}"
    shasum -a 256 "$ref"
    ```
-   Dots의 공식 경로를 쓰고 0.3.1 이하에서 올리면, 바꾸기 전에 [dots.md](providers/dots.md) 3절의 "이미 있는 가상환경 다시 만들기"를 해. 명령의 `nunchi`에는 `"$ref"`를 써. 시험하지 않은 버전이 들어 있으면 `service install`이 아무것도 바꾸지 않고 거절하고, 터미널에서는 브리지가 시작하지 않아.
+   Dots의 공식 경로를 쓰고 0.3.1 이하에서 올리면, 바꾸기 전에 [dots.md](providers/dots.md) 3절의 "이미 있는 가상환경 다시 만들기"를 3단계까지 하고 여기로 돌아와. 4단계와 5단계는 바꾼 다음에 해. 명령의 `nunchi`에는 `"$ref"`를 써. 시험하지 않은 버전이 들어 있으면 `service install`이 아무것도 바꾸지 않고 거절하고, 터미널에서는 브리지가 시작하지 않아.
    그다음 지금 띄운 방식 그대로 바꿔.
    - **`nunchi service`:** `"$ref" service install <비서들>`을 실행해. 설치된 비서를 모두 적어. 종료 코드가 0인지 봐. 0이 아니면 해시가 같아도 옛 프로세스가 돌고 있을 수 있어.
    - **터미널:** 공개한 경로가 있으면 `tailscale funnel status`를 적어 두고 사람이 먼저 닫아. 데몬과 모든 serve를 끄고, 각 터미널에서 `ref`에 넣은 절대 경로로 모두 다시 띄워(`<ref의 경로> daemon`, `<ref의 경로> inbox serve <비서>`, Dots는 `<ref의 경로> dots serve`). 닫은 경로는 8번까지 통과한 뒤에 사람이 다시 열어.
