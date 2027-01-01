@@ -21,7 +21,7 @@ packages=$(awk '
   /^[A-Za-z0-9._-]+==[A-Za-z0-9.+!_-]+$/ { print; next }
   { print "not name==version: " $0 > "/dev/stderr"; bad = 1 }
   END { exit bad }
-' "$list") || die "cannot read $list"
+' < "$list") || die "cannot read $list"
 [ -n "$packages" ] || die "no packages in $list"
 
 query=$(printf '%s\n' "$packages" "$control" |
@@ -38,7 +38,8 @@ printf '%s' "$answer" | jq -se '
     type == "object" and (keys - ["results"]) == [] and (.results | type == "array" and all(.[];
       type == "object" and (keys - ["next_page_token", "vulns"]) == [] and
       ((has("vulns") | not) or
-        (.vulns | type == "array" and all(.[]; type == "object" and (.id | type == "string")))))))
+        (.vulns | type == "array" and all(.[]; type == "object" and
+          (.id | type == "string" and test("\\A[A-Za-z0-9][A-Za-z0-9-]*\\z"))))))))
 ' >/dev/null || die "malformed answer from $url"
 answered=$(printf '%s' "$answer" | jq '.results | length')
 echo "asked $asked (the last is the control $control), answered $answered"

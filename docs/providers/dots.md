@@ -73,36 +73,42 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - 설치(사람이 1회): Python 3.11 가상환경을 `$NUNCHI_HOME/dots/venv`에 만들고, 설치한 nunchi 버전의 목록(`.github/dots-bridge-requirements.txt`)에 있는 버전과 해시로만 의존성을 받은 뒤 브리지를 커밋으로 고정해 설치해. CI의 `dots-bridge` job과 같은 두 `pip install`이야. `nunchi`가 PATH에 없으면 전체 경로를 써.
   ```bash
   home="${NUNCHI_HOME:-$HOME/.nunchi}"
-  venv="$home/dots/venv"
-  list="$home/dots/requirements.txt"
+  suffix=
+  venv="$home/dots/venv$suffix"
+  list="$home/dots/requirements$suffix.txt"
+  record="$home/dots/installed$suffix.txt"
   version=$(nunchi --version) && version=${version#nunchi } &&
-  { printf '%s\n' "$version" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' || { echo "nunchi --version printed no version: $version" >&2; false; }; } &&
-  mkdir -p "$home/dots" && chmod 700 "$home" "$home/dots" &&
+  { printf '%s\n' "$version" | awk '/^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/ { ok = 1 } END { exit !(ok && NR == 1) }' || { echo "nunchi --version printed no version: $version" >&2; false; }; } &&
+  { [ ! -e "$venv" ] || { echo "$venv is already there. If a failed try left it, move it to the Trash. If it is in use, follow the rebuild steps." >&2; false; }; } &&
+  { [ -z "$suffix" ] || [ ! -e "$home/dots/venv.old" ] || { echo "$home/dots/venv.old is left from the last rebuild. Finish or undo that rebuild first." >&2; false; }; } &&
+  mkdir -p "$home/dots" && chmod 700 "$home" "$home/dots" && : > "$record" &&
   curl --proto '=https' --proto-redir '=https' -fsSL -o "$list" "https://raw.githubusercontent.com/Just-Simple0/nunchi/v$version/.github/dots-bridge-requirements.txt" &&
   python3.11 -m venv "$venv" &&
   "$venv/bin/python" -c 'import platform, sys; sys.exit(None if (sys.version_info[:2], sys.platform, platform.machine()) == ((3, 11), "darwin", "arm64") else "this list is for Apple Silicon and Python 3.11")' &&
   "$venv/bin/pip" install --require-hashes --only-binary :all: -r "$list" &&
   "$venv/bin/pip" install --no-deps --no-build-isolation \
     'git+https://github.com/uezo/dots-bridge@46010a7bd840ae673cccf432d321e53732243152' &&
-  "$venv/bin/pip" freeze > "$home/dots/installed.txt"
+  "$venv/bin/pip" freeze > "$record"
   ```
 - **목록은 Apple Silicon과 Python 3.11용이야.** 다른 조합이면 위 명령이 오류로 멈추고 아무 패키지도 설치하지 않아. pip만으로는 다른 Python 버전에서도 이 목록이 설치될 수 있어서, 가상환경을 만든 바로 뒤에 확인해.
-  다른 조합에서 쓰려면 목록 머리말의 명령에서 `--python-version`과 `--python-platform`을 바꿔 목록을 만들고, 받은 파일 대신 `list`에 넣어. 위의 `python3.11`과 확인 줄의 값도 같이 바꿔. 그렇게 만든 목록은 CI와 주간 검사를 거치지 않아.
+  다른 조합에서 쓰려면 목록 머리말의 명령에서 `--python-version`과 `--python-platform`을 바꿔 목록을 만들고, `curl` 줄을 그 파일을 `"$list"`로 복사하는 명령으로 바꿔. 위의 `python3.11`과 확인 줄의 값도 같이 바꿔. 그렇게 만든 목록은 CI와 주간 검사를 거치지 않아.
 - **이미 있는 가상환경 다시 만들기:** 목록이나 브리지 커밋이 바뀌었거나, 목록 없이 설치했던 경우야. 쓰던 것은 새것이 동작할 때까지 남겨 둬.
-  1. 위 명령에서 `venv="$home/dots/venv.new"`로, 마지막 줄의 `installed.txt`를 `installed.new.txt`로 바꿔 실행해(`installed.txt`는 아직 쓰는 가상환경의 기록이야). 브리지는 떠 있어도 돼. 아래 단계도 같은 터미널에서 해.
+  1. 위 명령에서 `suffix=` 줄만 `suffix=.new`로 바꿔 실행해. `venv.new`, `requirements.new.txt`, `installed.new.txt`가 생기고, 쓰는 중인 가상환경과 그 기록(`requirements.txt`, `installed.txt`)은 그대로야. 지난번에 실패한 `venv.new`가 남아 있으면 명령이 멈춰. `/usr/bin/trash "$home/dots/venv.new"`로 치우고 다시 실행해. `venv.old`가 남아 있어도 멈춰. 지난번 재설치를 5번이나 되돌리기로 먼저 끝내. 브리지는 떠 있어도 돼. 아래 단계도 같은 터미널에서 해(새 터미널이면 위 블록의 `home=` 줄부터 실행해).
   2. `tailscale funnel reset` → serve 중지(띄운 방식에 따른 중지와 시작은 아래 "키 회전"을 봐).
-  3. 폴더 이름을 바꿔. `venv.old`가 남아 있으면 아무것도 옮기지 않으니 먼저 휴지통으로 옮겨.
-     `[ ! -e "$home/dots/venv.old" ] && mv "$home/dots/venv" "$home/dots/venv.old" && mv "$home/dots/venv.new" "$home/dots/venv" && venv="$home/dots/venv"`
+  3. 폴더 이름을 바꿔.
+     `[ -s "$home/dots/installed.new.txt" ] && [ -d "$home/dots/venv.new" ] && [ ! -e "$home/dots/venv.old" ] && mv "$home/dots/venv" "$home/dots/venv.old" && { mv "$home/dots/venv.new" "$home/dots/venv" || { mv "$home/dots/venv.old" "$home/dots/venv"; false; }; } && venv="$home/dots/venv" || echo "not swapped: check $home/dots" >&2`
+     `not swapped`가 나오면 쓰던 `venv`로 4번의 serve 시작과 Funnel 재개를 하고 원인을 봐. `installed.new.txt`가 비었거나 `venv.new`가 없으면 1번이 끝까지 돌지 않은 거고, `venv.old`가 있으면 지난번 재설치를 끝내지 않은 거야. `venv`가 없고 `venv.old`만 있으면 `venv.old`의 이름을 `venv`로 바꿔.
   4. serve 시작 → 4절대로 Funnel 재개 → `nunchi ask --wait dots "연결 확인"`으로 확인해.
   5. 동작하면 기록을 바꾸고 옛 가상환경을 치워.
-     `mv "$home/dots/installed.new.txt" "$home/dots/installed.txt" && /usr/bin/trash "$home/dots/venv.old"`
+     `[ -d "$home/dots/venv.old" ] && mv "$home/dots/requirements.new.txt" "$home/dots/requirements.txt" && mv "$home/dots/installed.new.txt" "$home/dots/installed.txt" && /usr/bin/trash "$home/dots/venv.old"`
 
-  **4번이 안 되면 되돌려.** 순서를 지켜: `tailscale funnel reset`으로 공개 경로부터 닫기 → serve 중지 → 아래 명령 → serve 시작 → 4절대로 Funnel 재개.
-  `mv "$home/dots/venv" "$home/dots/venv.new" && mv "$home/dots/venv.old" "$home/dots/venv"`
+  **4번이 안 되면 되돌려.** 순서를 지켜: `tailscale funnel reset`으로 공개 경로부터 닫기 → serve 중지 → 아래 명령 → serve 시작 → 4절대로 Funnel 재개. 기록은 바뀐 적이 없으니 그대로 둬.
+  `[ -d "$home/dots/venv.old" ] && [ ! -e "$home/dots/venv.new" ] && mv "$home/dots/venv" "$home/dots/venv.new" && { mv "$home/dots/venv.old" "$home/dots/venv" || { mv "$home/dots/venv.new" "$home/dots/venv"; false; }; } || echo "not restored: check $home/dots" >&2`
+  `not restored`가 나오면 `$home/dots`를 봐. `venv.old`가 없으면 바꾼 적이 없으니 그대로 serve를 켜면 돼. `venv.old`가 있으면 옮기기가 실패한 거야. 원인(권한 등)을 고치고 같은 명령을 다시 실행해. `venv`가 없으면 `venv.old`의 이름을 `venv`로 바꿔.
   다시 만들기 전에 실패한 `venv.new`는 휴지통으로 옮겨.
 
   옮긴 가상환경의 `bin/pip` 같은 스크립트는 예전 경로를 가리켜. `"$venv/bin/python" -m pip`로 불러. nunchi는 `bin/python`만 써서 상관없어.
-- **남는 공급망 위험:** dots-bridge는 비공식 프로젝트이고 해시 목록이 아니라 커밋으로만 고정돼. 해시는 받은 파일이 목록을 만들 때와 같은지만 확인해. 목록 속 버전의 취약점은 `scripts/audit-dots-bridge.sh`가 OSV에 알려진 것만 찾고, dots-bridge 자체와 가상환경에 딸려 오는 pip는 검사하지 않아. 설치한 가상환경은 저절로 바뀌지 않으니 nunchi를 업데이트하면 목록이 바뀌었는지 봐. 설치한 버전은 `installed.txt`에 남아.
+- **남는 공급망 위험:** dots-bridge는 비공식 프로젝트이고 해시 목록이 아니라 커밋으로만 고정돼. 해시는 받은 파일이 목록을 만들 때와 같은지만 확인해. 목록 속 버전의 취약점은 `scripts/audit-dots-bridge.sh`가 OSV에 알려진 것만 찾고, dots-bridge 자체와 가상환경에 딸려 오는 pip는 검사하지 않아. 설치한 가상환경은 저절로 바뀌지 않으니 nunchi를 업데이트하면 목록이 바뀌었는지 봐. 설치한 버전은 `installed.txt`에, 그때 쓴 목록은 `requirements.txt`에 남아.
   주간 검사는 `main`의 목록을 보니, 예전 버전을 설치했으면 최신 버전의 `scripts/audit-dots-bridge.sh`에 그 예전 목록(`"$home/dots/requirements.txt"`)을 넣어 실행해.
 - 디렉터리 `$NUNCHI_HOME/dots/`(0700): `bridge.toml`(0600), `data/bridge.sqlite3`.
 - **키 3개는 Keychain에만 둬:** service `nunchi`, account `dots-owner-key`·`dots-api-key`·`dots-storage-key`.
