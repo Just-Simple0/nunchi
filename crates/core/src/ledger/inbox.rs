@@ -1,7 +1,7 @@
 //! The task, lease, event and replay receipt always commit together.
 use super::{Ledger, TASK_COLUMNS, now_ms, task_from_row};
 use crate::Result;
-use crate::inbox::{Action, Outcome, Policy, Preview};
+use crate::inbox::{Action, ClaimRoute, Outcome, Policy, Preview};
 use crate::model::TaskState;
 use crate::provider::ProviderEvent;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -42,9 +42,20 @@ impl Ledger {
         Ok(changed || requests_changed)
     }
 
+    #[cfg(test)]
     pub(crate) fn inbox(
         &self,
         agent: &str,
+        policy: Policy,
+        action: Action,
+    ) -> Result<(Outcome, bool)> {
+        let route = ClaimRoute::CheckLedger(crate::model::Transport::Official);
+        self.inbox_on((agent, route), policy, action)
+    }
+
+    pub(crate) fn inbox_on(
+        &self,
+        (agent, route): (&str, ClaimRoute),
         policy: Policy,
         action: Action,
     ) -> Result<(Outcome, bool)> {
@@ -55,6 +66,7 @@ impl Ledger {
         let before = tx.total_changes();
         let result = Queue {
             conn: &tx,
+            route,
             now,
             policy,
         }
@@ -135,6 +147,7 @@ pub(super) fn was_claimed(conn: &Connection, task_id: &str) -> Result<bool> {
 
 struct Queue<'a> {
     conn: &'a Connection,
+    route: ClaimRoute,
     now: i64,
     policy: Policy,
 }
@@ -219,6 +232,12 @@ impl Queue<'_> {
                 if task.state != TaskState::Submitted {
                     return Ok(Outcome::Conflict);
                 }
+                let ClaimRoute::CheckLedger(transport) = self.route else {
+                    return Ok(Outcome::RouteOff);
+                };
+                if super::routes::stored_block(conn, agent, transport)?.is_some() {
+                    return Ok(Outcome::RouteOff);
+                }
                 let lease = uuid::Uuid::now_v7().to_string();
                 let claims = conn.query_row(
                     "UPDATE inbox SET deadline=?2,lease=?3,claims=claims+1 WHERE task_id=?1 RETURNING claims",
@@ -270,6 +289,21 @@ impl Queue<'_> {
                 let event = if answer.is_final {
                     ProviderEvent::Reply(answer.text)
                 } else {
+                    // events_by_task bounds the scan; octet_length reads the stored byte
+                    // length without loading the text, including bytes after a NUL.
+                    let over_limit: bool = conn.query_row(
+                        "SELECT count(*) >= 2048 OR coalesce(sum(bytes), 0) + ?2 > 8 * 1024 * 1024
+                         FROM (SELECT octet_length(text) AS bytes FROM events
+                               WHERE task_id=?1 AND kind='progress' LIMIT 2048)",
+                        params![
+                            id,
+                            i64::try_from(answer.text.len()).map_err(std::io::Error::other)?
+                        ],
+                        |row| row.get(0),
+                    )?;
+                    if over_limit {
+                        return Ok(Outcome::ProgressLimit);
+                    }
                     ProviderEvent::Progress(answer.text)
                 };
                 let next = Ledger::append(conn, task, &event, self.now)?;

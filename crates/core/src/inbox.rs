@@ -1,10 +1,15 @@
 //! Durable pickup policy and the only operations exposed to the inbox server.
-use crate::model::TaskState;
+use crate::model::{TaskState, Transport};
 use crate::request::{RequestAction, RequestOutcome};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_EXPIRE_SECS: u32 = 86400;
+
+pub(crate) enum ClaimRoute {
+    BlockedInMemory,
+    CheckLedger(Transport),
+}
 
 // A control byte can become six JSON bytes on both hops. Reserve another 4 KiB
 // beyond the HTTP body for the IPC envelope, agent, task id, lease and newline.
@@ -131,6 +136,8 @@ pub enum Outcome {
     },
     /// Not recorded: the key already belongs to a reply of the other kind (progress or final).
     KeyReused,
+    ProgressLimit,
+    RouteOff,
     Missing,
     Conflict,
     TooLarge,

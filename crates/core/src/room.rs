@@ -126,7 +126,7 @@ fn shows(name: &[char], at: usize) -> bool {
 
 /// The characters below U+10000 with `Emoji=Yes` in emoji-data.txt of Unicode 18.0, without the
 /// keycap bases.
-const SYMBOLS: &str = "\
+pub(crate) const SYMBOLS: &str = "\
     ©®‼⁉™ℹ↔↕↖↗↘↙↩↪⌚⌛⌨⏏⏩⏪⏫⏬⏭⏮⏯⏰⏱⏲⏳⏸⏹⏺Ⓜ▪▫▶\
     ◀◻◼◽◾☀☁☂☃☄☎☑☔☕☘☝☠☢☣☦☪☮☯☸☹☺♀♂♈♉♊♋♌♍♎♏\
     ♐♑♒♓♟♠♣♥♦♨♻♾♿⚒⚓⚔⚕⚖⚗⚙⚛⚜⚠⚡⚧⚪⚫⚰⚱⚽⚾⛄⛅⛈⛎⛏\

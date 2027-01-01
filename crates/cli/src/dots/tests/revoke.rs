@@ -13,7 +13,7 @@ fn revoke_empties_grants_and_subscriptions_in_the_pinned_bridge() {
     prepare(home.path(), &s).unwrap();
     let keys = Keys::load_or_create(&MemoryStore::default(), home.path(), &s).unwrap();
     let revoke = || {
-        let status = launcher(&s, &keys, Action::Revoke)
+        let status = launcher(&s, &keys, Action::Revoke(home.path()))
             .unwrap()
             .stdout(std::process::Stdio::null())
             .status()

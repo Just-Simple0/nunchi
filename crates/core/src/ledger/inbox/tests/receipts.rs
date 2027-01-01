@@ -30,6 +30,7 @@ impl Claimed {
         let action = reply_with(&self.task.id, Some(&self.lease), key, is_final, text);
         Queue {
             conn: &self.ledger.lock(),
+            route: ClaimRoute::CheckLedger(Transport::Official),
             policy: POLICY,
             now: self.task.created_ms + after_ms,
         }
@@ -57,6 +58,55 @@ impl Claimed {
             .unwrap();
         (task, events, inbox)
     }
+}
+
+#[test]
+fn progress_count_limit_survives_redelivery_without_renewing_the_lease() {
+    let mut claimed = Claimed::new();
+    for n in 0..2048 {
+        assert!(matches!(
+            claimed.reply(1000, &n.to_string(), false, ""),
+            Outcome::Replied {
+                replayed: false,
+                ..
+            }
+        ));
+    }
+    let before = claimed.recorded();
+    assert!(matches!(
+        claimed.reply(2000, "extra", false, "more"),
+        Outcome::ProgressLimit
+    ));
+    assert_eq!(claimed.recorded(), before);
+    assert!(matches!(
+        claimed.reply(3000, "0", false, ""),
+        Outcome::Replied { replayed: true, .. }
+    ));
+    assert_eq!(claimed.recorded(), before);
+
+    let ledger = &claimed.ledger;
+    ledger.expire(&ledger.lock(), before.2.0.unwrap()).unwrap();
+    let claim = Action::Claim(claimed.task.id.clone());
+    let Outcome::Claimed {
+        lease, claims: 2, ..
+    } = ledger.inbox("a", POLICY, claim).unwrap().0
+    else {
+        panic!("expected redelivery")
+    };
+    claimed.lease = lease;
+    let before = claimed.recorded();
+    assert!(matches!(
+        claimed.reply(4000, "extra", false, "more"),
+        Outcome::ProgressLimit
+    ));
+    assert_eq!(claimed.recorded(), before);
+    assert!(matches!(
+        claimed.reply(5000, "extra", true, "done"),
+        Outcome::Replied {
+            state: TaskState::Completed,
+            replayed: false
+        }
+    ));
 }
 
 #[test]

@@ -131,26 +131,42 @@ fn log(home: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
-/// Installs a shell script as the home's `python`.
-fn script(home: &Path, body: &str) {
-    let python = home.join("python");
-    std::fs::write(&python, format!("#!/bin/sh\n{body}")).unwrap();
-    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
+thread_local! {
+    static SCRIPT: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
-/// Installs a `python` that runs serve.py with `source` in place of the library `module`.
-fn stand_in(home: &Path, python: &std::ffi::OsStr, module: &str, source: &str) {
-    let dir = home.join("stand-in");
-    std::fs::create_dir(&dir).unwrap();
+/// Change only the Python entry point, never the executable or sandbox policy.
+pub(in crate::dots) fn use_stand_in(command: &mut std::process::Command) {
+    if let Some(source) = SCRIPT.take() {
+        command.args(["-c", source]);
+    }
+}
+
+fn script(body: &'static str) -> PathBuf {
+    SCRIPT.set(Some(body));
+    if let Some(python) = std::env::var_os(PYTHON) {
+        return python.into();
+    }
+    // These two descriptor tests need only the developer tools' standard library.
+    let output = std::process::Command::new("/usr/bin/xcrun")
+        .args(["-f", "python3"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap().trim().into()
+}
+
+fn stand_in(home: &Path, module: &str, source: &str) -> PathBuf {
+    let dir = home.join("dots/stand-in");
+    std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join(module).with_extension("py"), source).unwrap();
-    // nunchi passes -I and the script first.
-    let run = r#"exec 'PYTHON' -I -c 'import runpy, sys
-sys.path.insert(0, "DIR")
-sys.argv = sys.argv[2:]
-runpy.run_path(sys.argv[0], run_name="__main__")' "$@"
-"#;
-    let run = run.replace("PYTHON", python.to_str().unwrap());
-    script(home, &run.replace("DIR", dir.to_str().unwrap()));
+    script(
+        r#"import os, runpy, sys
+sys.path.insert(0, os.path.join(os.environ["HOME"], "stand-in"))
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"#,
+    )
 }
 
 #[test]
@@ -158,18 +174,21 @@ fn only_the_bridge_inherits_the_lock_and_the_socket() {
     if let Some((home, case)) = chosen() {
         let (socket, port) = loopback();
         let socket = (case == "launchd").then_some(socket);
-        return become_bridge(&home, home.join("python"), socket, port);
+        let python = script(
+            r#"import os, stat, sys
+lock = os.fstat(int(sys.argv[sys.argv.index("--lock")+1]))
+print(f"lock={lock.st_dev}:{lock.st_ino}")
+if "--launchd" in sys.argv:
+    assert stat.S_ISSOCK(os.fstat(int(sys.argv[sys.argv.index("--launchd")+1])).st_mode)
+    print("socket=yes")
+print(f"pid={os.getpid()}", flush=True)
+sys.stdin.read()
+"#,
+        );
+        return become_bridge(&home, python, socket, port);
     }
     for case in ["launchd", "terminal"] {
         let home = tempfile::tempdir().unwrap();
-        // Runs until its stdin closes.
-        script(
-            home.path(),
-            "while [ $# -gt 1 ]; do\n\
-             [ \"$1\" = --lock ] && echo \"lock=$(stat -f %d:%i <&\"$2\")\"\n\
-             [ \"$1\" = --launchd ] && [ -S \"/dev/fd/$2\" ] && echo \"socket=yes\"\n\
-             shift\ndone\necho \"pid=$$\"\nread -r _\nexit 0\n",
-        );
         let mut child = child(home.path(), case);
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let inherited = printed(&mut out, "lock=");
@@ -199,7 +218,7 @@ fn serve_restarted_during_a_rotation_waits_for_the_new_key() {
     if let Some((home, _)) = chosen() {
         let store = MemoryStore::default();
         let mut settings = settings(&home);
-        settings.python = home.join("python");
+        settings.python = script("import os; print('new=' + os.environ['DOTS_BRIDGE_OWNER_KEY'])");
         prepare(&home, &settings).unwrap();
         let rotating = bridge_lock(&settings, "busy").unwrap();
         assert!(serve(&home, &settings, &store, Some(loopback().0)).is_err());
@@ -214,7 +233,6 @@ fn serve_restarted_during_a_rotation_waits_for_the_new_key() {
         panic!("{:?}", restarted.unwrap_err());
     }
     let home = tempfile::tempdir().unwrap();
-    script(home.path(), "echo \"new=$DOTS_BRIDGE_OWNER_KEY\"\n");
     let mut child = child(home.path(), "");
     let mut out = BufReader::new(child.stdout.take().unwrap());
     let old = printed(&mut out, "old=");
@@ -226,27 +244,37 @@ fn serve_restarted_during_a_rotation_waits_for_the_new_key() {
 
 #[test]
 fn process_started_by_an_import_inherits_neither_the_lock_nor_the_socket() {
-    let Some(python) = std::env::var_os(PYTHON) else {
+    let Some(_) = std::env::var_os(PYTHON) else {
         eprintln!("skipped: set {PYTHON} to the python of a dots-bridge@46010a7 venv");
         return;
     };
     if let Some((home, _)) = chosen() {
         let (socket, port) = loopback();
-        return become_bridge(&home, home.join("python"), Some(socket), port);
-    }
-    let home = tempfile::tempdir().unwrap();
-    // The first import of a library. os.system passes on every inheritable descriptor, and this
-    // process may itself have been given unrelated sockets, so ask only about launchd's.
-    let source = r#"import os, sys
-socket = sys.argv[sys.argv.index('--launchd') + 1]
-os.system('''for fd in /dev/fd/*; do
-stat -f file=%d:%i <&"${fd##*/}"
-done 2>/dev/null
-[ -S /dev/fd/''' + socket + ''' ] && echo socket
-echo listed''')
+        // Keep every inheritable descriptor when spawning the child.
+        let source = r#"import os, subprocess, sys
+fd = sys.argv[sys.argv.index('--launchd') + 1]
+subprocess.run([sys.executable, '-IB', '-c', '''
+import os, sys, stat
+for fd in os.listdir('/dev/fd'):
+    try:
+        info = os.fstat(int(fd))
+    except OSError:
+        continue
+    print(f"file={info.st_dev}:{info.st_ino}")
+    if fd == sys.argv[1] and stat.S_ISSOCK(info.st_mode):
+        print("socket")
+print("listed")
+''', fd], close_fds=False, check=True)
 os._exit(0)
 "#;
-    stand_in(home.path(), &python, "uvicorn", source);
+        return become_bridge(
+            &home,
+            stand_in(&home, "uvicorn", source),
+            Some(socket),
+            port,
+        );
+    }
+    let home = tempfile::tempdir().unwrap();
     let mut child = child(home.path(), "");
     let mut out = String::new();
     child
@@ -265,7 +293,7 @@ os._exit(0)
 
 #[test]
 fn library_that_stops_the_bridge_is_logged_without_its_text() {
-    let Some(python) = std::env::var_os(PYTHON) else {
+    let Some(_) = std::env::var_os(PYTHON) else {
         eprintln!("skipped: set {PYTHON} to the python of a dots-bridge@46010a7 venv");
         return;
     };
@@ -298,8 +326,12 @@ async def app(scope, receive, send):
 "#
             .replace("PORT", &port.to_string()),
         };
-        stand_in(&home, &python, "dots_bridge", &source);
-        return become_bridge(&home, home.join("python"), Some(socket), port);
+        return become_bridge(
+            &home,
+            stand_in(&home, "dots_bridge", &source),
+            Some(socket),
+            port,
+        );
     }
     let stopped = "ERROR nunchi: a library stopped the bridge [SystemExit < ";
     for (case, kind) in [
@@ -369,7 +401,7 @@ fn pinned_bridge_refuses_a_lock_that_is_not_its_homes() {
             }
         };
         // The descriptor to refuse is the bridge's stdin.
-        let output = launcher(&s, &keys, Action::Serve)
+        let output = launcher(&s, &keys, Action::Launchd(home.path()))
             .unwrap()
             .args(["--lock", "0", "--launchd", "0"])
             .arg(&path)

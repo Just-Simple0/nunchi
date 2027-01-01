@@ -50,6 +50,38 @@ fn set(conn: &Connection, id: &str, state: TaskState, claims: u32, deadline: Opt
 }
 
 #[test]
+fn blocked_claim_still_expires_due_leases_and_pickup_deadlines() {
+    let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
+    let working = submit(&ledger);
+    let waiting = submit(&ledger);
+    let claim = Action::Claim(working.clone());
+    ledger.inbox("a", POLICY, claim.clone()).unwrap();
+    ledger
+        .disable_route("a", Transport::Official, "off")
+        .unwrap();
+    ledger
+        .lock()
+        .execute("UPDATE inbox SET deadline=1", [])
+        .unwrap();
+    assert!(matches!(
+        ledger.inbox("a", POLICY, claim).unwrap(),
+        (Outcome::RouteOff, true)
+    ));
+    assert_eq!(
+        ledger.task(&working).unwrap().unwrap().state,
+        TaskState::Submitted
+    );
+    assert_eq!(
+        ledger.task(&waiting).unwrap().unwrap().state,
+        TaskState::Failed
+    );
+    assert!(matches!(
+        ledger.inbox("a", POLICY, Action::Get(working)).unwrap().0,
+        Outcome::Task { claims: 1, .. }
+    ));
+}
+
+#[test]
 fn startup_leaves_every_row_that_is_not_waiting_for_redelivery_alone() {
     let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
     for (state, claims) in [

@@ -143,7 +143,7 @@ impl StateStore {
     }
 
     pub(super) async fn disable_route(&self, reason: String) {
-        tracing::warn!(agent = %self.agent, transport = %self.transport, reason = %crate::ledger::display_text(&reason), "kill switch disabled the route");
+        tracing::warn!(agent = %self.agent, transport = %self.transport, reason = %crate::text::reveal(&crate::ledger::display_text(&reason)), "kill switch disabled the route");
         let (state, recorded) = (self.clone(), reason.clone());
         let result = self
             .ledger

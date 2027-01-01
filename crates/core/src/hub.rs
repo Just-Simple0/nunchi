@@ -15,7 +15,7 @@ use tokio::sync::{OwnedRwLockReadGuard, RwLock, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep_until, timeout_at};
 
-use crate::inbox::{Action, Outcome};
+use crate::inbox::{Action, ClaimRoute, Outcome};
 use crate::ledger::overview::TaskOverview;
 use crate::ledger::{BlockSignal, Ledger, PendingBlock, check_idempotency_key, now_ms};
 use crate::model::{
@@ -365,7 +365,8 @@ impl Hub {
     }
 
     pub(crate) async fn inbox(&self, agent: String, action: Action) -> Result<Outcome> {
-        let Some(policy) = self.provider(&agent)?.inbox() else {
+        let provider = self.provider(&agent)?;
+        let Some(policy) = provider.inbox() else {
             return Ok(Outcome::Missing);
         };
         if let Action::Request(request) = action {
@@ -379,13 +380,26 @@ impl Hub {
         }
         let admission = self.enter()?;
         let changed = self.changed.clone();
+        let transport = provider.capabilities().transport;
+        let blocks = Arc::clone(&self.unrecorded_blocks);
         self.ledger
             .blocking(move |ledger| {
                 let _admission = admission;
+                // As for submission, hold the memory block lock through the claim commit.
+                let pending = matches!(action, Action::Claim(_)).then(|| lock(&blocks));
+                let route = if pending.as_ref().is_some_and(|routes| {
+                    routes
+                        .active
+                        .contains_key(&(agent.clone(), transport.as_str()))
+                }) {
+                    ClaimRoute::BlockedInMemory
+                } else {
+                    ClaimRoute::CheckLedger(transport)
+                };
                 // A failed claim or reply may have committed. Replaying its receipt
                 // changes nothing, so wake waiters now. The relay never calls inbox.
                 let wake_on_error = matches!(action, Action::Claim(_) | Action::Reply { .. });
-                let result = ledger.inbox(&agent, policy, action);
+                let result = ledger.inbox_on((&agent, route), policy, action);
                 if result
                     .as_ref()
                     .map_or(wake_on_error, |(_, updated)| *updated)

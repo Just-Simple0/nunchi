@@ -31,7 +31,9 @@ fn child_receives_only_allowlisted_environment_names() {
     let mut s = settings(home.path());
     s.python = "/usr/bin/awk".into();
     let keys = Keys::load_or_create(&MemoryStore::default(), home.path(), &s).unwrap();
-    let child = isolated_command(&s, &keys)
+    prepare(home.path(), &s).unwrap();
+    let child = launcher::isolated_command(&s, &keys, &Action::Serve(home.path()))
+        .unwrap()
         .arg("BEGIN { for (name in ENVIRON) print name }")
         .output()
         .unwrap();
