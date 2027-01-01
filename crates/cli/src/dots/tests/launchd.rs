@@ -148,12 +148,7 @@ pub(super) fn script(body: &'static str) -> PathBuf {
         return python.into();
     }
     // These two descriptor tests need only the developer tools' standard library.
-    let output = std::process::Command::new("/usr/bin/xcrun")
-        .args(["-f", "python3"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    String::from_utf8(output.stdout).unwrap().trim().into()
+    crate::dots::versions::test_python(&chosen().unwrap().0)
 }
 
 fn stand_in(home: &Path, module: &str, source: &str) -> PathBuf {
@@ -311,10 +306,15 @@ raise error
             }
             // Starlette hands uvicorn the traceback as text in the same way.
             _ => r#"import traceback
+from importlib.metadata import distribution
+from types import SimpleNamespace
+__path__ = [str(distribution("dots-bridge").locate_file("dots_bridge"))]
+from dots_bridge.store import Store
 class Settings:
     port = PORT
     from_file = classmethod(lambda cls, path: cls())
 def create_app(settings):
+    app.state = SimpleNamespace(bridge=SimpleNamespace(store=Store.__new__(Store)))
     return app
 async def app(scope, receive, send):
     try:

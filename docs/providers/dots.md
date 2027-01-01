@@ -76,6 +76,12 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - 소켓 디렉터리 소유자를 확인할 때는 기존 잠금 파일에 있던 `rustix`의 `getuid`를 써.
 
 ## 3. 사이드카 설치와 키
+- `nunchi dots serve`와 `nunchi dots revoke`는 잠금 파일을 만들거나 DB와 키를 읽기 전에 샌드박스 안에서 설치 정보를 확인해.
+  `nunchi service install`에 Dots를 포함하면 다른 비서의 토큰을 읽거나 설치를 바꾸기 전에 같은 검사를 해.
+  launchd로 띄웠을 때 거절된 이유는 `$NUNCHI_HOME/logs/bridge-dots.log`에 남아. 이때도 브리지의 폴더, DB, 키는 건드리지 않아.
+  `dots-bridge`의 `direct_url.json`에 기록된 Git 커밋은 CI가 설치하는 커밋과, `uvicorn`과 `h11`의 버전은 이 빌드의 의존성 목록과 같아야 해.
+  하나라도 다르거나 확인할 수 없으면 아래 절차대로 가상환경을 다시 만들어. `installed.txt`를 고쳐도 달라지지 않아.
+  브리지 저장소와 연결 제한이 내부 구현에 의존하는 이 세 패키지만 비교해. 다른 기종에서 따로 만드는 목록도 이 셋은 같아야 하지만 나머지 의존성은 달라도 돼. 설치 정보 비교로 파일 변조까지 알아낼 수는 없어.
 - 설치(사람이 1회): Python 3.11 가상환경을 `$NUNCHI_HOME/dots/venv`에 만들어. 설치한 nunchi 버전의 목록(`.github/dots-bridge-requirements.txt`)을 가상환경 안에 받아 그 버전과 해시로만 의존성을 설치하고, 브리지를 커밋으로 고정해 설치해. CI의 `dots-bridge` job과 같은 두 `pip install`이야. `nunchi`가 PATH에 없으면 전체 경로를 써.
   ```bash
   home="${NUNCHI_HOME:-$HOME/.nunchi}"
@@ -121,7 +127,10 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - **남는 공급망 위험:** dots-bridge는 비공식 프로젝트이고 해시 목록이 아니라 커밋으로만 고정돼. 해시는 받은 파일이 목록을 만들 때와 같은지만 확인해. 목록 속 버전의 취약점은 `scripts/audit-dots-bridge.sh`가 OSV에 알려진 것만 찾고, dots-bridge 자체와 가상환경에 딸려 오는 pip는 검사하지 않아. 설치한 가상환경은 저절로 바뀌지 않으니 nunchi를 업데이트하면 목록이 바뀌었는지 봐.
   주간 검사는 `main`의 목록을 보니, 예전 버전을 설치했으면 최신 버전의 `scripts/audit-dots-bridge.sh`에 그 예전 목록(`"$home/dots/venv/requirements.txt"`)을 넣어 실행해.
 - 디렉터리 `$NUNCHI_HOME/dots/`(0700): `bridge.toml`(0600), `data/bridge.sqlite3`.
-  브리지가 실행 중일 때는 SQLite 잠금이 풀린 틈에 WAL 정리가 겹쳐 DB가 손상될 수 있으니, 읽기 전용이라도 `sqlite3` 같은 다른 프로그램으로 이 DB를 열지 마.
+  0.3.2까지는 브리지가 실행 중일 때 다른 프로그램이 읽기만 해도 SQLite 잠금이 풀린 틈에 WAL 정리가 겹쳐 DB가 손상될 수 있어.
+  0.3.3부터 `serve.py`는 OAuth 초기화 때 만든 DB(0600)를 그대로 쓰고, 작업마다 SQLite 밖에서 파일을 열고 닫지 않아.
+  이 앱의 `Store._execute`만 바꾸고 설치한 패키지는 건드리지 않아. 원래 메서드의 소스가 검증한 것과 다르면 시작하지 않아.
+  이미 손상된 DB는 복구되지 않아. 아래 "DB가 손상됐을 때"를 봐. DB를 직접 점검하거나 바꿀 때는 여전히 브리지를 먼저 멈춰.
 - **키 3개는 Keychain에만 둬:** service `nunchi`, account `dots-owner-key`·`dots-api-key`·`dots-storage-key`.
   기본 홈이 아니면 다른 Keychain 항목처럼 홈별로 account를 나눠.
   `nunchi dots serve`가 없으면 만들고(owner·api는 `token_urlsafe(32)` 상당, storage는 Fernet 키), `DOTS_BRIDGE_*` 환경 변수로만 넘겨.
@@ -135,6 +144,8 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
   - 터미널에서 띄웠을 때: 중지는 Ctrl-C, 시작은 `nunchi dots serve`.
 
   `nunchi dots revoke`는 로컬 DB의 OAuth 권한과 구독을 **전부** 해지해. 반드시 Funnel을 닫고 serve를 중지한 뒤 실행해. 해지에 실패하면 키나 DB를 옮기지 말고 원인을 먼저 확인해.
+  **`revoke`가 끝날 때까지 다른 프로그램으로 DB를 열지 마.** `sqlite3`로 읽기만 하는 경우도 마찬가지야.
+  `revoke`는 브리지 패키지의 명령을 그대로 실행해서 `serve.py`의 잠금 보호가 적용되지 않아. `bridge.lock`은 nunchi 명령끼리만 막아 줘.
   - `owner_key` 유출·의심: `tailscale funnel reset` → serve 중지 → `nunchi dots revoke` 성공 확인 → `nunchi dots rotate-key owner` →
     serve 시작(새 키 생성) → 4절대로 Funnel 재개 → 플러그인 다시 연결 → dot에게 재구독 요청.
     DB에 OAuth·구독 행이 남아 있거나, 테이블이 있는데 확인할 OAuth·구독 테이블 중 일부가 없으면 `rotate-key owner`가 거절해(테이블이 하나도 없으면 빈 DB로 봐).
