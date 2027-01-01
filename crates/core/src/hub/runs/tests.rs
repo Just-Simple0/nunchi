@@ -635,6 +635,36 @@ async fn a_stop_that_cannot_be_stored_is_tried_again_without_any_news() {
 }
 
 #[tokio::test]
+async fn omitted_progress_advances_the_cursor_and_the_run_passes_the_reply() {
+    let mut daemon = start().await;
+    daemon.begin("r", ["a", "b"]).await;
+    let (_, _, sink) = daemon.arrival().await;
+    let oversized = ProviderEvent::Progress("x".repeat(8 * 1024 * 1024 + 1));
+    sink.emit_with_state(oversized, "cursor", "42")
+        .await
+        .unwrap();
+    assert_eq!(
+        sink.state().get("cursor").await.unwrap().as_deref(),
+        Some("42")
+    );
+    let events = daemon
+        .hub
+        .history(&HistoryQuery {
+            limit: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(events[0].kind, crate::model::EventKind::Progress);
+    assert!(events[0].text.starts_with("[생략한 진행 기록]"));
+    answer(&sink, "kept answer");
+    let (agent, task, _) = daemon.arrival().await;
+    assert_eq!(agent, "b");
+    assert!(task.prompt.contains("kept answer"));
+    daemon.stop().await;
+}
+
+#[tokio::test]
 async fn a_run_whose_agent_overflows_the_queue_does_not_go_on() {
     let mut daemon = start().await;
     let first = daemon.begin("r", ["a", "b"]).await;
@@ -824,9 +854,12 @@ async fn an_event_dropped_when_all_others_are_recorded_ends_the_run_at_once() {
         .changed
         .borrow()
         .wrapping_add(u64::try_from(QUEUE).unwrap());
-    for n in 1..=QUEUE {
-        sink.emit(ProviderEvent::Progress(n.to_string())).unwrap();
+    // Keep the last report observable even when the queue exceeds the progress budget.
+    for _ in 1..QUEUE {
+        sink.emit(ProviderEvent::Delivered).unwrap();
     }
+    sink.emit(ProviderEvent::Progress(QUEUE.to_string()))
+        .unwrap();
     let asked = sink.emit_with_state(approval(ApprovalKind::Card), "cursor", "1");
     let mut asked = Box::pin(asked);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());

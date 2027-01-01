@@ -4,10 +4,10 @@
 //! - [`EventSink::emit`] reports task events. It returns [`ProviderError::SinkClosed`]
 //!   once the hub will no longer record events (the daemon is shutting down); a
 //!   background poll loop should stop on that error. It returns [`ProviderError::Failed`]
-//!   while [`QUEUE`] events of the task already wait to be recorded. Every emit that
-//!   returned `Ok` is recorded, unless the stop runs out of time, which is logged.
+//!   while [`QUEUE`] events of the task already wait to be recorded. The ledger omits
+//!   excess progress reports and records one notice. A shutdown timeout is logged.
 //! - [`EventSink::emit_with_state`] reports an event and changes a state value together:
-//!   either both are stored or neither is. It waits for room in the queue.
+//!   even an omitted progress report advances the state. It waits for room in the queue.
 //! - [`EventSink::state`] is a per-agent key-value store that survives restarts,
 //!   e.g. for a polling cursor. Keys are scoped to the adapter's agent id.
 //! - Returning [`ProviderError::Blocked`] from `send` (even after emitting events)
@@ -160,7 +160,7 @@ impl EventSink {
 
     /// Records `event`, after every event emitted before it, and stores `value` under the
     /// agent's state `key` in one ledger transaction. Returns once that is done; on an error
-    /// neither is stored.
+    /// neither is stored. Omitting excess progress still stores `value`.
     pub async fn emit_with_state(
         &self,
         event: ProviderEvent,

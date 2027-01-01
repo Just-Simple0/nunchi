@@ -10,6 +10,7 @@ mod lost;
 #[cfg(test)]
 mod migration_tests;
 pub mod overview;
+mod progress;
 mod requests;
 pub(crate) use requests::Requests;
 #[cfg(test)]
@@ -225,7 +226,8 @@ impl Ledger {
         })
     }
 
-    /// Appends the event and applies it to the task. A task in a terminal state keeps its
+    /// Appends the event and applies it to the task. Excess progress is replaced by
+    /// a single notice per task. A task in a terminal state keeps its
     /// state and approvals; the event is only logged. The transition to a terminal state
     /// closes the task's still-pending approvals.
     pub fn record(&self, task_id: &str, event: &ProviderEvent) -> Result<Task> {
@@ -252,7 +254,25 @@ impl Ledger {
     }
 
     fn append(tx: &Connection, current: Task, event: &ProviderEvent, now: i64) -> Result<Task> {
-        insert_event(tx, &current.id, event.kind(), &event.text(), now)?;
+        match Self::try_append(tx, current, event, now)? {
+            Append::Stored(task) => Ok(task),
+            Append::ProgressLimit(task) => {
+                // Unlike the inbox, an adapter has no refusal to show the user.
+                progress::note_once(tx, &task.id, now)?;
+                Ok(task)
+            }
+        }
+    }
+
+    fn try_append(
+        tx: &Connection,
+        current: Task,
+        event: &ProviderEvent,
+        now: i64,
+    ) -> Result<Append> {
+        if !insert_event(tx, &current.id, event.kind(), &event.text(), now)? {
+            return Ok(Append::ProgressLimit(current));
+        }
         let task = if current.state.is_terminal() {
             current
         } else {
@@ -281,7 +301,7 @@ impl Ledger {
             )?;
             next
         };
-        Ok(task)
+        Ok(Append::Stored(task))
     }
 
     pub fn task(&self, id: &str) -> Result<Option<Task>> {
@@ -553,7 +573,27 @@ fn insert_task(conn: &Connection, agent: &str, prompt: &str) -> Result<Task> {
     Ok(task)
 }
 
+enum Append {
+    Stored(Task),
+    ProgressLimit(Task),
+}
+
+/// Returns false only for a progress report that exceeds this task's budget.
 fn insert_event(
+    conn: &Connection,
+    task_id: &str,
+    kind: EventKind,
+    text: &str,
+    ts_ms: i64,
+) -> Result<bool> {
+    if kind == EventKind::Progress && !progress::fits(conn, task_id, text)? {
+        return Ok(false);
+    }
+    write_event(conn, task_id, kind, text, ts_ms)?;
+    Ok(true)
+}
+
+fn write_event(
     conn: &Connection,
     task_id: &str,
     kind: EventKind,
@@ -977,9 +1017,11 @@ mod tests {
                 [&task.id],
             )
             .unwrap();
-        let progress = ProviderEvent::Progress("\0".repeat((8 << 20) + 1));
-        ledger.record(&task.id, &progress).unwrap();
-        ledger.record(&task.id, &progress).unwrap();
+        // Final replies can still exceed the history limit together.
+        let other = ledger.create_task("echo", "next").unwrap();
+        let reply = ProviderEvent::Reply("\0".repeat((8 << 20) + 1));
+        ledger.record(&task.id, &reply).unwrap();
+        ledger.record(&other.id, &reply).unwrap();
         let err = ledger
             .history(&HistoryQuery {
                 limit: 4,

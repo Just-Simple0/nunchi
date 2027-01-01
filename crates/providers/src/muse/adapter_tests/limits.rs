@@ -3,7 +3,7 @@ use nunchi_core::{Error, ledger_path};
 use rusqlite::Connection;
 
 #[tokio::test]
-async fn progress_and_approval_changes_share_the_task_limit() {
+async fn approval_changes_do_not_consume_progress_slots() {
     let rig = Rig::new("").await;
     let mut cards = 0;
     let mut sent_batch = false;
@@ -29,7 +29,7 @@ async fn progress_and_approval_changes_share_the_task_limit() {
         ]))),
         _ => normal(path, b),
     }).await;
-    assert_eq!(done.error.as_deref(), Some("Muse event budget exceeded"));
+    assert_eq!(done.result.as_deref(), Some("answer"));
     let db = Connection::open(ledger_path(rig.home.path())).unwrap();
     let count: i64 = db
         .query_row(
@@ -38,9 +38,9 @@ async fn progress_and_approval_changes_share_the_task_limit() {
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(count, 2048);
+    assert_eq!(count, 2049);
     assert!(
-        !rig.events()
+        rig.events()
             .await
             .iter()
             .any(|(_, text)| text.contains("overflow"))

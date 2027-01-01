@@ -58,6 +58,7 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - dot은 nunchi를 직접 보지 않아. dot에게 dots-bridge는 ChatGPT 플러그인(커스텀 MCP 서버)이야.
 - 요청: nunchi → `POST /api/messages` → 브리지가 `app.message.created` 이벤트를 dot의 웹훅으로 보내.
 - 응답: dot이 `report_progress`(진행)와 `reply_to_app`(최종 답) 도구를 불러. 브리지가 SQLite에 저장하고, 어댑터가 가져가.
+  nunchi 원장의 [진행 기록 한도](../plan.md#진행-기록-한도)를 넘겨도 어댑터는 최종 답을 계속 기다려. 이 한도는 브리지의 저장량을 제한하지 않아.
 - 브리지는 dot을 이벤트로 깨울 수 있어(`wakeable = true`). 다만 웹훅 수락 뒤 처리는 비동기라서 짧은 요청도 몇 분 걸릴 수 있어.
 
 ## 2. 위치와 출처

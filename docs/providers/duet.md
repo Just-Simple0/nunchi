@@ -84,8 +84,7 @@ Duet에게는 자기 작업과 자기가 남긴 부탁만 보여. 기록 검색,
 - `list_tasks`, `list_requests`, `get_request`는 `readOnlyHint = true`, 나머지 셋은 원장을 바꾸므로 `false`야. 여섯 다 `destructiveHint = false`야.
 - 오류(없음, 충돌, 크기 초과, 잘못된 키, 데몬 꺼짐)는 짧은 이유와 함께 `isError`로 돌려줘.
 - 경로가 꺼진 동안 `claim_task`는 `isError`로 거절해. 수령 횟수는 늘지 않아.
-- `reply_task`의 진행 답변(`final=false`)은 작업 하나에 모든 수령 회차를 합쳐 2,048건, `text` 합계 UTF-8 8 MiB까지야.
-  어느 한도든 넘으면 `isError`(REST의 409)로 거절하고 기록도 리스 연장도 하지 않아.
+- `reply_task`의 진행 답변(`final=false`)이 [진행 기록 한도](../plan.md#진행-기록-한도)를 넘으면 `isError`(REST의 409)로 거절하고 기록도 리스 연장도 하지 않아.
   기존 키로 재시도하면 영수증은 그대로 돌려줘. 리스가 끝나기 전에 새 키로 최종 답(`final=true`)을 보내.
 - 결과 크기: claude.ai의 도구 결과 상한은 약 150,000자야. 본문이 잘리지 않게 Duet 작업은 100,000자까지만 받아(`max_task_chars`). 나머지는 안내문과 다른 필드의 여유분이야.
   길이는 JSON으로 이스케이프한 뒤 UTF-16 단위로 세. 한글은 1, 따옴표·줄바꿈·이모지는 2 이상, 그 밖의 제어 문자는 최대 6이야. claude.ai가 글자를 어떻게 세는지 몰라서 더 큰 쪽으로 잡았어.

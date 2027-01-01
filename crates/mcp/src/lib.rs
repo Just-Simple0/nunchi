@@ -8,7 +8,7 @@ mod render;
 use std::time::Duration;
 
 use nunchi_core::ipc::Client;
-use nunchi_core::model::{HIDDEN_KINDS, HistoryQuery, Submission, Task};
+use nunchi_core::model::{EventKind, HistoryQuery, Submission, Task};
 use nunchi_core::{Error, Result};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -193,7 +193,7 @@ impl NunchiMcp {
         // The ledger must drop hidden kinds before matching and LIMIT: a match on hidden
         // approval text, or a short result, would leak that text one guess at a time.
         let exclude_kinds = match args.search {
-            Some(_) => HIDDEN_KINDS.to_vec(),
+            Some(_) => EventKind::hidden_kinds(),
             None => Vec::new(),
         };
         let query = HistoryQuery {

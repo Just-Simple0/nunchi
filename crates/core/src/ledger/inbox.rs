@@ -289,24 +289,12 @@ impl Queue<'_> {
                 let event = if answer.is_final {
                     ProviderEvent::Reply(answer.text)
                 } else {
-                    // events_by_task bounds the scan; octet_length reads the stored byte
-                    // length without loading the text, including bytes after a NUL.
-                    let over_limit: bool = conn.query_row(
-                        "SELECT count(*) >= 2048 OR coalesce(sum(bytes), 0) + ?2 > 8 * 1024 * 1024
-                         FROM (SELECT octet_length(text) AS bytes FROM events
-                               WHERE task_id=?1 AND kind='progress' LIMIT 2048)",
-                        params![
-                            id,
-                            i64::try_from(answer.text.len()).map_err(std::io::Error::other)?
-                        ],
-                        |row| row.get(0),
-                    )?;
-                    if over_limit {
-                        return Ok(Outcome::ProgressLimit);
-                    }
                     ProviderEvent::Progress(answer.text)
                 };
-                let next = Ledger::append(conn, task, &event, self.now)?;
+                let next = match Ledger::try_append(conn, task, &event, self.now)? {
+                    super::Append::Stored(next) => next,
+                    super::Append::ProgressLimit(_) => return Ok(Outcome::ProgressLimit),
+                };
                 conn.execute(
                     "UPDATE inbox SET deadline=?2,lease=?3 WHERE task_id=?1",
                     params![
