@@ -18,7 +18,7 @@ OpenAI MCP Events 문서(https://developers.openai.com/plugins/build/mcp-events)
    - 처음 정한 `:8443`은 스파이크에서 안 됐어. ChatGPT 등록 탐색이 "OAuth 설정을 찾지 못했습니다"로 끝나고 브리지에 요청이 한 건도 오지 않았어. 443으로 옮기자 바로 탐색됐어.
    - Tailscale 기기의 공개 이름은 하나(`<기기>.<tailnet>.ts.net`)라서 두 서비스가 443을 나눠 써야 해.
      경로가 겹치지 않아: inbox는 `/v1/*`, 브리지는 `/.well-known/*`·`/authorize`·`/token`·`/consent`·`/revoke`·`/mcp`·`/health`·`/api/*`야.
-   - `/v1`은 inbox(`127.0.0.1:8787/v1`)로 보내고, 브리지는 ChatGPT가 쓰는 경로만 공개해(5번). 루트 `/`는 어디에도 연결하지 않아.
+   - Pickle inbox를 쓰면 `/v1`은 inbox(`127.0.0.1:8787/v1`)로 보내고, 브리지는 ChatGPT가 쓰는 경로만 공개해(5번). 루트 `/`는 어디에도 연결하지 않아.
      443을 브리지에 통째로 주면 피클 `check.sh`의 `/v1/inbox/count` 요청과 그 Bearer 토큰이 브리지로 가(스파이크에서 실제로 봤어).
 3. **dot이 먼저 보내는 메시지(`send_to_app`, push):** 이번 범위에서 빼.
    원장에는 작업 없이 들어오는 메시지를 담을 자리가 없어. 후속 이슈로 남겨.
@@ -51,7 +51,7 @@ nunchi daemon ─(HTTP over Unix 소켓 $NUNCHI_HOME/dots/bridge.sock, Bearer ap
                         MCP Events 웹훅(HTTPS, 서명) ──────┘  │ MCP 도구 호출(OAuth)
                                                           ▼  │
                                                        OpenAI dot
-ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬─ /v1 ─▶ 127.0.0.1:8787/v1 (Pickle inbox)
+ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬─ /v1 ─▶ 127.0.0.1:8787/v1 (Pickle inbox를 쓸 때만)
                                                            └─ /.well-known, /authorize, /token, /revoke, /consent, /mcp
                                                                 ─▶ 127.0.0.1:8765 (dots-bridge TCP)
 ```
@@ -75,9 +75,50 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - 소켓 디렉터리 소유자를 확인할 때는 기존 잠금 파일에 있던 `rustix`의 `getuid`를 써.
 
 ## 3. 사이드카 설치와 키
-- 설치(사람이 1회, 문서로 안내): Python 3.11+ 가상환경을 `$NUNCHI_HOME/dots/venv`에 만들고,
-  `pip install 'git+https://github.com/uezo/dots-bridge@46010a7'`로 커밋을 고정해 설치해.
-  의존성(fastmcp, mcp, httpx 등)은 dots-bridge의 버전 범위로 풀려. 공급망 위험으로 표시하고 설치 로그에 버전을 남겨.
+- 설치(사람이 1회): Python 3.11 가상환경을 `$NUNCHI_HOME/dots/venv`에 만들어. 설치한 nunchi 버전의 목록(`.github/dots-bridge-requirements.txt`)을 가상환경 안에 받아 그 버전과 해시로만 의존성을 설치하고, 브리지를 커밋으로 고정해 설치해. CI의 `dots-bridge` job과 같은 두 `pip install`이야. `nunchi`가 PATH에 없으면 전체 경로를 써.
+  ```bash
+  home="${NUNCHI_HOME:-$HOME/.nunchi}"
+  venv="$home/dots/venv"
+  version=$(nunchi --version) &&
+  { printf '%s\n' "$version" | awk '/^nunchi [0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/ { ok = 1 } END { exit !(ok && NR == 1) }' || { echo "stop: nunchi --version printed: $version" >&2; false; }; } &&
+  { [ ! -e "$venv" ] || { echo "stop: $venv already exists" >&2; false; }; } &&
+  python3.11 -c 'import platform, sys; sys.exit(None if (sys.version_info[:2], sys.platform, platform.machine()) == ((3, 11), "darwin", "arm64") else "stop: this list is for Apple Silicon and Python 3.11")' &&
+  mkdir -p "$home/dots" &&
+  chmod 700 "$home" "$home/dots" &&
+  python3.11 -m venv "$venv" &&
+  curl --proto '=https' --proto-redir '=https' -fsSL -o "$venv/requirements.txt" "https://raw.githubusercontent.com/Just-Simple0/nunchi/v${version#nunchi }/.github/dots-bridge-requirements.txt" &&
+  "$venv/bin/pip" install --require-hashes --only-binary :all: -r "$venv/requirements.txt" &&
+  "$venv/bin/pip" install --no-deps --no-build-isolation \
+    'git+https://github.com/uezo/dots-bridge@46010a7bd840ae673cccf432d321e53732243152' &&
+  "$venv/bin/pip" freeze > "$venv/installed.tmp" &&
+  mv "$venv/installed.tmp" "$venv/installed.txt"
+  ```
+- **가상환경의 기록은 그 안에 있어.** `requirements.txt`는 받은 목록이고, `installed.txt`는 설치한 버전이야. `installed.txt`는 맨 끝에 생기니 있으면 설치가 끝난 거야. 명령이 중간에 멈추면 만들던 폴더를 휴지통으로 옮기고 다시 실행해. `already exists`로 멈췄고 그게 쓰는 중인 `venv`라면 옮기지 말고 아래 "다시 만들기"를 해. 예전에 설치한 홈에는 `dots/installed.txt`가 가상환경 밖에 있어. 첫 재설치 뒤에 휴지통으로 옮겨도 돼.
+- **목록은 Apple Silicon과 Python 3.11용이야.** 다른 조합이면 아무것도 만들지 않고 멈춰. pip만으로는 다른 Python 버전에서도 이 목록이 설치될 수 있어서 먼저 확인해.
+  다른 조합에서 쓰려면 목록 머리말의 명령에서 `--python-version`과 `--python-platform`을 바꿔 목록을 만들고, `curl` 줄을 그 파일을 `"$venv/requirements.txt"`로 복사하는 명령으로 바꿔. 두 `python3.11`과 확인 줄의 값도 같이 바꿔. 그렇게 만든 목록은 CI와 주간 검사를 거치지 않아.
+- **이미 있는 가상환경 다시 만들기:** 목록이나 브리지 커밋이 바뀌었거나, 목록 없이 설치했던 경우야. 쓰던 것은 새것이 동작할 때까지 `venv.old`로 남겨.
+  1. 위 명령에서 `venv=` 줄만 `venv="$home/dots/venv.new"`로 바꿔 실행해. 브리지는 떠 있어도 돼. 아래 단계도 같은 터미널에서 해(새 터미널이면 `home=` 줄부터 실행해).
+  2. `tailscale funnel reset` → serve 중지(띄운 방식에 따른 중지와 시작은 아래 "키 회전"을 봐).
+  3. 폴더 이름을 바꿔. `swapped`가 나와야 해.
+     ```bash
+     [ -f "$home/dots/venv.new/installed.txt" ] && [ ! -e "$home/dots/venv.old" ] &&
+     mv "$home/dots/venv" "$home/dots/venv.old" &&
+     mv "$home/dots/venv.new" "$home/dots/venv" && echo swapped
+     ```
+  4. serve 시작 → 4절대로 Funnel 재개 → `nunchi ask --wait dots "연결 확인"`으로 확인해.
+  5. 동작하면 `/usr/bin/trash "$home/dots/venv.old"`
+
+  **되돌리기(4번이 안 될 때):** `tailscale funnel reset`으로 공개 경로부터 닫기 → serve 중지 → 아래 명령(`restored`가 나와야 해) → serve 시작 → 4절대로 Funnel 재개. 실패한 `venv.new`는 휴지통으로 옮겨.
+  ```bash
+  [ -d "$home/dots/venv.old" ] && [ ! -e "$home/dots/venv.new" ] &&
+  mv "$home/dots/venv" "$home/dots/venv.new" &&
+  mv "$home/dots/venv.old" "$home/dots/venv" && echo restored
+  ```
+  이름을 바꾸다 멈췄으면 `ls "$home/dots"/venv*/installed.txt`로 폴더를 확인하고(`venv.old`가 쓰던 것, `venv.new`가 새것), `venv`가 없으면 `mv "$home/dots/venv.old" "$home/dots/venv"`로 쓰던 것을 되돌려.
+
+  옮긴 가상환경의 `bin/pip` 같은 스크립트는 예전 경로를 가리켜. `"$home/dots/venv/bin/python" -m pip`로 불러. nunchi는 `bin/python`만 써서 상관없어.
+- **남는 공급망 위험:** dots-bridge는 비공식 프로젝트이고 해시 목록이 아니라 커밋으로만 고정돼. 해시는 받은 파일이 목록을 만들 때와 같은지만 확인해. 목록 속 버전의 취약점은 `scripts/audit-dots-bridge.sh`가 OSV에 알려진 것만 찾고, dots-bridge 자체와 가상환경에 딸려 오는 pip는 검사하지 않아. 설치한 가상환경은 저절로 바뀌지 않으니 nunchi를 업데이트하면 목록이 바뀌었는지 봐.
+  주간 검사는 `main`의 목록을 보니, 예전 버전을 설치했으면 최신 버전의 `scripts/audit-dots-bridge.sh`에 그 예전 목록(`"$home/dots/venv/requirements.txt"`)을 넣어 실행해.
 - 디렉터리 `$NUNCHI_HOME/dots/`(0700): `bridge.toml`(0600), `data/bridge.sqlite3`.
 - **키 3개는 Keychain에만 둬:** service `nunchi`, account `dots-owner-key`·`dots-api-key`·`dots-storage-key`.
   기본 홈이 아니면 다른 Keychain 항목처럼 홈별로 account를 나눠.
@@ -127,9 +168,11 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 **상시 실행(macOS, 권장):** 3절대로 설치하고 `[agents.dots]`를 설정한 뒤 `nunchi dots serve` 대신 LaunchAgent로 띄워.
 로그인할 때 시작하고 죽으면 다시 떠. 공통 동작은 `pickle-inbox.md` 1절의 상시 실행을 봐.
 ```sh
-nunchi service install dots          # Pickle·Duet도 쓰면 install pickle duet dots. 이미 설치한 비서를 모두 적어야 해
-nunchi service status                # 브리지는 인증 없이 열려 있는 /health가 200이면 answering=true야
+nunchi service install dots
+nunchi service status
 ```
+- Pickle·Duet도 쓰면 `nunchi service install pickle duet dots`야. 이미 설치한 비서를 모두 적어야 해.
+- `status`에서 브리지는 인증 없이 열려 있는 `/health`가 200이면 `answering=true`야.
 - 설치 전에 터미널의 `nunchi dots serve`를 꺼. 설정이 틀렸거나 `bridge_python`이 실행 파일이 아니거나 포트가 쓰이고 있으면 아무것도 바꾸지 않고 거절해.
   키는 없어도 돼. 처음 뜰 때 만들어.
 - 업데이트: nunchi를 새로 빌드했거나 `redirect_uri` 같은 설정을 바꿨으면 같은 `install`을 다시 실행해. 데몬도 함께 다시 시작해.
@@ -144,17 +187,20 @@ nunchi service status                # 브리지는 인증 없이 열려 있는 
 
 1. Funnel(사람이 직접): 스파이크 때 만든 루트 `/` 같은 예전 규칙이 있으면 먼저 `tailscale funnel reset`을 실행해.
    `public_base_url = "https://<기기>.<tailnet>.ts.net"`(포트 없음)으로 설정하고 브리지를 띄운 뒤(`nunchi service install …` 또는 `nunchi dots serve`) 별도 터미널에서 공개해.
+   `config.toml`의 `bridge_port`를 바꿨으면 첫 줄의 `8765`를 그 값으로 바꿔.
    ```sh
-   tailscale funnel --bg --set-path=/v1 http://127.0.0.1:8787/v1
+   port=8765
    for p in /.well-known /authorize /token /revoke /consent /mcp; do
-     tailscale funnel --bg --set-path=$p http://127.0.0.1:8765$p
+     tailscale funnel --bg --set-path=$p "http://127.0.0.1:$port$p"
    done
-   tailscale funnel status   # /v1과 브리지 6줄. 루트 /는 없어야 해
+   tailscale funnel status
    ```
-   끝낼 때는 `tailscale funnel reset`. `--set-path=/v1`은 앞부분 `/v1`을 떼고 넘겨서 대상에 `/v1`을 다시 붙여.
+   Dots만 쓰면 `status`에 이 여섯 경로만 나와. `/v1`과 루트 `/`는 없어야 해. 끝낼 때는 `tailscale funnel reset`.
+   **여기서는 브리지 경로만 열어.** 다른 서버의 경로는 그 서버를 실행하는 사람만 열어. 아무도 잡지 않은 포트를 공개하면 이 Mac의 아무 프로그램이나 그 포트를 잡을 수 있어.
+   `reset`은 모든 경로를 닫으니, 쓰고 있는 다른 서버의 경로(Pickle `/v1`은 [pickle-inbox.md](pickle-inbox.md) 1절, Duet `/duet`은 [duet.md](duet.md) 5절)도 각 문서대로 다시 열어.
    2026-12-22 tailnet 전용 `tailscale serve`에서 **루트 `/`를 브리지에 연결했던 예전 설정**으로는
    `/v1/ping`·`/v1/inbox/count`가 inbox에 경로 그대로, `/mcp`·`/.well-known/*`·`/v10`이 브리지로 갔어.
-2. 지금은 `tailscale funnel status`에서 `/v1`과 브리지 여섯 경로만 확인해. `/v10`·`/api`·`/health`는 공개 대상이 아니야.
+2. `tailscale funnel status`에서 브리지 여섯 경로와, 지금 실행 중인 다른 서버의 경로만 있는지 확인해. `/v10`·`/api`·`/health`는 공개 대상이 아니야.
 3. chatgpt.com/plugins에서 커스텀 MCP 서버를 등록해. URL은 `https://<기기>.<tailnet>.ts.net/mcp`야.
    - 인증 OAuth, 등록 방식 "사용자 정의 OAuth 클라이언트", 클라이언트 ID `dots-bridge`, 시크릿 비움, 토큰 엔드포인트 인증 `none`.
    - 필수 권한 범위는 한 줄에 하나씩 `events:read`, `messages:reply`. PKCE(S256) 체크를 켜.
@@ -233,7 +279,7 @@ redirect_uri = "https://chatgpt.com/…"                    # 등록 화면의 �
    실제 브리지를 쓰는 테스트는 `NUNCHI_DOTS_BRIDGE_PYTHON`에 고정 커밋 가상환경의 python을 지정해야 돌고, 없으면 건너뛰어(CI의 `dots-bridge` job은 건너뛴 테스트가 있으면 실패해).
    CI에서는 job `dots-bridge`가 돌려. 남의 Python 코드를 실행하니 시크릿, 쓰기 권한, 공유 캐시를 주지 않고 `rust` job과 나눴어.
    브리지는 커밋으로, 의존성은 `.github/dots-bridge-requirements.txt`의 버전과 해시로 고정해(wheel만 설치). PyPI나 GitHub가 멈추면 이 job만 실패해.
-   이 목록은 CI에만 써. 3절의 설치는 여전히 버전 범위로 풀려. 고정 커밋을 바꾸면 목록 머리말의 명령으로 다시 만들어.
+   3절의 설치도 같은 목록을 써. 고정 커밋을 바꾸면 목록 머리말의 명령으로 다시 만들고, 3절과 `ci.yml`의 커밋도 같이 바꿔.
 3. **실계정:** 운영 홈에서 CLI `nunchi ask --wait dots "…" --timeout 900`과 OMO MCP `send_task` → `get_result`가 `completed`면 연동 완료야.
 - **3단계 결과(2026-12-22, 통과):** 운영 홈에서 Funnel 7규칙(`/v1` + 브리지 6경로, 루트 없음)으로 등록·OAuth·구독이 됐어.
   CLI `ask --wait dots` completed(약 25초), OMO MCP `send_task` completed(약 15초), 진행 보고가 있는 작업도 delivered → progress → reply로 끝났어(약 75초).

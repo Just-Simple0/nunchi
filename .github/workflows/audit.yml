@@ -6,6 +6,8 @@ on:
       - "**/Cargo.toml"
       - "**/Cargo.lock"
       - deny.toml
+      - .github/dots-bridge-requirements.txt
+      - scripts/audit-dots-bridge.sh
       - .github/workflows/audit.yml
   push:
     branches: [main]
@@ -36,3 +38,14 @@ jobs:
           arguments: --all-features --locked
           command: check
           command-arguments: -W unmaintained -W unsound advisories licenses sources
+
+  # The Python packages that docs/providers/dots.md installs, asked about at OSV.
+  dots-bridge-list:
+    name: dots-bridge-list
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/audit-dots-bridge.sh

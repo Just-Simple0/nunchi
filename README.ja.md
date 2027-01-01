@@ -91,7 +91,7 @@ unset NUNCHI_HOME
 |---|---|---|---|---|
 | Pickle | 公式（inbox） | 公開 URL、定期実行タスク | 定期タスクが取得したとき（最短 5 分ごと）。1 日の上限に達すると翌日まで遅れることがある | [pickle-inbox.md](docs/providers/pickle-inbox.md) |
 | Duet | 公式（inbox） | 公開 URL、コネクタ | Duet に定期確認を頼んであればその予定どおり（遅れることもある）、そうでなければ確認を指示したとき | [duet.md](docs/providers/duet.md) |
-| Dots | 公式（bridge） | 公開 URL、Python 3.11 以降、プラグイン | 送信するとすぐ Dots に通知されるが、返信には数分かかることがある。購読が切れたら、もう一度購読するよう Dots に頼む必要がある | [dots.md](docs/providers/dots.md) |
+| Dots | 公式（bridge） | 公開 URL、Python 3.11、プラグイン | 送信するとすぐ Dots に通知されるが、返信には数分かかることがある。購読が切れたら、もう一度購読するよう Dots に頼む必要がある | [dots.md](docs/providers/dots.md) |
 | Muse | 非公式 | ブラウザの Cookie でログイン | 送信するとすぐ開始。短い返信でも 1 分ほどかかる | [muse.md](docs/providers/muse.md) |
 | 4 つすべて | Slack | Slack ボット、アシスタントごとの専用チャンネル | メンションならすぐ、そうでなければアシスタントがチャンネルを確認したとき | [slack.md](docs/providers/slack.md) |
 
