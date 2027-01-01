@@ -1,10 +1,11 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, bail, ensure};
 use nunchi_core::ipc::Client;
 use tokio::runtime::Handle;
 
@@ -15,6 +16,8 @@ const IN_PROGRESS: i32 = 36;
 const POLL: Duration = Duration::from_millis(500);
 /// Must outlast the five seconds `serve` may spend reading its token.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(6);
+const TAILSCALE_APP: &str = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
+const TAILSCALE_LIMIT: Duration = Duration::from_secs(10);
 
 /// How to ask a job whether it is working.
 #[derive(Clone, Debug)]
@@ -38,6 +41,8 @@ pub(super) trait Host {
     /// can make a bind here fail, but launchd takes the port anyway.
     fn port_in_use(&self, port: u16) -> bool;
     fn answers(&self, probe: &Probe) -> bool;
+    /// What `tailscale funnel status --json` prints. Reading it changes nothing.
+    fn funnel_status(&self) -> anyhow::Result<Vec<u8>>;
     /// Repeats `check` until it is true or `limit` has passed.
     fn wait(
         &self,
@@ -152,6 +157,26 @@ impl Host for Mac {
         }
     }
 
+    fn funnel_status(&self) -> anyhow::Result<Vec<u8>> {
+        let program = tailscale().context("Tailscale was not found")?;
+        let mut command = tokio::process::Command::new(program);
+        command
+            .args(["funnel", "status", "--json"])
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let output = Handle::current()
+            .block_on(async { tokio::time::timeout(TAILSCALE_LIMIT, command.output()).await })
+            .context("tailscale did not answer in time")?
+            .context("running tailscale")?;
+        ensure!(
+            output.status.success(),
+            "tailscale failed with {:?}: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(output.stdout)
+    }
+
     fn wait(
         &self,
         limit: Duration,
@@ -166,6 +191,19 @@ impl Host for Mac {
         }
         Ok(true)
     }
+}
+
+/// The first `tailscale` on PATH, else the one inside the app.
+fn tailscale() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("tailscale"))
+        .chain([PathBuf::from(TAILSCALE_APP)])
+        .find(|program| {
+            program
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
 }
 
 /// The start of the status line for a request without credentials.

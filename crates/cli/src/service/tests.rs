@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::os::unix::fs::MetadataExt;
 
 mod bridge;
+mod funnel;
 
 const CONFIG: &str = "[agents.pickle]\ntransport='official'\npublic_host='x'\nlisten_port=18787\n\
                       [agents.duet]\ntransport='official'\npublic_host='x'\nlisten_port=18788\n";
@@ -24,6 +25,8 @@ struct Fake {
     /// Jobs that end up loaded although their bootstrap reports a failure.
     misreport_bootstrap: Option<&'static str>,
     refuse_bootout: Option<&'static str>,
+    /// What Tailscale answers; nothing forwarded when unset.
+    funnel: Option<Result<&'static str, &'static str>>,
 }
 
 fn hit(pattern: Option<&str>, label: &str) -> bool {
@@ -85,6 +88,10 @@ impl Host for Fake {
     }
     fn answers(&self, _: &Probe) -> bool {
         true
+    }
+    fn funnel_status(&self) -> anyhow::Result<Vec<u8>> {
+        let answer = self.funnel.unwrap_or(Ok("{}"));
+        answer.map(Into::into).map_err(anyhow::Error::msg)
     }
     fn wait(
         &self,

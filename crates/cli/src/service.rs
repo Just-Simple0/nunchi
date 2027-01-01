@@ -1,6 +1,7 @@
 //! `nunchi service`: run the daemon and the agents' servers as macOS LaunchAgents. launchd owns
 //! each server's port, so no other process can take it while `serve` restarts.
 
+mod funnel;
 mod host;
 mod install;
 mod plist;
@@ -77,21 +78,29 @@ fn execute(command: Command, service: &Service) -> anyhow::Result<()> {
                 std::io::stdin().is_terminal(),
                 "`nunchi service uninstall` needs an interactive terminal to confirm; refusing"
             );
-            println!(
-                "This stops the daemon and every agent server of {}.\n\
-                 Their ports become free for any process, so close their Funnel paths first \
-                 (check with `tailscale funnel status`).",
-                terminal_text(&service.home.display().to_string())
-            );
-            ensure!(
-                crate::confirm("Funnel is closed; uninstall?")?,
-                "not confirmed; nothing was removed"
-            );
-            service.uninstall()?;
-            println!("uninstalled; config, ledger, logs and Keychain items were kept");
-            Ok(())
+            confirm_uninstall(service, || crate::confirm("Funnel is closed; uninstall?"))
         }
     }
+}
+
+fn confirm_uninstall(
+    service: &Service,
+    confirm: impl FnOnce() -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
+    let unchecked = service.funnel_check()?;
+    println!(
+        "This stops the daemon and every agent server of {}.\n\
+         Their ports become free for any process, so close their Funnel paths first \
+         (check with `tailscale funnel status`).",
+        terminal_text(&service.home.display().to_string())
+    );
+    if let Some(unchecked) = unchecked {
+        println!("{unchecked}");
+    }
+    ensure!(confirm()?, "not confirmed; nothing was removed");
+    service.uninstall()?;
+    println!("uninstalled; config, ledger, logs and Keychain items were kept");
+    Ok(())
 }
 
 struct Service<'a> {

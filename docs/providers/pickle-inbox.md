@@ -60,6 +60,8 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   - `listen_port`나 dots의 `bridge_port`처럼 등록 내용이 바뀌는 설정은 `install`이 거절해. Funnel을 닫고 `uninstall`한 뒤 다시 설치해. 나머지 설정은 같은 `install`로 반영돼.
   - 로그는 `$NUNCHI_HOME/logs/`의 `daemon.log`, `inbox-<비서>.log`, `bridge-dots.log`야. 프로세스마다 5 MiB 파일을 최대 두 개까지 남겨.
   - `uninstall`해도 설정·원장·로그·Keychain 항목은 남아.
+  - `uninstall`은 확인을 묻기 전에 `tailscale funnel status --json`을 읽어. Funnel이 설치한 작업의 포트로 공개 경로를 아직 넘기고 있으면 그 경로를 알려 주고 거절해. 경로를 먼저 닫아.
+    Tailscale을 찾지 못하거나 답을 읽지 못하면 그렇다고 알리고 확인을 받은 뒤 진행해. 그때는 직접 확인해. nunchi는 Funnel을 바꾸지 않아.
   - 남은 한계: 로그인 직후 launchd가 포트를 잡기 전 짧은 틈에는 다른 프로세스가 먼저 잡을 수 있어. `uninstall`하면 포트가 풀려.
     Mac이 잠든 동안에는 요청을 받지 못해.
 - **Host 검사:** 허용 Host는 루프백과 설정의 공개 호스트(`public_host`)만이야. 나머지는 거절해(DNS rebinding 대비).
