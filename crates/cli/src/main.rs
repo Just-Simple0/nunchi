@@ -20,7 +20,7 @@ use nunchi_core::config::Config;
 use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, MAX_WAIT, STOP_LIMIT, Server};
 use nunchi_core::ledger::Ledger;
-use nunchi_core::model::{HistoryQuery, Task, TaskState};
+use nunchi_core::model::{HIDDEN_KINDS, HistoryQuery, Task, TaskState};
 use nunchi_core::text::is_invisible;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
@@ -79,7 +79,7 @@ enum Command {
         /// Only the events of this agent
         #[arg(long)]
         agent: Option<String>,
-        /// Only the events whose text contains this
+        /// Only the events whose text contains this; approval events are not searched
         #[arg(long)]
         search: Option<String>,
         /// Show at most this many events, 1 to 1000
@@ -88,7 +88,8 @@ enum Command {
     },
     /// List the agents the daemon can reach
     Agents,
-    /// List approvals agents are waiting on; answer them in the agent's own app
+    /// List approvals agents are waiting on, without their details; read and answer them in the
+    /// agent's own app
     Approvals {
         /// Include answered, expired, superseded and closed approvals
         #[arg(long)]
@@ -327,10 +328,16 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
             limit,
         } => {
             let filtered = agent.is_some() || search.is_some();
+            // A match or a limit would tell what a hidden text says, so a search skips them.
+            let exclude_kinds = match search {
+                Some(_) => HIDDEN_KINDS.to_vec(),
+                None => Vec::new(),
+            };
             let events = client
                 .history(HistoryQuery {
                     agent,
                     search,
+                    exclude_kinds,
                     limit,
                     ..Default::default()
                 })
@@ -346,13 +353,18 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                 );
             }
             for event in events {
+                let text = if HIDDEN_KINDS.contains(&event.kind) {
+                    "(approval details: see the agent's app or nunchi web)".into()
+                } else {
+                    terminal_text(&event.text)
+                };
                 println!(
                     "{}\t{}\t{}\t{}\t{}",
                     event.seq,
                     terminal_text(&event.agent),
                     terminal_text(&event.task_id),
                     event.kind.as_str(),
-                    terminal_text(&event.text)
+                    text
                 );
             }
             Ok(())
@@ -369,6 +381,7 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                     }
                 );
             }
+            let listed = !approvals.is_empty();
             for approval in approvals {
                 println!(
                     "{}\t{}\t{}\t{}\t{}\t{}",
@@ -377,11 +390,13 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                     terminal_text(&approval.task_id),
                     approval.kind.as_str(),
                     approval.state.as_str(),
-                    terminal_text(&approval.question)
+                    approval.options.len()
                 );
-                for option in &approval.options {
-                    println!("  - {}", terminal_text(option));
-                }
+            }
+            if terminal && listed {
+                eprintln!(
+                    "read and answer it in the agent's own app; `nunchi web` shows the question"
+                );
             }
             Ok(())
         }

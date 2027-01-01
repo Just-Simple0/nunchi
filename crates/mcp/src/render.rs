@@ -6,7 +6,7 @@
 use std::fmt::Write;
 
 use nunchi_core::ipc::ApprovalPage;
-use nunchi_core::model::{AgentInfo, Delivery, Event, EventKind, Task, TaskState};
+use nunchi_core::model::{AgentInfo, Delivery, Event, EventKind, HIDDEN_KINDS, Task, TaskState};
 
 use crate::fence::Fence;
 
@@ -108,9 +108,6 @@ fn unfinished_note(state: TaskState) -> Option<&'static str> {
 }
 
 const APPROVAL_DETAILS_HIDDEN: &str = "(approval details are shown only in the agent's app)";
-
-/// Event kinds whose ledger text is approval detail: the question, or the agent's key.
-pub(crate) const HIDDEN_KINDS: [EventKind; 2] = [EventKind::Approval, EventKind::ApprovalResolved];
 
 /// Shorter than a task's own fields, because one call can return a hundred events.
 const MAX_EVENT_CHARS: usize = 2_000;

@@ -33,6 +33,6 @@ nunchi ask --wait --idempotency-key trip-0412 echo "hello"
 
 ## Limits and timeouts over MCP
 
-Long text is truncated from the end: up to 20,000 characters each for a task's prompt, reply, and failure reason, and up to 2,000 characters per `get_history` entry. Truncated text is followed by a `[truncated]` line. To read the full reply or failure reason, run `nunchi status <task-id>` in a terminal; to see the full prompt as well, open the task detail page in the web dashboard. `list_approvals` returns 20 items by default (up to 100), with pending approvals first.
+Long text is truncated from the end: up to 20,000 characters each for a task's prompt, reply, and failure reason, and up to 2,000 characters per `get_history` entry. Truncated text is followed by a `[truncated]` line. To read the full reply or failure reason, run `nunchi status <task-id>` in a terminal; to see the full prompt as well, open the task detail page in the web dashboard. `list_approvals` returns 20 items by default (up to 100), with pending approvals first. `nunchi approvals` and `nunchi history` don't show approval details either; see them in the agent's app or `nunchi web`.
 
 If the daemon takes more than 8 seconds past the requested wait time, the tool call fails with an error. If `send_task` already accepted the task before timing out, it returns the task id with a note not to resend it. Without an id, check `get_history` first and follow the retry steps above. If you see `restart the daemon` after a rebuild, restart the daemon using the same build.
