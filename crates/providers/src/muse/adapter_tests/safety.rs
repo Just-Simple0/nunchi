@@ -74,7 +74,11 @@ async fn reflected_vm_credentials_never_reach_storage_or_diagnostics() {
             done.error.as_ref().map(|text| text.raw()),
             Some("protocol: invalid VM id")
         );
-        assert!(!format!("{done:?} {:?}", rig.events().await).contains(secret));
+        assert!(
+            !serde_json::to_string(&(done, rig.events().await))
+                .unwrap()
+                .contains(secret)
+        );
         let db = Connection::open(ledger_path(rig.home.path())).unwrap();
         assert_eq!(
             db.query_row("SELECT count(*) FROM provider_state", [], |r| r

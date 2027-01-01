@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use nunchi_core::provider::ProviderError;
+use nunchi_core::text::ExternalText;
 use reqwest::{RequestBuilder, StatusCode, Url};
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -57,8 +58,8 @@ struct Metadata {
 /// Who the bot token belongs to.
 #[derive(Deserialize)]
 pub(super) struct Identity {
-    pub team: String,
-    pub user: String,
+    pub team: ExternalText,
+    pub user: ExternalText,
     pub user_id: String,
 }
 

@@ -23,7 +23,7 @@ async fn refusal_latches_even_for_racing_tasks_and_never_echoes_body() {
         let first = run(&rig.hub).await;
         let block = rig.hub.routes().await.unwrap()[0].disabled.clone().unwrap();
         assert!(block.reason.raw().contains(reason), "{block:?}");
-        let diagnostic = format!("{block:?} {first:?}");
+        let diagnostic = serde_json::to_string(&(&block, &first)).unwrap();
         for marker in [
             "test-cookie",
             "test-access",
@@ -75,7 +75,12 @@ async fn warning_push_after_partial_blocks_once_and_stays_behind_cursor() {
     let block = rig.hub.routes().await.unwrap()[0].disabled.clone().unwrap();
     assert_eq!(block.reason, "정지");
     assert_eq!(done.state, TaskState::Failed);
-    assert!(!format!("{:?}", rig.events().await).contains("test-cookie"));
+    assert!(
+        !rig.events()
+            .await
+            .iter()
+            .any(|(_, text)| text.contains("test-cookie"))
+    );
     rig.hub
         .enable_route("muse", block.changed_ms, block.confirm)
         .await
@@ -98,7 +103,7 @@ fn gated_statuses_and_tls_fail_closed_without_exposing_urls() {
     for code in [401, 403, 423, 429, 451] {
         let err =
             refusal::response(code, b"http://example.invalid/?auth_token=reflected").unwrap_err();
-        assert!(!format!("{err:?}").contains("http://"));
+        assert!(!err.message.contains("http://"));
         assert!(matches!(
             ProviderError::from(err),
             ProviderError::Blocked { .. }

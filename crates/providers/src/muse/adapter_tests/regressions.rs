@@ -146,7 +146,7 @@ async fn normalized_secrets_never_reach_history_or_approval_fields() {
     let card = rig.hub.approvals(false).await.unwrap().remove(0);
     assert_eq!(card.question, masked);
     assert_eq!(card.options, [masked]);
-    assert!(!format!("{events:?}").contains("test-"));
+    assert!(!events.iter().any(|(_, text)| text.contains("test-")));
 }
 
 #[tokio::test]

@@ -6,7 +6,7 @@ use std::borrow::Cow;
 use crate::room::SYMBOLS;
 
 /// Text from a client or agent. Serialization preserves the original, never the display form.
-#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(transparent)]
 pub struct ExternalText(String);
 
@@ -177,6 +177,17 @@ pub fn is_invisible(ch: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_text_keeps_wire_bytes_but_hides_content_in_debug() {
+        let original = "marker\u{202e}한글\n\"";
+        let bytes = serde_json::to_vec(original).unwrap();
+        let text: ExternalText = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(text.raw(), original);
+        assert_eq!(serde_json::to_vec(&text).unwrap(), bytes);
+        assert_eq!(text.shown(), "marker\\u{202e}한글\n\"");
+        assert_eq!(format!("{text:?}"), "ExternalText(..)");
+    }
 
     #[test]
     fn sanitize_strips_controls_bidi_and_zero_width_but_keeps_newline_tab_and_unicode() {

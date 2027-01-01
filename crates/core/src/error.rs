@@ -10,8 +10,8 @@ pub enum Error {
     HistoryTooLarge,
     #[error("reply exceeds {limit} bytes", limit = crate::MAX_REPLY_BYTES)]
     ReplyTooLarge,
-    #[error("unknown agent `{0}`")]
-    UnknownProvider(String),
+    #[error("{}", unknown_agent(.0.shown().as_ref()))]
+    UnknownProvider(ExternalText),
     #[error("{}", disabled(agent, transport, &reason.shown()))]
     RouteDisabled {
         agent: String,
@@ -47,16 +47,16 @@ pub enum Error {
          without spaces; nothing was sent"
     )]
     InvalidIdempotencyKey,
-    #[error("task `{0}` not found")]
-    TaskNotFound(String),
-    #[error("room `{0}` not found")]
-    RoomNotFound(String),
+    #[error("{}", missing("task", .0.shown().as_ref()))]
+    TaskNotFound(ExternalText),
+    #[error("{}", missing("room", .0.shown().as_ref()))]
+    RoomNotFound(ExternalText),
     #[error("this room is archived; restore it first")]
     RoomArchived,
     #[error("this agent is not in the room; nothing was sent")]
     AgentNotInRoom,
-    #[error("the task `{0}` whose reply is passed on was not found; nothing was sent")]
-    SourceNotFound(String),
+    #[error("{}", missing_source(.0.shown().as_ref()))]
+    SourceNotFound(ExternalText),
     #[error("only the reply of a completed task can be passed on; nothing was sent")]
     SourceNotCompleted,
     #[error("a reply can be passed on only inside its own room; nothing was sent")]
@@ -82,8 +82,8 @@ pub enum Error {
         "replies are being passed on automatically in this room; stop that first; nothing was sent"
     )]
     RunActive,
-    #[error("run `{0}` not found")]
-    RunNotFound(String),
+    #[error("{}", missing("run", .0.shown().as_ref()))]
+    RunNotFound(ExternalText),
     #[error(
         "nunchi daemon is not running at {0} (start it with `nunchi daemon`; if you installed \
          the services, check them with `nunchi service status`)"
@@ -143,6 +143,18 @@ impl From<std::io::Error> for Error {
 const ROUTE_DISABLED_PREFIX: &str = "route disabled: ";
 const COMMIT_PREFIX: &str = "ledger commit outcome unknown: ";
 
+fn unknown_agent(name: &str) -> String {
+    format!("unknown agent `{name}`")
+}
+
+fn missing(kind: &str, id: &str) -> String {
+    format!("{kind} `{id}` not found")
+}
+
+fn missing_source(id: &str) -> String {
+    format!("the task `{id}` whose reply is passed on was not found; nothing was sent")
+}
+
 fn disabled(agent: &str, transport: &crate::model::Transport, reason: &str) -> String {
     format!(
         "{ROUTE_DISABLED_PREFIX}agent `{agent}` transport `{transport}` was turned off: {reason} \
@@ -154,6 +166,11 @@ impl Error {
     /// IPC and fenced responses carry original text, not the human-facing Display form.
     pub fn for_delivery(&self) -> ExternalText {
         match self {
+            Self::UnknownProvider(id) => unknown_agent(id.raw()).into(),
+            Self::TaskNotFound(id) => missing("task", id.raw()).into(),
+            Self::RoomNotFound(id) => missing("room", id.raw()).into(),
+            Self::SourceNotFound(id) => missing_source(id.raw()).into(),
+            Self::RunNotFound(id) => missing("run", id.raw()).into(),
             Self::RouteDisabled {
                 agent,
                 transport,
@@ -195,6 +212,25 @@ mod tests {
     use super::*;
     use crate::model::Transport;
     use crate::provider::ProviderError;
+
+    #[test]
+    fn rejected_identifiers_are_revealed_only_for_people() {
+        let id = "left\u{202e}right";
+        for error in [
+            Error::UnknownProvider(id.into()),
+            Error::TaskNotFound(id.into()),
+            Error::RoomNotFound(id.into()),
+            Error::SourceNotFound(id.into()),
+            Error::RunNotFound(id.into()),
+        ] {
+            let message = error.for_delivery();
+            assert!(message.raw().contains(id));
+            assert_eq!(
+                error.to_string(),
+                message.raw().replace(id, r"left\u{202e}right")
+            );
+        }
+    }
 
     #[test]
     fn provider_state_error_shows_its_cause_once() {

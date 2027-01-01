@@ -345,7 +345,7 @@ impl Hub {
     pub async fn task(&self, id: &str) -> Result<Task> {
         let id = id.to_owned();
         self.ledger
-            .blocking(move |ledger| ledger.task(&id)?.ok_or(Error::TaskNotFound(id)))
+            .blocking(move |ledger| ledger.task(&id)?.ok_or(Error::TaskNotFound(id.into())))
             .await
     }
 
@@ -576,7 +576,7 @@ impl Hub {
         self.providers
             .get(agent)
             .cloned()
-            .ok_or_else(|| Error::UnknownProvider(agent.to_owned()))
+            .ok_or_else(|| Error::UnknownProvider(agent.into()))
     }
 }
 

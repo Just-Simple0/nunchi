@@ -468,7 +468,11 @@ async fn messages_before_the_prompt_are_counted_but_never_stored() {
         progress.len() == 1 && progress[0].1.contains("비서 메시지 3건"),
         "{events:?}"
     );
-    assert!(!format!("{events:?} {held:?} {done:?}").contains("secret-"));
+    assert!(
+        !serde_json::to_string(&(events, held, done))
+            .unwrap()
+            .contains("secret-")
+    );
     for file in std::fs::read_dir(home.path()).unwrap() {
         let path = file.unwrap().path();
         let bytes = std::fs::read(&path).unwrap();
