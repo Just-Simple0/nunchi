@@ -103,7 +103,7 @@ fn gated_statuses_and_tls_fail_closed_without_exposing_urls() {
     for code in [401, 403, 423, 429, 451] {
         let err =
             refusal::response(code, b"http://example.invalid/?auth_token=reflected").unwrap_err();
-        assert!(!err.message.contains("http://"));
+        assert!(!format!("{err:?}").contains("http://"));
         assert!(matches!(
             ProviderError::from(err),
             ProviderError::Blocked { .. }
