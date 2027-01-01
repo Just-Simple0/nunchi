@@ -178,6 +178,10 @@ impl<'a> Service<'a> {
         }
     }
 
+    fn is_there(&self, job: &Job) -> anyhow::Result<bool> {
+        Ok(self.installed_plist(job)?.is_some() || self.host.loaded(&self.label(job))?)
+    }
+
     /// Jobs of this home that have a plist or are loaded. Configured agents are checked too, so
     /// a job whose plist was deleted by hand is still found.
     fn present(&self) -> anyhow::Result<BTreeSet<Job>> {
@@ -199,7 +203,7 @@ impl<'a> Service<'a> {
         }
         let mut present = BTreeSet::new();
         for job in candidates {
-            if self.installed_plist(&job)?.is_some() || self.host.loaded(&self.label(&job))? {
+            if self.is_there(&job)? {
                 present.insert(job);
             }
         }
@@ -268,9 +272,12 @@ impl<'a> Service<'a> {
             }
         }
         // The binary stays while anything of this home could still run it.
-        for job in self.present()? {
-            left.entry(self.label(&job))
-                .or_insert_with(|| "still there; left alone".into());
+        // Neither the config nor a plist may name a removed job any more.
+        for job in self.present()?.union(&held.jobs) {
+            if self.is_there(job)? {
+                left.entry(self.label(job))
+                    .or_insert_with(|| "still there; left alone".into());
+            }
         }
         let left: Vec<_> = left
             .iter()

@@ -291,6 +291,29 @@ fn job_that_comes_back_after_its_removal_keeps_the_binary() {
 }
 
 #[test]
+fn job_that_comes_back_after_leaving_the_config_is_still_seen() {
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    std::fs::write(rig.fake.home.join("config.toml"), "").unwrap();
+    let label = rig.service().label(&Job::Inbox("pickle".into()));
+    rig.fake.comes_back = Some(label.clone());
+    let err = uninstall(&rig.service()).unwrap_err().to_string();
+    assert_eq!(err.matches(&label).count(), 1, "{err}");
+    assert!(rig.service().binary().exists());
+}
+
+#[test]
+fn job_that_failed_to_stop_and_is_still_there_is_named_once() {
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    rig.fake.refuse_bootout = Some("inbox.pickle");
+    let label = rig.service().label(&Job::Inbox("pickle".into()));
+    let err = uninstall(&rig.service()).unwrap_err().to_string();
+    assert_eq!(err.matches(&label).count(), 1, "{err}");
+    assert!(err.contains("refused"), "{err}");
+}
+
+#[test]
 fn locked_home_refuses_install_and_uninstall() {
     let rig = Rig::new();
     rig.install(&["pickle"]).unwrap();
