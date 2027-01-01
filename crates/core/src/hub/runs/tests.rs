@@ -407,8 +407,11 @@ async fn a_stop_after_a_hand_over_is_stored_and_before_it_is_sent_lets_only_that
     assert_eq!((run.step, &run.task.id), (1, &second.id));
     assert_eq!(daemon.count().await, 2);
     let events = daemon.client.history(Default::default()).await.unwrap();
-    let marked = |event: &&crate::model::Event| event.task_id == second.id && event.automatic;
-    assert!(events.iter().any(|event| marked(&event)));
+    assert!(
+        events
+            .iter()
+            .any(|event| event.task_id == second.id && event.automatic)
+    );
 
     answer(&sink, "answer");
     daemon.client.wait(&second.id, LIMIT).await.unwrap();

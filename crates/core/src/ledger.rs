@@ -366,7 +366,11 @@ impl Ledger {
             sql.push_str(" AND t.room_id = ?");
             args.push(room_id.clone().into());
         }
-        for kind in &query.exclude_kinds {
+        let mut excluded = query.exclude_kinds.clone();
+        if query.search.is_some() && !query.include_details {
+            excluded.extend(EventKind::hidden_kinds());
+        }
+        for kind in excluded {
             sql.push_str(" AND e.kind <> ?");
             args.push(kind.as_str().to_owned().into());
         }
@@ -1068,19 +1072,19 @@ mod tests {
             ledger.record(&task.id, &approval).unwrap();
         }
         for term in ["987654", "98"] {
-            let query = |exclude_kinds| HistoryQuery {
+            let query = |include_details| HistoryQuery {
                 search: Some(term.into()),
                 limit: 2,
-                exclude_kinds,
+                include_details,
                 ..Default::default()
             };
-            let unfiltered = ledger.history(&query(Vec::new())).unwrap();
+            let unfiltered = ledger.history(&query(true)).unwrap();
+            assert_eq!(unfiltered.len(), 2);
             assert!(
                 unfiltered.iter().all(|e| e.kind == EventKind::Approval),
                 "{term}"
             );
-            let hidden = vec![EventKind::Approval, EventKind::ApprovalResolved];
-            let kept = ledger.history(&query(hidden)).unwrap();
+            let kept = ledger.history(&query(false)).unwrap();
             let texts: Vec<&str> = kept.iter().map(|e| e.text.raw()).collect();
             assert_eq!(
                 texts,

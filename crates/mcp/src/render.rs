@@ -5,8 +5,8 @@
 
 use std::fmt::Write;
 
-use nunchi_core::ipc::ApprovalPage;
-use nunchi_core::model::{AgentInfo, Delivery, Event, Task, TaskState};
+use nunchi_core::ipc::{ApprovalPage, HistoryEvent};
+use nunchi_core::model::{AgentInfo, Delivery, Task, TaskState};
 
 use crate::fence::Fence;
 
@@ -107,12 +107,10 @@ fn unfinished_note(state: TaskState) -> Option<&'static str> {
     }
 }
 
-const APPROVAL_DETAILS_HIDDEN: &str = "(approval details are shown only in the agent's app)";
-
 /// Shorter than a task's own fields, because one call can return a hundred events.
 const MAX_EVENT_CHARS: usize = 2_000;
 
-pub(crate) fn events(events: &[Event], fence: &Fence) -> String {
+pub(crate) fn events(events: &[HistoryEvent], fence: &Fence) -> String {
     if events.is_empty() {
         return "no events".into();
     }
@@ -120,18 +118,16 @@ pub(crate) fn events(events: &[Event], fence: &Fence) -> String {
     for event in events {
         let _ = writeln!(
             out,
-            "event {} task {} agent {} kind {} ts_ms {}\n{}",
+            "event {} task {} agent {} kind {} ts_ms {}",
             event.seq,
             event.task_id,
             event.agent,
             event.kind.as_str(),
-            event.ts_ms,
-            if event.kind.hides_text() {
-                APPROVAL_DETAILS_HIDDEN.to_owned()
-            } else {
-                fence.wrap_up_to(MAX_EVENT_CHARS, event.text.raw())
-            }
+            event.ts_ms
         );
+        if let Some(text) = &event.text {
+            let _ = writeln!(out, "{}", fence.wrap_up_to(MAX_EVENT_CHARS, text.raw()));
+        }
     }
     out
 }
@@ -151,7 +147,7 @@ pub(crate) fn approvals(page: &ApprovalPage) -> String {
             approval.agent,
             approval.kind.as_str(),
             approval.state.as_str(),
-            approval.options.len(),
+            approval.option_count,
             approval.created_ms,
             approval.updated_ms
         );
@@ -165,8 +161,7 @@ pub(crate) fn approvals(page: &ApprovalPage) -> String {
         );
     }
     out.push_str(
-        "A human must answer these in the agent's own app, the only place their details are \
-         shown; nunchi's MCP tools cannot answer them.",
+        "A human must answer these in the agent's own app; nunchi's MCP tools cannot answer them.",
     );
     out
 }

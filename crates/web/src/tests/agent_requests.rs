@@ -264,7 +264,10 @@ async fn an_old_daemon_only_blocks_the_requests_view() {
             "agents" => "{\"v\":3,\"body\":{\"type\":\"agents\",\"data\":[]}}\n",
             "routes" => "{\"v\":3,\"body\":{\"type\":\"routes\",\"data\":[]}}\n",
             "rooms" => "{\"v\":3,\"body\":{\"type\":\"rooms\",\"data\":{\"rooms\":[]}}}\n",
-            "approvals" => "{\"v\":3,\"body\":{\"type\":\"approvals\",\"data\":[]}}\n",
+            "approvals" if body["body"]["include_details"] == true => {
+                "{\"v\":3,\"body\":{\"type\":\"approvals\",\"data\":[]}}\n"
+            }
+            "approvals" => "{\"v\":3,\"body\":{\"type\":\"approval_summaries\",\"data\":[]}}\n",
             "history" => "{\"v\":3,\"body\":{\"type\":\"history\",\"data\":[]}}\n",
             "tasks" => "{\"v\":3,\"body\":{\"type\":\"tasks\",\"data\":{\"tasks\":[]}}}\n",
             "agent_requests" => {

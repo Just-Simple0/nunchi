@@ -62,6 +62,7 @@ echo "audit exit $?"
    - **`nunchi service`:** `"$ref" service install <비서들>`을 실행해. 설치된 비서를 모두 적어. 종료 코드가 0인지 봐. 0이 아니면 해시가 같아도 옛 프로세스가 돌고 있을 수 있어.
    - **터미널:** 공개한 경로가 있으면 `tailscale funnel status`를 적어 두고 사람이 먼저 닫아. 데몬과 모든 serve를 끄고, 각 터미널에서 `ref`에 넣은 절대 경로로 모두 다시 띄워(`<ref의 경로> daemon`, `<ref의 경로> inbox serve <비서>`, Dots는 `<ref의 경로> dots serve`). 닫은 경로는 8번까지 통과한 뒤에 사람이 다시 열어.
 5. 데몬과 CLI는 같은 빌드로 맞춰. IPC 프로토콜 번호가 다르면 모든 요청을 거절해. 번호가 같아도 옛 데몬은 새로 생긴 요청이나 필드를 거절할 수 있고, 나머지는 동작해서 빌드가 다른 걸 모르고 지나칠 수 있어. 그러니 7번의 해시로 확인해.
+   - 0.3.3의 `history`와 `approvals`는 `include_details`가 `false`여도 보내. 0.3.2 데몬은 이 필드를 거절해서 새 클라이언트가 데몬을 다시 켜라고 알려 줘. 반대로 0.3.2 클라이언트는 새 데몬의 승인 요약이나 본문 없는 승인 기록을 읽지 못해. 이때는 CLI와 실행 중인 `web`, `mcp`도 데몬과 같은 빌드로 바꿔.
 6. 모든 프로세스가 응답하는지 봐.
    - **`nunchi service`:** `"$home/bin/nunchi" service status`의 종료 코드가 0이고, 데몬과 설치한 비서가 빠짐없이 나오고, 모두 `answering=true`여야 해.
    - **터미널:** `service status`는 터미널에서 띄운 프로세스를 보지 않아. 설치한 서비스가 없으면 종료 코드 0으로 끝나지만 확인해 주는 건 없어. 대신 `"$ref" agents`에 비서가 나오는지 보고, serve마다 `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/v1/ping`을 불러 봐(Duet은 `http://127.0.0.1:8788/duet/mcp`). 토큰 없이 불렀으니 `401`이면 응답하는 거야. Dots는 `"$ref" dots subscriptions`가 오류 없이 끝나야 해.

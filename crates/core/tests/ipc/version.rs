@@ -162,8 +162,8 @@ async fn an_unset_query_field_is_left_out_of_the_request() {
     assert_eq!(
         lines,
         [
-            "{\"v\":3,\"body\":{\"op\":\"approvals\",\"all\":true}}\n",
-            "{\"v\":3,\"body\":{\"op\":\"history\",\"agent\":null,\"search\":null,\"limit\":20}}\n",
+            "{\"v\":3,\"body\":{\"op\":\"approvals\",\"all\":true,\"include_details\":false}}\n",
+            "{\"v\":3,\"body\":{\"op\":\"history\",\"agent\":null,\"search\":null,\"limit\":20,\"include_details\":false}}\n",
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\"}}\n",
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\",\"idempotency_key\":\"k\"}}\n",
             "{\"v\":3,\"body\":{\"op\":\"ask\",\"agent\":\"a\",\"prompt\":\"x\",\"room_id\":\"r\"}}\n",

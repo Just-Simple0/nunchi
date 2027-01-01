@@ -1,6 +1,8 @@
 //! Daemon IPC: one newline-delimited JSON request and one reply per Unix-socket connection.
 
+mod approvals;
 mod offline;
+pub use approvals::{ApprovalPage, ApprovalSummary};
 
 use crate::text::ExternalText;
 use offline::{HomeLock, daemon_lock};
@@ -23,8 +25,8 @@ use crate::hub::Hub;
 use crate::inbox::{Action, Outcome};
 use crate::ledger::overview::TaskOverview;
 use crate::model::{
-    AgentInfo, Approval, ApprovalQuery, ApprovalState, AskOptions, Event, HistoryQuery, Route,
-    Submission, Task, TaskPage, TaskQuery,
+    AgentInfo, Approval, ApprovalQuery, AskOptions, Event, HistoryQuery, Route, Submission, Task,
+    TaskPage, TaskQuery,
 };
 use crate::request::{AgentRequests, Decision, DecisionOutcome, RequestQuery};
 use crate::room::{NewRoom, Room, RoomChange, RoomPage, RoomQuery};
@@ -125,7 +127,7 @@ pub enum Reply {
     Task(Task),
     /// The task an `Ask` with an already used idempotency key returns; that request sent nothing.
     Existing(Task),
-    History(Vec<Event>),
+    History(Vec<HistoryEvent>),
     Tasks(TaskPage),
     TaskOverview(TaskOverview),
     AgentRequests(AgentRequests),
@@ -135,6 +137,7 @@ pub enum Reply {
     Room(Room),
     Inbox(Outcome),
     Approvals(Vec<Approval>),
+    ApprovalSummaries(Vec<ApprovalSummary>),
     Routes(Vec<Route>),
     Route(Route),
     Error(ExternalText),
@@ -156,6 +159,7 @@ impl Reply {
             Self::Room(_) => "room",
             Self::Inbox(_) => "inbox",
             Self::Approvals(_) => "approvals",
+            Self::ApprovalSummaries(_) => "approval_summaries",
             Self::Routes(_) => "routes",
             Self::Route(_) => "route",
             Self::Error(_) => "error",
@@ -163,12 +167,8 @@ impl Reply {
     }
 }
 
-pub struct ApprovalPage {
-    /// Pending ones first, the newest of each first.
-    pub list: Vec<Approval>,
-    /// Some were left out: pending ones are kept first, then the newest.
-    pub partial: bool,
-}
+/// Hidden events have no text unless the request explicitly included details.
+pub type HistoryEvent = Event<Option<ExternalText>>;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -340,6 +340,7 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
             | Reply::Inbox(_)
             | Reply::Agents(_)
             | Reply::Approvals(_)
+            | Reply::ApprovalSummaries(_)
             | Reply::Routes(_)
             | Reply::Route(_)
             | Reply::Error(_) => Error::ReplyTooLarge.to_string(),
@@ -393,7 +394,17 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             let timeout = Duration::from_millis(timeout_ms).min(MAX_WAIT);
             hub.wait(&task_id, timeout).await.map(Reply::Task)
         }
-        Request::History(query) => hub.history(&query).await.map(Reply::History),
+        Request::History(query) => hub.history(&query).await.map(|events| {
+            Reply::History(
+                events
+                    .into_iter()
+                    .map(|event| {
+                        let show = query.include_details || !event.kind.hides_text();
+                        event.map_text(|text| show.then_some(text))
+                    })
+                    .collect(),
+            )
+        }),
         Request::Tasks(query) => hub.tasks(query).await.map(Reply::Tasks),
         Request::TaskOverview {} => hub.task_overview().await.map(Reply::TaskOverview),
         Request::AgentRequests(query) => hub.agent_requests(query).await.map(Reply::AgentRequests),
@@ -412,7 +423,16 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             .await
             .map(Reply::Room),
         Request::Inbox { agent, action } => hub.inbox(agent, action).await.map(Reply::Inbox),
-        Request::Approvals(query) => hub.approvals_matching(query).await.map(Reply::Approvals),
+        Request::Approvals(query) => {
+            let details = query.include_details;
+            hub.approvals_matching(query).await.map(|rows| {
+                if details {
+                    Reply::Approvals(rows)
+                } else {
+                    Reply::ApprovalSummaries(rows.into_iter().map(ApprovalSummary::from).collect())
+                }
+            })
+        }
         Request::Routes {} => hub.routes().await.map(Reply::Routes),
         Request::DisableRoute { agent, reason } => {
             hub.disable_route(agent, reason).await.map(Reply::Route)
@@ -552,8 +572,16 @@ impl Client {
         }
     }
 
-    pub async fn history(&self, query: HistoryQuery) -> Result<Vec<Event>> {
+    pub async fn history(&self, query: HistoryQuery) -> Result<Vec<HistoryEvent>> {
+        let details = query.include_details;
         match self.call(&Request::History(query)).await? {
+            Reply::History(events)
+                if events
+                    .iter()
+                    .any(|event| event.text.is_some() != (details || !event.kind.hides_text())) =>
+            {
+                Err(Error::DaemonOutdated)
+            }
             Reply::History(events) => Ok(events),
             other => Err(unexpected(&other)),
         }
@@ -592,56 +620,6 @@ impl Client {
     pub async fn stop_run(&self, run_id: &str) -> Result<Room> {
         let run_id = run_id.to_owned();
         self.room_reply(&Request::StopRun { run_id }).await
-    }
-
-    pub async fn approvals(&self, all: bool) -> Result<Vec<Approval>> {
-        self.approvals_matching(ApprovalQuery {
-            all,
-            ..Default::default()
-        })
-        .await
-    }
-
-    /// At most `shown` approvals. Every approval ever asked for is kept, so a page of them is
-    /// asked for again with fewer when very long ones do not fit in one reply.
-    pub async fn approval_page(
-        &self,
-        all: bool,
-        task_id: Option<&str>,
-        mut shown: u32,
-    ) -> Result<ApprovalPage> {
-        let too_large = Error::ReplyTooLarge.to_string();
-        // One more than is shown tells whether any were left out.
-        let mut asked = shown + 1;
-        loop {
-            let query = ApprovalQuery {
-                all,
-                task_id: task_id.map(str::to_owned),
-                limit: Some(asked),
-            };
-            match self.approvals_matching(query).await {
-                Err(Error::Remote(message)) if message == too_large && asked > 1 => {
-                    // Two very long ones may not fit where one does; then there are more.
-                    shown = (shown / 2).max(1);
-                    asked = if asked > 2 { shown + 1 } else { 1 };
-                }
-                result => {
-                    let mut list = result?;
-                    list.reverse();
-                    list.sort_by_key(|approval| approval.state != ApprovalState::Pending);
-                    let partial = list.len() > shown as usize || asked == shown;
-                    list.truncate(shown as usize);
-                    return Ok(ApprovalPage { list, partial });
-                }
-            }
-        }
-    }
-
-    pub async fn approvals_matching(&self, query: ApprovalQuery) -> Result<Vec<Approval>> {
-        match self.call(&Request::Approvals(query)).await? {
-            Reply::Approvals(approvals) => Ok(approvals),
-            other => Err(unexpected(&other)),
-        }
     }
 
     pub async fn routes(&self) -> Result<Vec<Route>> {

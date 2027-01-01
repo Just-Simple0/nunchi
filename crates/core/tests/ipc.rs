@@ -17,6 +17,8 @@ use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
+#[path = "ipc/details.rs"]
+mod details;
 #[path = "ipc/version.rs"]
 mod version;
 
@@ -40,7 +42,7 @@ async fn exercise(server: Server, ledger: Ledger, scenario: impl Future<Output =
     .expect("IPC scenario timed out");
 }
 
-async fn request_error(socket: &Path, request: &str) -> String {
+async fn request_json(socket: &Path, request: &str) -> serde_json::Value {
     let mut stream = UnixStream::connect(socket).await.unwrap();
     stream
         .write_all(format!("{request}\n").as_bytes())
@@ -49,7 +51,11 @@ async fn request_error(socket: &Path, request: &str) -> String {
     let mut reply = String::new();
     BufReader::new(stream).read_line(&mut reply).await.unwrap();
     assert!(reply.ends_with('\n'));
-    let json: serde_json::Value = serde_json::from_str(&reply).unwrap();
+    serde_json::from_str(&reply).unwrap()
+}
+
+async fn request_error(socket: &Path, request: &str) -> String {
+    let json = request_json(socket, request).await;
     assert_eq!(json["body"]["type"], "error");
     json["body"]["data"].as_str().unwrap().to_owned()
 }
@@ -232,7 +238,10 @@ async fn client_round_trip_and_exclusive_socket_lifetime() {
                     limit: 10,
                     ..Default::default()
                 })
-                .unwrap(),
+                .unwrap()
+                .into_iter()
+                .map(|event| event.map_text(Some))
+                .collect::<Vec<_>>(),
             events
         );
     })

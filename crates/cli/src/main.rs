@@ -20,7 +20,7 @@ use nunchi_core::config::Config;
 use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, MAX_WAIT, STOP_LIMIT, Server};
 use nunchi_core::ledger::Ledger;
-use nunchi_core::model::{EventKind, HistoryQuery, Task, TaskState};
+use nunchi_core::model::{HistoryQuery, Task, TaskState};
 use nunchi_core::text::reveal;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
@@ -328,16 +328,10 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
             limit,
         } => {
             let filtered = agent.is_some() || search.is_some();
-            // A match or a limit would tell what a hidden text says, so a search skips them.
-            let exclude_kinds = match search {
-                Some(_) => EventKind::hidden_kinds(),
-                None => Vec::new(),
-            };
             let events = client
                 .history(HistoryQuery {
                     agent,
                     search,
-                    exclude_kinds,
                     limit,
                     ..Default::default()
                 })
@@ -353,10 +347,9 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                 );
             }
             for event in events {
-                let text = if event.kind.hides_text() {
-                    "(approval details: see the agent's app or nunchi web)".into()
-                } else {
-                    terminal_text(event.text.raw())
+                let text = match event.text {
+                    Some(text) => terminal_text(text.raw()),
+                    None => "(approval details: see the agent's app or nunchi web)".into(),
                 };
                 println!(
                     "{}\t{}\t{}\t{}\t{}",
@@ -390,7 +383,7 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                     terminal_text(&approval.task_id),
                     approval.kind.as_str(),
                     approval.state.as_str(),
-                    approval.options.len()
+                    approval.option_count
                 );
             }
             if terminal && listed {

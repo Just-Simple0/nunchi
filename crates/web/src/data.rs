@@ -4,7 +4,7 @@ use nunchi_core::Error;
 use nunchi_core::inbox::{Action, Outcome};
 use nunchi_core::ipc::{ApprovalPage, Client};
 use nunchi_core::model::{
-    AgentInfo, Event, HistoryQuery, Task, TaskPage, TaskQuery, TaskState, Transport,
+    AgentInfo, Approval, Event, HistoryQuery, Task, TaskPage, TaskQuery, TaskState, Transport,
 };
 use nunchi_core::room::{Room, RoomPage, RoomQuery};
 use nunchi_core::text::ExternalText;
@@ -58,7 +58,16 @@ pub(crate) async fn history(
             Err(Error::Remote(message)) if message == too_large && query.limit > 1 => {
                 query.limit /= 2;
             }
-            result => return Ok(result?),
+            // Chat and search omit approval rows; the task timeline requests their text.
+            result => {
+                return result?
+                    .into_iter()
+                    .map(|mut event| {
+                        let text = event.text.take().ok_or(Unavailable::Outdated)?;
+                        Ok(event.map_text(|_| text))
+                    })
+                    .collect();
+            }
         }
     }
 }
@@ -66,12 +75,16 @@ pub(crate) async fn history(
 /// Approvals shown at once.
 const MAX_APPROVALS: u32 = 200;
 
+pub(crate) async fn pending(client: &Client) -> Result<ApprovalPage, Unavailable> {
+    Ok(client.approval_page(false, MAX_APPROVALS).await?)
+}
+
 pub(crate) async fn approvals(
     client: &Client,
     all: bool,
     task_id: Option<&str>,
-) -> Result<ApprovalPage, Unavailable> {
-    Ok(client.approval_page(all, task_id, MAX_APPROVALS).await?)
+) -> Result<ApprovalPage<Approval>, Unavailable> {
+    Ok(client.approval_details(all, task_id, MAX_APPROVALS).await?)
 }
 
 pub(crate) async fn rooms(client: &Client, query: RoomQuery) -> Result<RoomPage, Unavailable> {

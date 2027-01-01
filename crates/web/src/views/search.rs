@@ -31,7 +31,6 @@ async fn results(lang: Lang, app: &App, search: &str) -> Result<Html, Unavailabl
         HistoryQuery {
             search: Some(search.to_owned()),
             limit: 100,
-            exclude_kinds: EventKind::hidden_kinds(),
             ..Default::default()
         },
     )

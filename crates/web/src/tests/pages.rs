@@ -506,6 +506,50 @@ async fn real_answer(daemon: &Daemon, request: &str) -> String {
 }
 
 #[tokio::test]
+async fn only_the_inbox_and_task_ask_for_approval_details() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("previous.sock");
+    let daemon = Daemon::start().await;
+    let task = real_answer(
+        &daemon,
+        r#"{"op":"ask","agent":"helper","prompt":"before"}"#,
+    )
+    .await;
+    let (send, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    super::harness::responding(&socket, move |line| {
+        let request: serde_json::Value = serde_json::from_str(line).unwrap();
+        let body = &request["body"];
+        let op = body["op"].as_str().unwrap();
+        let response = match op {
+            "approvals" | "history" => {
+                send.send(body["include_details"].clone()).unwrap();
+                r#"{"type":"error","data":"malformed request: unknown field `include_details`, expected one of `all`, `task_id`, `limit`"}"#.to_owned()
+            }
+            "status" => task.clone(),
+            "rooms" => r#"{"type":"rooms","data":{"rooms":[]}}"#.to_owned(),
+            _ => serde_json::json!({"type": op, "data": []}).to_string(),
+        };
+        Some(format!("{{\"v\":3,\"body\":{response}}}\n"))
+    });
+    let web = Web::start(socket).await;
+    web.log_in().await;
+    for (path, details) in [
+        ("/part/nav?at=chat", false),
+        ("/part/chat", false),
+        ("/part/search?q=private", false),
+        ("/part/approvals", true),
+        ("/part/task?id=any", true),
+    ] {
+        let page = web.page(path).await;
+        assert_eq!(seen.try_recv().unwrap(), details, "{path}");
+        if details {
+            assert!(page.contains("데몬이 이전 버전"), "{path}");
+            assert!(!page.contains("class=\"approval\""));
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_older_daemon_is_reported_not_crashed_on() {
     let daemon = Daemon::start().await;
     let unknown_request = real_answer(&daemon, r#"{"op":"from_the_future"}"#).await;
