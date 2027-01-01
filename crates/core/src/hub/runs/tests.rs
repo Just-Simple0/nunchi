@@ -26,7 +26,7 @@ use crate::room::{NewRoom, RoomChange, RoomQuery};
 use crate::run::{Run, StartRun};
 
 mod commit;
-mod logs;
+pub(in crate::hub) mod logs;
 mod recovery;
 mod rollback;
 use logs::Logs;

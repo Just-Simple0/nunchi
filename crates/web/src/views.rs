@@ -24,6 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use maud::{DOCTYPE, Html, html};
 use nunchi_core::model::{ApprovalKind, TaskState, Transport};
+use nunchi_core::text::reveal;
 use serde::Deserialize;
 
 use crate::data::Unavailable;
@@ -276,13 +277,13 @@ fn transport_label(lang: Lang, transport: Transport) -> &'static str {
     }
 }
 
-/// Text the daemon or an agent wrote, under a label that says so. It is shown as it is:
-/// an agent can write it, so nothing is read from it or translated.
+/// Text the daemon or an agent wrote, under a label that says so. It is shown as it is, but for
+/// what cannot be seen: an agent can write it, so nothing is read from it or translated.
 fn recorded(label: &str, text: &str) -> Html {
     html! {
         div class="recorded" {
             span class="label" { (label) }
-            div class="text" { (text) }
+            div class="text" { (reveal(text)) }
         }
     }
 }

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use axum::extract::{Query, State};
 use axum::response::Response;
 use maud::{Html, html};
-use nunchi_core::model::{EventKind, HistoryQuery};
+use nunchi_core::model::{EventKind, HIDDEN_KINDS, HistoryQuery};
+use nunchi_core::text::reveal;
 use serde::Deserialize;
 
 use super::layout::{Section, shell};
@@ -30,7 +31,7 @@ async fn results(lang: Lang, app: &App, search: &str) -> Result<Html, Unavailabl
         HistoryQuery {
             search: Some(search.to_owned()),
             limit: 100,
-            exclude_kinds: vec![EventKind::Approval, EventKind::ApprovalResolved],
+            exclude_kinds: HIDDEN_KINDS.to_vec(),
             ..Default::default()
         },
     )
@@ -59,7 +60,7 @@ async fn results(lang: Lang, app: &App, search: &str) -> Result<Html, Unavailabl
                         EventKind::Failed => (failure(lang, &excerpt(&event.text, search))),
                         // The recorded text of a lost lease is the hub's own note.
                         EventKind::LeaseExpired => div class="text" { (lang.t("답이 없어서 다시 대기했어.", "No response. The task was queued again.")) },
-                        _ => div class="text" { (excerpt(&event.text, search)) },
+                        _ => div class="text" { (reveal(&excerpt(&event.text, search))) },
                     }
                 }
             }

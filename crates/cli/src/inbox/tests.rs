@@ -9,6 +9,7 @@ use nunchi_providers::keychain::MemoryStore;
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+mod claims;
 mod connections;
 mod limits;
 pub(super) mod logs;

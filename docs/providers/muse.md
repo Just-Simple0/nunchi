@@ -121,7 +121,7 @@ oheasy `skills/oheasy/references/protocol.md`에는 Pickle만 나와. Muse 프�
   - 작업이 진행 중일 때 새로 생긴 승인은 그 작업의 승인으로 기록해.
   - 실계정으로 8절을 확인할 때까지 기존의 ‘열린 승인이 있어도 전송’ 규칙을 대체해.
     보내기 전에 만료되지 않은 pending 승인이 있으면 그 작업에 승인 카드를 기록하고, 전송 없이 `pending approval: answer it in the Muse app`으로 실패해.
-    작업이 끝나면 원장에서는 `closed`로 바뀌어 `nunchi approvals --all`로 볼 수 있어. Muse 앱에서는 직접 답해야 해.
+    작업이 끝나면 원장에서는 `closed`로 바뀌어 `nunchi approvals --all`에서 상태를 볼 수 있어(내용은 나오지 않아). Muse 앱에서는 직접 답해야 해.
 - 승인이 열려 있는 동안은 `max_wait`을 세지 않고, 승인 TTL(`card_ttl_secs`, 기본 6시간)이 지나면 실패로 끝내(Pickle과 같음).
 
 ## 6. 실패 신호와 kill switch

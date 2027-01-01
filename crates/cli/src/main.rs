@@ -20,8 +20,8 @@ use nunchi_core::config::Config;
 use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, MAX_WAIT, STOP_LIMIT, Server};
 use nunchi_core::ledger::Ledger;
-use nunchi_core::model::{HistoryQuery, Task, TaskState};
-use nunchi_core::text::is_invisible;
+use nunchi_core::model::{HIDDEN_KINDS, HistoryQuery, Task, TaskState};
+use nunchi_core::text::reveal;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
 
@@ -79,7 +79,7 @@ enum Command {
         /// Only the events of this agent
         #[arg(long)]
         agent: Option<String>,
-        /// Only the events whose text contains this
+        /// Only the events whose text contains this; approval events are not searched
         #[arg(long)]
         search: Option<String>,
         /// Show at most this many events, 1 to 1000
@@ -88,7 +88,8 @@ enum Command {
     },
     /// List the agents the daemon can reach
     Agents,
-    /// List approvals agents are waiting on; answer them in the agent's own app
+    /// List approvals agents are waiting on, without their details; read and answer them in the
+    /// agent's own app
     Approvals {
         /// Include answered, expired, superseded and closed approvals
         #[arg(long)]
@@ -327,10 +328,16 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
             limit,
         } => {
             let filtered = agent.is_some() || search.is_some();
+            // A match or a limit would tell what a hidden text says, so a search skips them.
+            let exclude_kinds = match search {
+                Some(_) => HIDDEN_KINDS.to_vec(),
+                None => Vec::new(),
+            };
             let events = client
                 .history(HistoryQuery {
                     agent,
                     search,
+                    exclude_kinds,
                     limit,
                     ..Default::default()
                 })
@@ -346,13 +353,18 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                 );
             }
             for event in events {
+                let text = if HIDDEN_KINDS.contains(&event.kind) {
+                    "(approval details: see the agent's app or nunchi web)".into()
+                } else {
+                    terminal_text(&event.text)
+                };
                 println!(
                     "{}\t{}\t{}\t{}\t{}",
                     event.seq,
                     terminal_text(&event.agent),
                     terminal_text(&event.task_id),
                     event.kind.as_str(),
-                    terminal_text(&event.text)
+                    text
                 );
             }
             Ok(())
@@ -369,6 +381,7 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                     }
                 );
             }
+            let listed = !approvals.is_empty();
             for approval in approvals {
                 println!(
                     "{}\t{}\t{}\t{}\t{}\t{}",
@@ -377,11 +390,13 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                     terminal_text(&approval.task_id),
                     approval.kind.as_str(),
                     approval.state.as_str(),
-                    terminal_text(&approval.question)
+                    approval.options.len()
                 );
-                for option in &approval.options {
-                    println!("  - {}", terminal_text(option));
-                }
+            }
+            if terminal && listed {
+                eprintln!(
+                    "read and answer it in the agent's own app; `nunchi web` shows the question"
+                );
             }
             Ok(())
         }
@@ -587,23 +602,13 @@ fn task_text(task: &Task, terminal: bool) -> String {
     output
 }
 
-/// Each line of `text`, escaped and indented. Also shown as escapes: Unicode's line and
-/// paragraph separators, where a terminal may break a line, and invisible characters, whose
-/// direction marks can move the indent or reorder the line.
+/// Each line of `text`, escaped and indented.
 fn indented(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     for line in text.lines() {
         let start = output.len();
         output.push_str("  ");
-        for ch in terminal_text(line).chars() {
-            // U+200C and U+200D stay: emoji and some scripts need them, and they do not reorder.
-            let hidden = is_invisible(ch) && !matches!(ch, '\u{200c}' | '\u{200d}');
-            if hidden || matches!(ch, '\u{2028}' | '\u{2029}') {
-                output.extend(ch.escape_unicode());
-            } else {
-                output.push(ch);
-            }
-        }
+        output.push_str(&terminal_text(line));
         // A terminal that takes the direction from the first strong character would move the
         // indent of a right-to-left line to the right; a leading left-to-right mark prevents it.
         if output[start..].chars().any(is_right_to_left) {
@@ -647,10 +652,11 @@ fn next_step(task: &Task) -> Option<String> {
 }
 
 /// Escapes control characters, line breaks and tabs included: agent text is untrusted and
-/// must not forge table rows or columns in the tab-separated output.
+/// must not forge table rows or columns in the tab-separated output. What [`reveal`] writes out
+/// is escaped too.
 fn terminal_text(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
-    for ch in text.chars() {
+    for ch in reveal(text).chars() {
         if ch.is_control() {
             output.extend(ch.escape_default());
         } else {
@@ -905,5 +911,18 @@ mod tests {
             "테스트\\u{1b}[34m파랑\\u{1b}[0m\\r\\u{7}\\u{7f}\\u{9b}\\n\\t🌊"
         );
         assert!(!terminal_text("답\nt-1\tpickle\tcompleted").contains(['\n', '\t']));
+        // What cannot be seen or turns the text around is shown; letters and emoji stay.
+        assert_eq!(
+            terminal_text("a\u{202e}b\u{2066}\u{200b}\u{feff}\u{2028}\u{2029}c"),
+            "a\\u{202e}b\\u{2066}\\u{200b}\\u{feff}\\u{2028}\\u{2029}c"
+        );
+        let kept = "한글 👩\u{200d}❤\u{fe0f}\u{200c} שלום مرحبا";
+        assert_eq!(terminal_text(kept), kept);
+        let selected = "❤\u{fe0e} 漢\u{e0100} ᠠ\u{180b} 🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+        assert_eq!(terminal_text(selected), selected);
+        assert_eq!(
+            terminal_text("a\u{fe0e}가\u{e0100}b\u{180b}c\u{e0067}"),
+            "a\\u{fe0e}가\\u{e0100}b\\u{180b}c\\u{e0067}"
+        );
     }
 }

@@ -180,6 +180,35 @@ async fn confirm_and_decline_first_commit_wins_in_both_orders() {
 }
 
 #[tokio::test]
+async fn memory_block_refuses_pickup_when_the_ledger_cannot_store_the_block() {
+    let rig = Rig::new().await;
+    let id = rig.hub.submit("a", "work").await.unwrap().id;
+    rig.db
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON routes BEGIN SELECT RAISE(ABORT,'full'); END",
+        )
+        .unwrap();
+    let block = rig
+        .hub
+        .disable_route("a".into(), "blocked".into())
+        .await
+        .unwrap()
+        .disabled
+        .unwrap();
+    let claim = || rig.hub.inbox("a".into(), Action::Claim(id.clone()));
+    assert!(matches!(claim().await.unwrap(), Outcome::RouteOff));
+    assert_eq!(rig.hub.task(&id).await.unwrap().state, TaskState::Submitted);
+    rig.hub
+        .enable_route("a", block.changed_ms, block.confirm)
+        .await
+        .unwrap();
+    assert!(matches!(
+        claim().await.unwrap(),
+        Outcome::Claimed { claims: 1, .. }
+    ));
+}
+
+#[tokio::test]
 async fn memory_and_stored_blocks_precede_preview_and_allow_later_delivery() {
     for memory in [false, true] {
         let rig = Rig::new().await;

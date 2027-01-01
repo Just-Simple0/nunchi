@@ -63,19 +63,31 @@ pub(super) async fn task(State(inbox): State<Arc<Inbox>>, Path(id): Path<String>
 pub(super) async fn claim(
     State(inbox): State<Arc<Inbox>>,
     Path(id): Path<String>,
-    Json(body): Json<serde_json::Value>,
+    body: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> Response {
-    if body != json!({}) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    inbox.dispatch(Action::Claim(id)).await
+    let status = match body {
+        Ok(Json(body)) if body == json!({}) => return inbox.dispatch(Action::Claim(id)).await,
+        Ok(_) => StatusCode::BAD_REQUEST,
+        Err(rejection) => rejection.status(),
+    };
+    (status, Json(json!({"error":"invalid claim body"}))).into_response()
 }
 pub(super) async fn reply(
     State(inbox): State<Arc<Inbox>>,
     Path(id): Path<String>,
     headers: HeaderMap,
-    Json(Object(answer)): Json<Object<Answer>>,
+    body: Result<Json<Object<Answer>>, JsonRejection>,
 ) -> Response {
+    let answer = match body {
+        Ok(Json(Object(answer))) => answer,
+        Err(rejection) => {
+            return (
+                rejection.status(),
+                Json(json!({"error":"invalid reply body"})),
+            )
+                .into_response();
+        }
+    };
     let lease = single(&headers, HeaderName::from_static(LEASE));
     if headers.contains_key(LEASE) && !lease.is_some_and(|v| v.len() == 36) {
         return StatusCode::CONFLICT.into_response();
@@ -132,6 +144,10 @@ impl Inbox {
     }
 }
 
+fn conflict(reason: &str) -> Response {
+    (StatusCode::CONFLICT, Json(json!({"error":reason}))).into_response()
+}
+
 fn response(outcome: Outcome, approval: &str) -> Response {
     match outcome {
         Outcome::Request(_) => (
@@ -174,9 +190,9 @@ fn response(outcome: Outcome, approval: &str) -> Response {
         Outcome::Replied { state, replayed } => {
             Json(json!({"state":state,"replayed":replayed})).into_response()
         }
-        Outcome::KeyReused => {
-            (StatusCode::CONFLICT, Json(json!({"error":KEY_REUSED}))).into_response()
-        }
+        Outcome::KeyReused => conflict(KEY_REUSED),
+        Outcome::ProgressLimit => conflict(PROGRESS_LIMIT),
+        Outcome::RouteOff => conflict(ROUTE_OFF),
         Outcome::Missing => StatusCode::NOT_FOUND.into_response(),
         Outcome::Conflict => StatusCode::CONFLICT.into_response(),
         Outcome::TooLarge => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
