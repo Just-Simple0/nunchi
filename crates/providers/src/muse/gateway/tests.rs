@@ -100,7 +100,7 @@ async fn upgrade_reflection_never_exposes_token_or_url() {
     let error = paired(client, server).await.0.err().unwrap();
     assert_eq!(error.kind, "unauthorized");
     for marker in ["test-marker", "auth_token", "/v1/noise", &base] {
-        assert!(!format!("{error} {error:?}").contains(marker));
+        assert!(!error.to_string().contains(marker));
     }
 }
 

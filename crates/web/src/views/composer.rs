@@ -389,7 +389,7 @@ pub(crate) fn send_again(
                             @for agent in &run.order { input type="hidden" name="path" value=(agent); }
                             input type="hidden" name="hand_overs" value=(run.hand_overs);
                         }
-                        input type="hidden" name="prompt" value=(input.text);
+                        input type="hidden" name="prompt" value=(input.text.raw());
                         button type="submit" { (label) }
                     }
                     (back)

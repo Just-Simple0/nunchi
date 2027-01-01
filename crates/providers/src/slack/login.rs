@@ -83,7 +83,8 @@ pub async fn login(args: &[String], home: &Path) -> Result<(), LoginError> {
     let identity = save(&agents, &token, Arc::new(Keychain), home).await?;
     println!(
         "logged in to Slack workspace {:?} as {:?}; bot token saved in the macOS keychain",
-        identity.team, identity.user
+        identity.team.shown(),
+        identity.user.shown()
     );
     println!(
         "every agent with transport = \"slack\" uses it; other transports keep their own logins \

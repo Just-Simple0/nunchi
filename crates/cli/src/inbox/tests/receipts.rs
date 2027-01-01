@@ -248,7 +248,7 @@ async fn a_rest_reply_that_is_not_an_object_records_nothing() {
             let read: Value = read.json().await.unwrap();
             let history = hub.history(&HistoryQuery::default()).await.unwrap();
             let saved = hub.task(&task.id).await.unwrap();
-            (read, format!("{history:?} {saved:?}"))
+            (read, history, saved)
         };
         let before = recorded().await;
         let documented = json!({"text":"ok","final":true,"idempotency_key":"1"});

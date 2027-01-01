@@ -81,7 +81,11 @@ async fn messages_before_the_prompt_are_counted_but_never_stored() {
     assert_eq!(block.reason, "정지");
 
     let events = rig.events().await;
-    assert!(!format!("{events:?} {blocked:?}").contains("secret-"));
+    assert!(
+        !serde_json::to_string(&(events, blocked))
+            .unwrap()
+            .contains("secret-")
+    );
     for file in std::fs::read_dir(rig.home.path()).unwrap() {
         let path = file.unwrap().path();
         if path.is_file() {

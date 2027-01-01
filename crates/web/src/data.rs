@@ -90,7 +90,7 @@ pub(crate) async fn room(client: &Client, id: &str) -> Result<Option<Room>, Unav
 /// One task, or `None` when there is none with this id.
 pub(crate) async fn task(client: &Client, id: &str) -> Result<Option<Task>, Unavailable> {
     // The daemon reports errors as text, so its own wording of this one is compared whole.
-    let not_found = Error::TaskNotFound(id.to_owned()).to_string();
+    let not_found = Error::TaskNotFound(id.into()).for_delivery();
     match client.status(id).await {
         Err(Error::Remote(message)) if message == not_found => Ok(None),
         found => Ok(Some(found?)),

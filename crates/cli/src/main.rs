@@ -273,7 +273,8 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
         } => {
             let key = idempotency_key.as_deref();
             let submission = client.ask_once(&agent, &prompt, key).await.map_err(|err| {
-                let unknown = nunchi_core::Error::UnknownProvider(agent.clone()).to_string();
+                let unknown =
+                    nunchi_core::Error::UnknownProvider(agent.as_str().into()).for_delivery();
                 match &err {
                     nunchi_core::Error::Remote(text) if terminal && *text == unknown => {
                         anyhow::anyhow!("{}; `nunchi agents` lists the names", text.shown())

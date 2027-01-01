@@ -244,7 +244,7 @@ impl Ledger {
     ) -> Result<Task> {
         self.recording(task_id, None, |tx| {
             let current =
-                load_task(tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
+                load_task(tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.into()))?;
             let task = Self::append(tx, current, event, now_ms())?;
             if let Some((agent, key, value)) = write {
                 state::put(tx, agent, key, value)?;

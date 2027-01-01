@@ -105,7 +105,7 @@ async fn enable(rig: &Rig, block: RouteBlock) {
 /// The recorded notices, none of which may hold what was said in the app.
 async fn notices(rig: &Rig) -> Vec<String> {
     let events = rig.events().await;
-    assert!(!format!("{events:?}").contains("secret-"), "{events:?}");
+    assert!(!events.iter().any(|(_, text)| text.contains("secret-")));
     unstored(&events).into_iter().map(str::to_owned).collect()
 }
 

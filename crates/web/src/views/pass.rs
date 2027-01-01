@@ -11,6 +11,7 @@ use axum::response::{IntoResponse, Response};
 use maud::{Html, html};
 use nunchi_core::model::{AgentInfo, Task, TaskState};
 use nunchi_core::relay::{Language, Passed, message};
+use nunchi_core::text::ExternalText;
 
 use super::composer::{check_the_list, full, none_sent, question, results, said, seen};
 use super::layout::{Section, frame, nav, shell};
@@ -42,7 +43,7 @@ fn title(lang: Lang) -> &'static str {
 /// The task whose reply is passed on, and who may get it.
 struct Source {
     task: Task,
-    reply: nunchi_core::text::ExternalText,
+    reply: ExternalText,
     agents: Vec<AgentInfo>,
 }
 
@@ -98,7 +99,7 @@ struct Draft {
     room: Option<String>,
     agents: Vec<String>,
     note: String,
-    text: String,
+    text: ExternalText,
     /// Why these agents cannot be taken, in both languages.
     refused: Option<(&'static str, &'static str)>,
 }
@@ -119,7 +120,7 @@ impl Draft {
                     draft.refused = draft.refused.or(taken.err());
                 }
                 "note" => draft.note = line_feeds(&value),
-                "text" => draft.text = line_feeds(&value),
+                "text" => draft.text = line_feeds(&value).into(),
                 _ => {}
             }
         }
@@ -354,7 +355,7 @@ async fn preview(
         form: String::new(),
         agents: draft.agents.clone(),
         room: source.task.room.as_ref().map(|room| room.id.clone()),
-        text,
+        text: text.into(),
         relayed: Some(Relayed {
             source: source.task.id.clone(),
             note: draft.note.clone(),
@@ -405,12 +406,12 @@ fn exactly(
             }
         }
         h2 { (lang.t("보낼 글", "Text to send")) }
-        div id="pass-text" class="text block" { (press.text) }
+        div id="pass-text" class="text block" { (press.text.shown()) }
         form class="actions pass-send" id="pass-send" method="post" action={ (app.secrets.base) "/pass?id=" (query_value(source)) } {
             (hidden(app, &press.agents, note))
             input type="hidden" name="form" value=(form);
             @if let Some(room) = &press.room { input type="hidden" name="room" value=(room); }
-            input type="hidden" name="text" value=(press.text);
+            input type="hidden" name="text" value=(press.text.raw());
             button type="submit" name="step" value="send" { (lang.t("보내기", "Send")) }
             button type="submit" name="step" value="edit" class="quiet" { (lang.t("고치기", "Edit")) }
         }

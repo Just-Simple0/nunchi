@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use nunchi_core::provider::{OutboundTask, ProviderError};
+use nunchi_core::text::ExternalText;
 use reqwest::{Client, Response, StatusCode};
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -15,9 +16,9 @@ const MESSAGES: &str = "http://127.0.0.1/api/messages";
 
 #[derive(Deserialize)]
 pub struct Subscription {
-    pub id: String,
-    pub channel: String,
-    pub expires_at: String,
+    pub id: ExternalText,
+    pub channel: ExternalText,
+    pub expires_at: ExternalText,
 }
 
 #[derive(Deserialize)]
