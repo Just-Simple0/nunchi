@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt;
@@ -158,7 +159,8 @@ impl Host for Mac {
     }
 
     fn funnel_status(&self) -> anyhow::Result<Vec<u8>> {
-        let program = tailscale().context("Tailscale was not found")?;
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let program = tailscale(&path).context("Tailscale was not found")?;
         let mut command = tokio::process::Command::new(program);
         command
             .args(["funnel", "status", "--json"])
@@ -193,10 +195,10 @@ impl Host for Mac {
     }
 }
 
-/// The first `tailscale` on PATH, else the one inside the app.
-fn tailscale() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
+/// The first `tailscale` in an absolute entry of PATH, else the one inside the app.
+pub(super) fn tailscale(path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join("tailscale"))
         .chain([PathBuf::from(TAILSCALE_APP)])
         .find(|program| {

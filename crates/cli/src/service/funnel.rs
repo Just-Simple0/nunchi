@@ -1,46 +1,55 @@
-//! Searches `tailscale funnel status --json` for the jobs' ports. The answer is not understood,
-//! so that no change of its shape can hide a forward.
+//! Searches the text `tailscale funnel status --json` prints for the jobs' ports, without reading
+//! it: a line holding a port as a whole number refuses the uninstall.
 
 use std::collections::BTreeSet;
 
-use anyhow::{Context, ensure};
+use anyhow::ensure;
 use serde_json::{Map, Value};
 
 use super::{Service, plist};
 use crate::launchd::Job;
 use crate::terminal_text;
 
+const SHOWN_LINES: usize = 5;
+const SHOWN_CHARS: usize = 120;
+
 impl Service<'_> {
-    /// Refuses while any value of Tailscale's answer mentions an installed job's port, which any
-    /// process could take once the job is gone. `Some` says what could not be checked.
+    /// Refuses while Tailscale's answer holds an installed job's port, which any process could
+    /// take once the job is gone. `Some` says what could not be checked.
     pub(super) fn funnel_check(&self) -> anyhow::Result<Option<String>> {
         let mut ports = BTreeSet::new();
-        let mut portless = Vec::new();
+        let mut unsearchable = Vec::new();
         for job in self.present()?.iter().filter(|&job| *job != Job::Daemon) {
             match self.installed_plist(job)?.as_deref().and_then(plist::port) {
+                // A target may leave these out, so not finding them proves nothing.
+                Some(80 | 443) | None => unsearchable.push(self.label(job)),
                 Some(port) => _ = ports.insert(port),
-                None => portless.push(self.label(job)),
             }
         }
         let mut unchecked = Vec::new();
-        if !portless.is_empty() {
-            unchecked.push(format!("the port of {} is not known", portless.join(", ")));
+        if !unsearchable.is_empty() {
+            unchecked.push(format!(
+                "the port of {} is not known, or is 80 or 443",
+                unsearchable.join(", ")
+            ));
         }
         if !ports.is_empty() {
-            let answer = self.host.funnel_status().and_then(|json| {
-                serde_json::from_slice::<Map<_, _>>(&json).context("unknown answer")
-            });
-            match answer {
+            match self.host.funnel_status() {
                 Ok(answer) => {
-                    let mut found = Vec::new();
-                    search(&Value::Object(answer), &ports, "", &mut found);
+                    let found = lines_with(&String::from_utf8_lossy(&answer), &ports);
                     ensure!(
                         found.is_empty(),
-                        "Tailscale still forwards to a port of these services, or may: {}. Close \
-                         it with `tailscale funnel reset` (which closes every other path too), \
-                         then run this again",
-                        terminal_text(&found.join(", "))
+                        "Tailscale still forwards to a port of these services, or may. Lines of \
+                         `tailscale funnel status --json` that hold one: {}. Close it with \
+                         `tailscale funnel reset` (which closes every other path too), then run \
+                         this again",
+                        terminal_text(&found)
                     );
+                    let object = std::str::from_utf8(&answer)
+                        .is_ok_and(|text| serde_json::from_str::<Map<_, Value>>(text).is_ok());
+                    if !object {
+                        unchecked.push("unknown answer".into());
+                    }
                 }
                 Err(err) => unchecked.push(format!("{err:#}")),
             }
@@ -54,36 +63,20 @@ impl Service<'_> {
     }
 }
 
-/// Collects every value under `value` that mentions one of `ports`, after the keys leading to it.
-fn search(value: &Value, ports: &BTreeSet<u16>, at: &str, found: &mut Vec<String>) {
-    let text = match value {
-        Value::Object(fields) => {
-            return fields
-                .iter()
-                .for_each(|(k, v)| search(v, ports, &format!("{at} > {k}"), found));
-        }
-        Value::Array(items) => return items.iter().for_each(|v| search(v, ports, at, found)),
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
-        Value::Null | Value::Bool(_) => return,
-    };
-    if ports.iter().any(|&port| mentions(&text, port)) {
-        found.push(format!("{}: {text}", at.trim_start_matches(" > ")));
-    }
-}
-
-/// Whether `text` holds `port` as a whole number, or is a URL that leaves it out as its
-/// scheme's own.
-fn mentions(text: &str, port: u16) -> bool {
-    let mut numbers = text.split(|c: char| !c.is_ascii_digit());
-    let left_out = text.split_once("://").is_some_and(|(scheme, rest)| {
-        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        matches!(
-            (port, scheme.split('+').next()),
-            (80, Some("http")) | (443, Some("https"))
-        ) && host
-            .rsplit_once(':')
-            .is_none_or(|(_, given)| given.parse::<u16>().is_err())
+/// The trimmed lines of `text` that hold one of `ports` as a whole number, cut to a readable
+/// length; empty if none does.
+fn lines_with(text: &str, ports: &BTreeSet<u16>) -> String {
+    let mut lines = text.lines().filter(|line| {
+        line.split(|c: char| !c.is_ascii_digit())
+            .any(|number| number.parse().is_ok_and(|port: u16| ports.contains(&port)))
     });
-    left_out || numbers.any(|number| number.parse() == Ok(port))
+    let shown: Vec<String> = lines
+        .by_ref()
+        .take(SHOWN_LINES)
+        .map(|line| line.trim().chars().take(SHOWN_CHARS).collect())
+        .collect();
+    match lines.count() {
+        0 => shown.join(" | "),
+        more => format!("{} (and {more} more)", shown.join(" | ")),
+    }
 }

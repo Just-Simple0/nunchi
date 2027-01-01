@@ -3,7 +3,7 @@ use crate::inbox::token::Token;
 use crate::launchd::Instance;
 use nunchi_providers::keychain::MemoryStore;
 use std::cell::RefCell;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 mod bridge;
 mod funnel;
@@ -26,7 +26,7 @@ struct Fake {
     misreport_bootstrap: Option<&'static str>,
     refuse_bootout: Option<&'static str>,
     /// What Tailscale answers; nothing forwarded when unset.
-    funnel: Option<Result<&'static str, &'static str>>,
+    funnel: Option<Result<&'static [u8], &'static str>>,
 }
 
 fn hit(pattern: Option<&str>, label: &str) -> bool {
@@ -90,7 +90,7 @@ impl Host for Fake {
         true
     }
     fn funnel_status(&self) -> anyhow::Result<Vec<u8>> {
-        let answer = self.funnel.unwrap_or(Ok("{}"));
+        let answer = self.funnel.unwrap_or(Ok(b"{}"));
         answer.map(Into::into).map_err(anyhow::Error::msg)
     }
     fn wait(
@@ -100,6 +100,10 @@ impl Host for Fake {
     ) -> anyhow::Result<bool> {
         check()
     }
+}
+
+fn uninstall(service: &Service) -> anyhow::Result<()> {
+    service.uninstall(&service.exclusive()?)
 }
 
 struct Rig {
@@ -244,6 +248,25 @@ fn job_that_is_neither_installed_nor_loaded_has_no_log_problem() {
 }
 
 #[test]
+fn relative_path_entry_is_not_searched_for_tailscale() {
+    let dir = tempfile::tempdir_in(".").unwrap();
+    let program = dir.path().join("tailscale");
+    std::fs::write(&program, "").unwrap();
+    std::fs::set_permissions(&program, PermissionsExt::from_mode(0o700)).unwrap();
+    let relative = Path::new(dir.path().file_name().unwrap());
+    let found = host::tailscale(relative.as_os_str());
+    assert!(
+        found.as_ref().is_none_or(|found| found.is_absolute()),
+        "{found:?}"
+    );
+    let absolute = dir.path().canonicalize().unwrap();
+    assert_eq!(
+        host::tailscale(absolute.as_os_str()),
+        Some(absolute.join("tailscale"))
+    );
+}
+
+#[test]
 fn locked_home_refuses_install_and_uninstall() {
     let rig = Rig::new();
     rig.install(&["pickle"]).unwrap();
@@ -251,11 +274,11 @@ fn locked_home_refuses_install_and_uninstall() {
     lock.lock().unwrap();
     rig.refuses(&["pickle"]);
     let before = rig.snapshot();
-    assert!(rig.service().uninstall().is_err());
+    assert!(confirm_uninstall(&rig.service(), |_| panic!("asked to confirm")).is_err());
     assert_eq!(rig.fake.take_calls(), [""; 0]);
     assert!(rig.snapshot() == before);
     lock.unlock().unwrap();
-    rig.service().uninstall().unwrap();
+    uninstall(&rig.service()).unwrap();
 }
 
 #[test]
@@ -529,7 +552,7 @@ fn uninstall_keeps_a_job_that_did_not_stop_and_can_run_again() {
     let mut rig = Rig::new();
     rig.install(&["pickle", "duet"]).unwrap();
     rig.fake.refuse_bootout = Some("inbox.pickle");
-    assert!(rig.service().uninstall().is_err());
+    assert!(uninstall(&rig.service()).is_err());
     let pickle = Job::Inbox("pickle".into());
     assert_eq!(rig.plists(), 1);
     assert!(rig.service().plist_path(&pickle).exists());
@@ -538,7 +561,7 @@ fn uninstall_keeps_a_job_that_did_not_stop_and_can_run_again() {
 
     rig.fake.refuse_bootout = None;
     for _ in 0..2 {
-        rig.service().uninstall().unwrap();
+        uninstall(&rig.service()).unwrap();
         assert_eq!(rig.plists(), 0);
         assert_eq!(*rig.fake.loaded.borrow(), BTreeSet::new());
         assert!(!rig.service().binary().exists());

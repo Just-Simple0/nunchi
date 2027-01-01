@@ -87,6 +87,8 @@ fn confirm_uninstall(
     service: &Service,
     confirm: impl FnOnce(&str) -> anyhow::Result<bool>,
 ) -> anyhow::Result<()> {
+    // Held to the end, so that the check, the question and the removal see the same jobs.
+    let lock = service.exclusive()?;
     let unchecked = service.funnel_check()?;
     println!(
         "This stops the daemon and every agent server of {}.\n\
@@ -94,14 +96,13 @@ fn confirm_uninstall(
          (check with `tailscale funnel status`).",
         terminal_text(&service.home.display().to_string())
     );
-    if let Some(unchecked) = unchecked {
-        println!("{unchecked}");
-    }
-    ensure!(
-        confirm("Have you closed the Funnel paths of these services? Uninstall?")?,
-        "not confirmed; nothing was removed"
-    );
-    service.uninstall()?;
+    let question = "Have you closed the Funnel paths of these services? Uninstall?";
+    let question = match unchecked {
+        Some(unchecked) => format!("{unchecked}\n{question}"),
+        None => question.into(),
+    };
+    ensure!(confirm(&question)?, "not confirmed; nothing was removed");
+    service.uninstall(&lock)?;
     println!("uninstalled; config, ledger, logs and Keychain items were kept");
     Ok(())
 }
@@ -251,8 +252,7 @@ impl<'a> Service<'a> {
         Ok(())
     }
 
-    fn uninstall(&self) -> anyhow::Result<()> {
-        let _lock = self.exclusive()?;
+    fn uninstall(&self, _held: &HomeLock) -> anyhow::Result<()> {
         let mut failures = Vec::new();
         for job in self.present()?.iter().rev() {
             if let Err(err) = self.unload(job).and_then(|()| self.remove_files(job)) {
