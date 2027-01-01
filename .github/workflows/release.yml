@@ -15,6 +15,8 @@ on:
       - .github/workflows/release.yml
       - install.sh
       - scripts/*release*
+      - scripts/audit-dots-bridge.sh
+      - .github/dots-bridge-requirements.txt
       - about.toml
       - deny.toml
       - Cargo.lock

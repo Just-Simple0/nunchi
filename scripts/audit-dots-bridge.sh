@@ -34,9 +34,11 @@ answer=$(printf '%s' "$query" |
   die "request to $url failed"
 
 printf '%s' "$answer" | jq -se '
-  length == 1 and (.[0].results | type == "array" and all(.[];
-    type == "object" and (keys - ["next_page_token", "vulns"]) == [] and
-    (has("vulns") | not) or (.vulns | type == "array" and all(.[]; .id | type == "string"))))
+  length == 1 and (.[0] |
+    type == "object" and (keys - ["results"]) == [] and (.results | type == "array" and all(.[];
+      type == "object" and (keys - ["next_page_token", "vulns"]) == [] and
+      ((has("vulns") | not) or
+        (.vulns | type == "array" and all(.[]; type == "object" and (.id | type == "string")))))))
 ' >/dev/null || die "malformed answer from $url"
 answered=$(printf '%s' "$answer" | jq '.results | length')
 echo "asked $asked (the last is the control $control), answered $answered"
@@ -45,12 +47,14 @@ echo "asked $asked (the last is the control $control), answered $answered"
 printf '%s' "$answer" | jq -e '.results[-1].vulns | length > 0' >/dev/null ||
   die "the control $control was not reported, so the answer proves nothing"
 
-# A next_page_token means OSV did not finish the list for that package.
+# A next_page_token means OSV did not finish a list, so that answer does not count, the
+# control's included. Its vulnerabilities are expected and not listed.
 found=$(printf '%s' "$answer" | jq -r --argjson query "$query" '
-  [$query.queries, .results] | transpose | .[:-1][] | . as [$asked, $result] |
-  select(($result.vulns // [] | length > 0) or ($result | has("next_page_token"))) |
-  "\($asked.package.name) \($asked.version): " +
-    ([$result.vulns // [] | .[].id] + (if $result | has("next_page_token") then ["(answer incomplete)"] else [] end) | join(" "))
+  [$query.queries, .results] | transpose | (length - 1) as $control |
+  to_entries[] | .key as $i | .value as [$asked, $result] |
+  ((if $i == $control then [] else [$result.vulns // [] | .[].id] end) +
+    (if $result | has("next_page_token") then ["(answer incomplete)"] else [] end)) as $why |
+  select($why != []) | "\($asked.package.name) \($asked.version): \($why | join(" "))"
 ') || die "cannot read the answer"
 if [ -n "$found" ]; then
   printf '%s\n' "$found"

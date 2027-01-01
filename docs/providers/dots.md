@@ -75,9 +75,10 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
   home="${NUNCHI_HOME:-$HOME/.nunchi}"
   venv="$home/dots/venv"
   list="$home/dots/requirements.txt"
-  version=$(nunchi --version | awk '{print $2}')
+  version=$(nunchi --version) && version=${version#nunchi } &&
+  { printf '%s\n' "$version" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' || { echo "nunchi --version printed no version: $version" >&2; false; }; } &&
   mkdir -p "$home/dots" && chmod 700 "$home" "$home/dots" &&
-  curl --proto '=https' -fsSL -o "$list" "https://raw.githubusercontent.com/Just-Simple0/nunchi/v$version/.github/dots-bridge-requirements.txt" &&
+  curl --proto '=https' --proto-redir '=https' -fsSL -o "$list" "https://raw.githubusercontent.com/Just-Simple0/nunchi/v$version/.github/dots-bridge-requirements.txt" &&
   python3.11 -m venv "$venv" &&
   "$venv/bin/python" -c 'import platform, sys; sys.exit(None if (sys.version_info[:2], sys.platform, platform.machine()) == ((3, 11), "darwin", "arm64") else "this list is for Apple Silicon and Python 3.11")' &&
   "$venv/bin/pip" install --require-hashes --only-binary :all: -r "$list" &&
@@ -88,14 +89,21 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - **목록은 Apple Silicon과 Python 3.11용이야.** 다른 조합이면 위 명령이 오류로 멈추고 아무 패키지도 설치하지 않아. pip만으로는 다른 Python 버전에서도 이 목록이 설치될 수 있어서, 가상환경을 만든 바로 뒤에 확인해.
   다른 조합에서 쓰려면 목록 머리말의 명령에서 `--python-version`과 `--python-platform`을 바꿔 목록을 만들고, 받은 파일 대신 `list`에 넣어. 위의 `python3.11`과 확인 줄의 값도 같이 바꿔. 그렇게 만든 목록은 CI와 주간 검사를 거치지 않아.
 - **이미 있는 가상환경 다시 만들기:** 목록이나 브리지 커밋이 바뀌었거나, 목록 없이 설치했던 경우야. 쓰던 것은 새것이 동작할 때까지 남겨 둬.
-  1. 위 명령에서 `venv="$home/dots/venv.new"`로, 마지막 줄의 `installed.txt`를 `installed.new.txt`로 바꿔 실행해(`installed.txt`는 아직 쓰는 가상환경의 기록이야). 브리지는 떠 있어도 돼.
+  1. 위 명령에서 `venv="$home/dots/venv.new"`로, 마지막 줄의 `installed.txt`를 `installed.new.txt`로 바꿔 실행해(`installed.txt`는 아직 쓰는 가상환경의 기록이야). 브리지는 떠 있어도 돼. 아래 단계도 같은 터미널에서 해.
   2. `tailscale funnel reset` → serve 중지(띄운 방식에 따른 중지와 시작은 아래 "키 회전"을 봐).
-  3. `mv "$home/dots/venv" "$home/dots/venv.old" && mv "$home/dots/venv.new" "$home/dots/venv"`
-  4. serve 시작 → 4절대로 Funnel 재개 → `nunchi ask --wait dots "연결 확인"`으로 확인해. 안 되면 serve를 멈추고 폴더 이름을 되돌려.
-  5. 동작하면 `mv "$home/dots/installed.new.txt" "$home/dots/installed.txt"`로 기록을 바꾸고 `venv.old`를 휴지통으로 옮겨.
+  3. 폴더 이름을 바꿔. `venv.old`가 남아 있으면 아무것도 옮기지 않으니 먼저 휴지통으로 옮겨.
+     `[ ! -e "$home/dots/venv.old" ] && mv "$home/dots/venv" "$home/dots/venv.old" && mv "$home/dots/venv.new" "$home/dots/venv" && venv="$home/dots/venv"`
+  4. serve 시작 → 4절대로 Funnel 재개 → `nunchi ask --wait dots "연결 확인"`으로 확인해.
+  5. 동작하면 기록을 바꾸고 옛 가상환경을 치워.
+     `mv "$home/dots/installed.new.txt" "$home/dots/installed.txt" && /usr/bin/trash "$home/dots/venv.old"`
+
+  **4번이 안 되면 되돌려.** 순서를 지켜: `tailscale funnel reset`으로 공개 경로부터 닫기 → serve 중지 → 아래 명령 → serve 시작 → 4절대로 Funnel 재개.
+  `mv "$home/dots/venv" "$home/dots/venv.new" && mv "$home/dots/venv.old" "$home/dots/venv"`
+  다시 만들기 전에 실패한 `venv.new`는 휴지통으로 옮겨.
 
   옮긴 가상환경의 `bin/pip` 같은 스크립트는 예전 경로를 가리켜. `"$venv/bin/python" -m pip`로 불러. nunchi는 `bin/python`만 써서 상관없어.
 - **남는 공급망 위험:** dots-bridge는 비공식 프로젝트이고 해시 목록이 아니라 커밋으로만 고정돼. 해시는 받은 파일이 목록을 만들 때와 같은지만 확인해. 목록 속 버전의 취약점은 `scripts/audit-dots-bridge.sh`가 OSV에 알려진 것만 찾고, dots-bridge 자체와 가상환경에 딸려 오는 pip는 검사하지 않아. 설치한 가상환경은 저절로 바뀌지 않으니 nunchi를 업데이트하면 목록이 바뀌었는지 봐. 설치한 버전은 `installed.txt`에 남아.
+  주간 검사는 `main`의 목록을 보니, 예전 버전을 설치했으면 최신 버전의 `scripts/audit-dots-bridge.sh`에 그 예전 목록(`"$home/dots/requirements.txt"`)을 넣어 실행해.
 - 디렉터리 `$NUNCHI_HOME/dots/`(0700): `bridge.toml`(0600), `data/bridge.sqlite3`.
 - **키 3개는 Keychain에만 둬:** service `nunchi`, account `dots-owner-key`·`dots-api-key`·`dots-storage-key`.
   기본 홈이 아니면 다른 Keychain 항목처럼 홈별로 account를 나눠.
