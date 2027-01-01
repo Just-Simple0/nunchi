@@ -271,7 +271,7 @@ fn owner_page_keeps_the_last_decision_even_when_filed_first() {
         Asked {
             requester: &row.requester,
             recipient: &row.recipient,
-            text: &row.text,
+            text: row.text.raw(),
             nonce: &row.nonce,
         },
     );
@@ -477,7 +477,7 @@ fn task_states_hide_provider_errors_and_waiting_details() {
         let view = one(db.get("a", &id, 2).unwrap());
         assert_eq!(view.state, expected);
         assert!(
-            view.answer.as_deref()
+            view.answer.as_ref().map(|text| text.raw())
                 == match state {
                     "completed" => Some("done"),
                     "failed" => Some("The task failed."),
@@ -524,11 +524,12 @@ fn quoted_windows_merge_across_senders_before_the_cut() {
             for out in [db.get("a", &id, 2).unwrap(), file(&db, new("1"), 2)] {
                 let view = one(out);
                 assert!(
-                    view.answer.as_ref() == Some(&expected) && !view.truncated,
+                    view.answer.as_ref().map(|t| t.raw()) == Some(expected.as_str())
+                        && !view.truncated,
                     "overlap={overlap}, reversed={reversed}"
                 );
             }
-            assert!(db.task(&task.id).unwrap().unwrap().result == Some(raw));
+            assert!(db.task(&task.id).unwrap().unwrap().result == Some(raw.into()));
         }
     }
 }
@@ -564,7 +565,7 @@ fn quoted_windows_preserve_near_matches_and_surrounding_unicode() {
             .execute("UPDATE tasks SET state='completed',result=?1", [&raw])
             .unwrap();
         let view = one(db.get("a", &id, 2).unwrap());
-        assert!(view.answer == Some(expected));
+        assert!(view.answer == Some(expected.into()));
         assert_eq!(view.truncated, truncated);
     }
 }
@@ -602,10 +603,10 @@ fn reflected_nonce_is_removed_before_cutting_get_and_replay_only() {
             .unwrap();
         for out in [db.get("a", &id, 2).unwrap(), file(&db, new("1"), 2)] {
             let view = one(out);
-            assert!(view.answer.as_ref() == Some(&expected));
+            assert!(view.answer.as_ref().map(|t| t.raw()) == Some(expected.as_str()));
             assert_eq!(view.truncated, cut);
         }
-        assert!(db.task(&task.id).unwrap().unwrap().result == Some(raw));
+        assert!(db.task(&task.id).unwrap().unwrap().result == Some(raw.into()));
     }
 }
 

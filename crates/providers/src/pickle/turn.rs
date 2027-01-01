@@ -151,7 +151,7 @@ impl<'s> Watch<'s> {
                     continue;
                 }
                 Entry::Progress(text) => {
-                    events.push(ProviderEvent::Progress(text));
+                    events.push(ProviderEvent::Progress(text.into()));
                     self.seen.push(Seen::Progress);
                 }
                 Entry::Reply(text) => self.seen.push(Seen::Reply(text)),
@@ -191,10 +191,13 @@ impl<'s> Watch<'s> {
                     key: key.clone(),
                     outcome: ApprovalOutcome::Expired,
                 },
-                ProviderEvent::Failed(format!(
-                    "an approval was not answered within {:?}",
-                    self.settings.card_ttl
-                )),
+                ProviderEvent::Failed(
+                    format!(
+                        "an approval was not answered within {:?}",
+                        self.settings.card_ttl
+                    )
+                    .into(),
+                ),
             ]);
         }
         if !self.open_cards.is_empty() {
@@ -203,7 +206,7 @@ impl<'s> Watch<'s> {
         let replies = self.replies();
         let quiet = now.duration_since(self.last_change) >= self.settings.quiet;
         if !replies.is_empty() && quiet && !still_working(&self.seen) {
-            return Some(vec![ProviderEvent::Reply(replies.join("\n\n"))]);
+            return Some(vec![ProviderEvent::Reply(replies.join("\n\n").into())]);
         }
         (now >= self.deadline).then(|| vec![ProviderEvent::Failed("timeout".into())])
     }
@@ -211,8 +214,9 @@ impl<'s> Watch<'s> {
     /// The answers collected so far, for a task stopped before its verdict.
     pub(crate) fn replies_so_far(&self) -> Option<ProviderEvent> {
         let replies = self.replies();
-        (!replies.is_empty())
-            .then(|| ProviderEvent::Progress(format!("[정지 전 받은 답] {}", replies.join("\n\n"))))
+        (!replies.is_empty()).then(|| {
+            ProviderEvent::Progress(format!("[정지 전 받은 답] {}", replies.join("\n\n")).into())
+        })
     }
 
     fn replies(&self) -> Vec<&str> {

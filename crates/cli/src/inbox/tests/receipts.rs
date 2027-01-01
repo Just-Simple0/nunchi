@@ -227,7 +227,7 @@ async fn a_rest_reply_reusing_a_key_for_the_other_kind_is_refused_not_lost() {
         assert_eq!(status, 409);
         assert!(body["error"].is_string());
         let saved = hub.task(&task.id).await.unwrap();
-        assert_eq!(saved.result.as_deref(), Some("done"));
+        assert_eq!(saved.result.as_ref().map(|text| text.raw()), Some("done"));
     })
     .await;
 }
@@ -248,7 +248,7 @@ async fn a_rest_reply_that_is_not_an_object_records_nothing() {
             let read: Value = read.json().await.unwrap();
             let history = hub.history(&HistoryQuery::default()).await.unwrap();
             let saved = hub.task(&task.id).await.unwrap();
-            (read, format!("{history:?} {saved:?}"))
+            (read, history, saved)
         };
         let before = recorded().await;
         let documented = json!({"text":"ok","final":true,"idempotency_key":"1"});

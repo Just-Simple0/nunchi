@@ -117,7 +117,7 @@ async fn oversized_history_returns_complete_error() {
     let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
     let task = ledger.create_task("responder", "short").unwrap();
     ledger
-        .record(&task.id, &ProviderEvent::Reply("\0".repeat(3 << 20)))
+        .record(&task.id, &ProviderEvent::Reply("\0".repeat(3 << 20).into()))
         .unwrap();
     exercise(server, ledger, async {
         let client = Client::new(socket);
@@ -173,7 +173,9 @@ impl Provider for Responder {
     }
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
-        sink.emit(ProviderEvent::Reply(format!("received: {}", task.prompt)))
+        sink.emit(ProviderEvent::Reply(
+            format!("received: {}", task.prompt.raw()).into(),
+        ))
     }
 }
 
@@ -198,7 +200,10 @@ async fn client_round_trip_and_exclusive_socket_lifetime() {
         let done = client.wait(&task.id, LIMIT).await.unwrap();
         assert_eq!(done.id, task.id);
         assert_eq!(done.state, TaskState::Completed);
-        assert_eq!(done.result.as_deref(), Some("received: 안녕\nhello"));
+        assert_eq!(
+            done.result.as_ref().map(|text| text.raw()),
+            Some("received: 안녕\nhello")
+        );
         let events = client
             .history(HistoryQuery {
                 limit: 10,

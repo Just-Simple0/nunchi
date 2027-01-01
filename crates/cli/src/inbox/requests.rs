@@ -36,7 +36,7 @@ pub(super) struct Filed {
 #[derive(Serialize)]
 struct Reply {
     truncated: bool,
-    answer: String,
+    answer: nunchi_core::text::ExternalText,
 }
 
 #[derive(Serialize)]

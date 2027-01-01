@@ -153,7 +153,7 @@ impl Ledger {
                 && task.state == TaskState::Submitted
                 && !inbox::was_claimed(tx, task_id)?
             {
-                let failure = ProviderEvent::Failed(reason.to_owned());
+                let failure = ProviderEvent::Failed(reason.into());
                 Self::append(tx, task, &failure, now_ms())?;
                 return Ok(true);
             }

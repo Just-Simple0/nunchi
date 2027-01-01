@@ -328,6 +328,9 @@ fn a_panic_while_an_unsent_task_fails_keeps_the_reason() {
     assert!(matches!(ledger.settle_lost(), (true, Ok(()))));
     let failed = ledger.task(&task.id).unwrap().unwrap();
     assert_eq!(failed.state, TaskState::Failed);
-    assert_eq!(failed.error.as_deref(), Some("not sent"));
+    assert_eq!(
+        failed.error.as_ref().map(|text| text.raw()),
+        Some("not sent")
+    );
     assert_eq!(noted(&ledger), [""; 0]);
 }

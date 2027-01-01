@@ -29,7 +29,7 @@ async fn interrupted_auth_body_is_network_without_blocking() {
         stream.shutdown().await.unwrap();
     };
     let (done, ()) = super::super::tests::paired(run(&rig.hub), server).await;
-    assert!(done.error.unwrap().starts_with("network:"));
+    assert!(done.error.unwrap().raw().starts_with("network:"));
     assert_eq!(rig.hub.routes().await.unwrap()[0].disabled, None);
 }
 

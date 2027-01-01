@@ -108,7 +108,10 @@ async fn an_old_task_still_shows_its_own_history() {
     let old = daemon.ask("helper", "old").await;
     let newer = daemon.ask("helper", "newer").await;
     for n in 0..500 {
-        daemon.record(&newer.id, ProviderEvent::Progress(format!("noise-{n}.")));
+        daemon.record(
+            &newer.id,
+            ProviderEvent::Progress(format!("noise-{n}.").into()),
+        );
     }
     let body = web.page(&format!("/part/task?id={}", old.id)).await;
     assert!(body.contains("맡김") && !body.contains("noise-"));

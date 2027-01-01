@@ -79,10 +79,10 @@ impl Provider for Muse {
         let mut session = serial(&self.queue, |event| events.emit(event)).await?;
         if let Some(reason) = self.latch.reason() {
             return Err(ProviderError::Blocked {
-                reason: format!("not sent: {reason}"),
+                reason: format!("not sent: {reason}").into(),
             });
         }
-        let outcome = turn::run(&mut session, &task.prompt, &mut events).await;
+        let outcome = turn::run(&mut session, task.prompt.raw(), &mut events).await;
         if outcome.is_err() {
             session.invalidate();
         }
@@ -90,7 +90,7 @@ impl Provider for Muse {
             ProviderError::Blocked { reason } | ProviderError::BlockedWithNote { reason, .. },
         ) = &outcome
         {
-            self.latch.raise(reason);
+            self.latch.raise(reason.raw());
         }
         outcome
     }

@@ -7,7 +7,7 @@ use axum::extract::{Query, State};
 use axum::response::Response;
 use maud::{Html, html};
 use nunchi_core::model::{EventKind, HistoryQuery};
-use nunchi_core::text::reveal;
+use nunchi_core::text::ExternalText;
 use serde::Deserialize;
 
 use super::layout::{Section, shell};
@@ -57,10 +57,10 @@ async fn results(lang: Lang, app: &App, search: &str) -> Result<Html, Unavailabl
                         a id={ "result-task-" (event.seq) } href={ (base) "/task?id=" (query_value(&event.task_id)) } { (lang.t("작업 보기", "View task")) }
                     }
                     @match event.kind {
-                        EventKind::Failed => (failure(lang, &excerpt(&event.text, search))),
+                        EventKind::Failed => (failure(lang, &excerpt(event.text.raw(), search))),
                         // The recorded text of a lost lease is the hub's own note.
                         EventKind::LeaseExpired => div class="text" { (lang.t("답이 없어서 다시 대기했어.", "No response. The task was queued again.")) },
-                        _ => div class="text" { (reveal(&excerpt(&event.text, search))) },
+                        _ => div class="text" { (excerpt(event.text.raw(), search).shown()) },
                     }
                 }
             }
@@ -69,7 +69,7 @@ async fn results(lang: Lang, app: &App, search: &str) -> Result<Html, Unavailabl
 }
 
 /// The part of a long message around the first match; the task page has all of it.
-fn excerpt(text: &str, search: &str) -> String {
+fn excerpt(text: &str, search: &str) -> ExternalText {
     let fold = |ch: char| ch.to_lowercase().next();
     let chars: Vec<char> = text.chars().collect();
     let wanted: Vec<_> = search.chars().map(fold).collect();
@@ -85,7 +85,7 @@ fn excerpt(text: &str, search: &str) -> String {
     if end < chars.len() {
         out.push('…');
     }
-    out
+    out.into()
 }
 
 pub(crate) async fn page(
@@ -153,7 +153,8 @@ mod tests {
     #[test]
     fn excerpt_keeps_the_match_of_a_long_message() {
         let text = format!("{}Needle{}", "가".repeat(500), "나".repeat(500));
-        let cut = excerpt(&text, "needle");
+        let excerpted = excerpt(&text, "needle");
+        let cut = excerpted.raw();
         assert!(cut.starts_with('…') && cut.ends_with('…') && cut.contains("Needle"));
         assert_eq!(cut.chars().count(), EXCERPT_CHARS + 2);
         assert_eq!(excerpt("짧은 글", "글"), "짧은 글");

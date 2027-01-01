@@ -36,10 +36,13 @@ async fn unrecognised_refusals_block_the_route_instead_of_asking_for_login() {
         let done = run(&rig.hub, "hello").await;
         assert_eq!(done.state, TaskState::Failed);
         let error = done.error.unwrap();
-        assert!(!error.contains("run `nunchi login pickle`"), "{error}");
+        assert!(
+            !error.raw().contains("run `nunchi login pickle`"),
+            "{error:?}"
+        );
         assert!(
             rig.hub.routes().await.unwrap()[0].disabled.is_some(),
-            "{error}"
+            "{error:?}"
         );
     }
 }
@@ -54,7 +57,12 @@ async fn polling_outlives_a_few_transient_failures_in_a_row() {
     backend.delta_faults = [unavailable(), Fault::Cut(StatusCode::OK), unavailable()].into();
     let rig = rig(backend, "").await;
     let done = run(&rig.hub, "질문").await;
-    assert_eq!(done.result.as_deref(), Some("답"), "{:?}", done.error);
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("답"),
+        "{:?}",
+        done.error
+    );
     let backend = rig.backend.lock().unwrap();
     assert_eq!(
         (backend.post_attempts, backend.refresh_tokens.len()),
@@ -68,7 +76,10 @@ async fn polling_gives_up_after_the_retries_and_keeps_the_route() {
     backend.delta_faults = (0..5).map(|_| unavailable()).collect();
     let rig = rig(backend, "").await;
     let done = run(&rig.hub, "질문").await;
-    assert_eq!(done.error.as_deref(), Some("Pickle returned HTTP 503 `-`"));
+    assert_eq!(
+        done.error.as_ref().map(|text| text.raw()),
+        Some("Pickle returned HTTP 503 `-`")
+    );
     assert_eq!(rig.backend.lock().unwrap().delta_faults.len(), 1);
     assert_eq!(rig.hub.routes().await.unwrap()[0].disabled, None);
 }
@@ -78,7 +89,10 @@ async fn a_prompt_is_never_posted_twice() {
     let failure = Failure::json(StatusCode::SERVICE_UNAVAILABLE, "{}");
     let rig = rig(failing_post(failure), "").await;
     let done = run(&rig.hub, "질문").await;
-    assert_eq!(done.error.as_deref(), Some("Pickle returned HTTP 503 `-`"));
+    assert_eq!(
+        done.error.as_ref().map(|text| text.raw()),
+        Some("Pickle returned HTTP 503 `-`")
+    );
     assert_eq!(rig.backend.lock().unwrap().post_attempts, 1);
 }
 
@@ -89,7 +103,7 @@ async fn an_oversized_body_fails_the_task_without_a_retry() {
     let rig = rig(backend, "").await;
     let done = run(&rig.hub, "질문").await;
     let error = done.error.unwrap();
-    assert!(error.contains("larger than 16 MiB"), "{error}");
+    assert!(error.raw().contains("larger than 16 MiB"), "{error:?}");
     assert_eq!(rig.backend.lock().unwrap().delta_faults.len(), 1);
 }
 
@@ -103,7 +117,10 @@ async fn a_refusal_with_an_oversized_or_cut_body_turns_the_route_off_by_its_stat
         backend.delta_faults = [fault, unavailable()].into();
         let rig = rig(backend, "").await;
         let error = run(&rig.hub, "질문").await.error.unwrap();
-        assert!(error.contains("(HTTP 401, `non-JSON body`)"), "{error}");
+        assert!(
+            error.raw().contains("(HTTP 401, `non-JSON body`)"),
+            "{error:?}"
+        );
         assert!(rig.hub.routes().await.unwrap()[0].disabled.is_some());
         assert_eq!(rig.backend.lock().unwrap().delta_faults.len(), 1);
     }
@@ -121,7 +138,7 @@ async fn latched_block_stops_tasks_that_raced_the_kill_switch_until_enabled() {
     let racing = hub(&rig.pickle);
     let raced = run(&racing, "raced").await;
     assert_eq!(raced.state, TaskState::Failed);
-    assert!(raced.error.unwrap().contains("not sent"));
+    assert!(raced.error.unwrap().raw().contains("not sent"));
     assert_eq!(rig.backend.lock().unwrap().post_attempts, 1);
     assert!(racing.routes().await.unwrap()[0].disabled.is_some());
 
@@ -137,7 +154,7 @@ async fn latched_block_stops_tasks_that_raced_the_kill_switch_until_enabled() {
     }
     let done = run(&rig.hub, "after").await;
     assert_eq!(
-        done.result.as_deref(),
+        done.result.as_ref().map(|text| text.raw()),
         Some("다시 왔어요"),
         "{:?}",
         done.error
@@ -165,7 +182,8 @@ async fn open_card_from_an_earlier_exchange_fails_the_task_unsent() {
     assert_eq!(done.state, TaskState::Failed);
     assert!(
         done.error
-            .as_deref()
+            .as_ref()
+            .map(|text| text.raw())
             .unwrap()
             .contains("still open in the Pickle app"),
         "{:?}",
@@ -200,7 +218,12 @@ async fn open_card_from_an_earlier_exchange_fails_the_task_unsent() {
         backend.answer_next_prompt(items(vec![assistant("네")]));
     }
     let done = run(&held.hub, "after").await;
-    assert_eq!(done.result.as_deref(), Some("네"), "{:?}", done.error);
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("네"),
+        "{:?}",
+        done.error
+    );
     assert_eq!(held.backend.lock().unwrap().posts, ["after".to_owned()]);
     let approvals = held.hub.approvals(false).await.unwrap();
     assert_eq!(
@@ -220,7 +243,12 @@ async fn open_card_from_an_earlier_exchange_fails_the_task_unsent() {
     )
     .await;
     let done = run(&answered.hub, "hello").await;
-    assert_eq!(done.result.as_deref(), Some("네"), "{:?}", done.error);
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("네"),
+        "{:?}",
+        done.error
+    );
 }
 
 #[tokio::test]
@@ -266,7 +294,7 @@ async fn card_known_only_from_card_states_holds_the_first_task() {
         (
             approvals[0].task_id.as_str(),
             approvals[0].key.as_str(),
-            approvals[0].question.as_str()
+            approvals[0].question.raw()
         ),
         (held.id.as_str(), "5", "Pickle 앱에 열린 승인 카드가 있어요")
     );
@@ -277,7 +305,12 @@ async fn card_known_only_from_card_states_holds_the_first_task() {
         backend.answer_next_prompt(items(vec![assistant("네")]));
     }
     let done = run(&rig.hub, "after").await;
-    assert_eq!(done.result.as_deref(), Some("네"), "{:?}", done.error);
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("네"),
+        "{:?}",
+        done.error
+    );
     assert_eq!(rig.backend.lock().unwrap().posts, ["after".to_owned()]);
 }
 
@@ -304,7 +337,7 @@ async fn placeholder_card_takes_the_question_from_its_later_message() {
     assert_eq!(
         (
             approvals[0].task_id.as_str(),
-            approvals[0].question.as_str(),
+            approvals[0].question.raw(),
             approvals[0].kind
         ),
         (held.id.as_str(), "인증번호?", ApprovalKind::Otp)
@@ -323,7 +356,7 @@ async fn sync_without_a_character_room_never_falls_back_to_another_room() {
     .await;
     let done = run(&rig.hub, "hello").await;
     assert_eq!(
-        done.error.as_deref(),
+        done.error.as_ref().map(|text| text.raw()),
         Some("Pickle sync returned no character room")
     );
     assert_eq!(rig.backend.lock().unwrap().post_attempts, 0);
@@ -343,12 +376,12 @@ async fn suspension_notice_in_the_room_disables_the_route_once() {
     .await;
     let done = run(&rig.hub, "hello").await;
     assert_eq!(done.state, TaskState::Failed);
-    assert!(!done.error.unwrap().contains("계정이"));
+    assert!(!done.error.unwrap().raw().contains("계정이"));
     let block = rig.hub.routes().await.unwrap()[0].disabled.clone().unwrap();
     assert!(
-        block.reason.contains("`정지`") && !block.reason.contains("계정이"),
+        block.reason.raw().contains("`정지`") && !block.reason.raw().contains("계정이"),
         "{}",
-        block.reason
+        block.reason.shown()
     );
     assert!(matches!(
         rig.hub.submit("pickle", "again").await,
@@ -379,7 +412,7 @@ async fn suspension_notice_in_the_room_disables_the_route_once() {
         .answer_next_prompt(items(vec![assistant("다시 왔어요")]));
     let done = run(&rig.hub, "after").await;
     assert_eq!(
-        done.result.as_deref(),
+        done.result.as_ref().map(|text| text.raw()),
         Some("다시 왔어요"),
         "{:?}",
         done.error
@@ -419,7 +452,12 @@ async fn messages_before_the_prompt_are_counted_but_never_stored() {
         backend.answer_next_prompt(items(vec![assistant("current")]));
     }
     let done = run(&hub, "after").await;
-    assert_eq!(done.result.as_deref(), Some("current"), "{:?}", done.error);
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("current"),
+        "{:?}",
+        done.error
+    );
 
     let events = history(&hub).await;
     let progress: Vec<_> = events
@@ -430,7 +468,11 @@ async fn messages_before_the_prompt_are_counted_but_never_stored() {
         progress.len() == 1 && progress[0].1.contains("비서 메시지 3건"),
         "{events:?}"
     );
-    assert!(!format!("{events:?} {held:?} {done:?}").contains("secret-"));
+    assert!(
+        !serde_json::to_string(&(events, held, done))
+            .unwrap()
+            .contains("secret-")
+    );
     for file in std::fs::read_dir(home.path()).unwrap() {
         let path = file.unwrap().path();
         let bytes = std::fs::read(&path).unwrap();
@@ -465,7 +507,11 @@ async fn suspension_notice_still_records_the_rest_of_its_delta() {
     let done = run(&rig.hub, "결제해 줘").await;
     assert_eq!(done.state, TaskState::Failed);
     let block = rig.hub.routes().await.unwrap()[0].disabled.clone().unwrap();
-    assert!(block.reason.contains("`제한`"), "{}", block.reason);
+    assert!(
+        block.reason.raw().contains("`제한`"),
+        "{}",
+        block.reason.shown()
+    );
     let approvals = rig.hub.approvals(false).await.unwrap();
     assert_eq!(
         (approvals.len(), approvals[0].state),
@@ -488,7 +534,8 @@ async fn assert_held(rig: &Rig, posts_before: usize) -> nunchi_core::model::Task
     assert_eq!(done.state, TaskState::Failed);
     assert!(
         done.error
-            .as_deref()
+            .as_ref()
+            .map(|text| text.raw())
             .unwrap()
             .contains("still open in the Pickle app"),
         "{:?}",
@@ -505,13 +552,17 @@ async fn session_from_another_backend_is_never_sent() {
     assert_ne!(a.account, b.account);
 
     let done = run(&b.hub, "hello").await;
-    assert!(done.error.unwrap().contains("login required"));
+    assert!(done.error.unwrap().raw().contains("login required"));
 
     let a_session = a.store.get(&a.account).unwrap().unwrap();
     a.store.set(&b.account, &a_session).unwrap();
     let done = run(&b.hub, "hello").await;
     assert!(
-        done.error.as_deref().unwrap().contains("different backend"),
+        done.error
+            .as_ref()
+            .map(|text| text.raw())
+            .unwrap()
+            .contains("different backend"),
         "{:?}",
         done.error
     );
@@ -544,7 +595,13 @@ async fn suspension_notice_disables_the_route_even_if_the_cursor_cannot_be_store
     .unwrap();
     assert_eq!(run(&hub, "hello").await.state, TaskState::Failed);
     let block = hub.routes().await.unwrap().remove(0).disabled;
-    assert!(block.expect("the block was lost").reason.contains("`정지`"));
+    assert!(
+        block
+            .expect("the block was lost")
+            .reason
+            .raw()
+            .contains("`정지`")
+    );
 
     // A hub with no recorded block stands in for a task that was already queued. The app no longer
     // shows the notice, so only the latch can hold the task back.
@@ -554,6 +611,12 @@ async fn suspension_notice_disables_the_route_even_if_the_cursor_cannot_be_store
         backend.answer_next_prompt(items(vec![assistant("sent")]));
     }
     let queued = run(&rig.hub, "queued").await;
-    assert!(queued.error.expect("it was sent").contains("not sent"));
+    assert!(
+        queued
+            .error
+            .expect("it was sent")
+            .raw()
+            .contains("not sent")
+    );
     assert_eq!(rig.backend.lock().unwrap().post_attempts, 0);
 }

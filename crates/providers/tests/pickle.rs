@@ -38,7 +38,7 @@ async fn announced_reply_extends_the_wait_and_echo_is_dropped() {
     let done = run(&rig.hub, "맛집 찾아줘").await;
     assert_eq!(done.state, TaskState::Completed, "{:?}", done.error);
     assert_eq!(
-        done.result.as_deref(),
+        done.result.as_ref().map(|text| text.raw()),
         Some("정리해서 알려 드릴게요!\n\n식당 3곳이에요. 토큰 [masked]")
     );
     let events = history(&rig.hub).await;
@@ -93,7 +93,7 @@ async fn card_approval_is_recorded_then_resolved_before_the_reply() {
 
     let done = run(&rig.hub, "결제해 줘").await;
     assert_eq!(
-        done.result.as_deref(),
+        done.result.as_ref().map(|text| text.raw()),
         Some("결제를 마쳤어요"),
         "{:?}",
         done.error
@@ -103,7 +103,7 @@ async fn card_approval_is_recorded_then_resolved_before_the_reply() {
     assert_eq!(
         (
             approvals[0].key.as_str(),
-            approvals[0].question.as_str(),
+            approvals[0].question.raw(),
             approvals[0].state
         ),
         (
@@ -144,7 +144,10 @@ async fn replacing_cards_cannot_extend_one_task_indefinitely() {
     };
     let rig = rig(scripted(vec![items(cards), closed]), "").await;
     let done = run(&rig.hub, "cards").await;
-    assert_eq!(done.error.as_deref(), Some("Pickle event budget exceeded"));
+    assert_eq!(
+        done.error.as_ref().map(|text| text.raw()),
+        Some("Pickle event budget exceeded")
+    );
 }
 
 #[tokio::test]
@@ -155,7 +158,7 @@ async fn unanswered_card_expires_and_fails_the_task() {
     let done = run(&rig.hub, "로그인해 줘").await;
     assert_eq!(done.state, TaskState::Failed);
     assert_eq!(
-        done.error.as_deref(),
+        done.error.as_ref().map(|text| text.raw()),
         Some("an approval was not answered within 20s")
     );
     assert_eq!(
@@ -170,7 +173,7 @@ async fn suspension_disables_the_route_and_rejects_later_tasks() {
     let rig = rig(failing_post(suspended), "").await;
     let done = run(&rig.hub, "hello").await;
     assert_eq!(done.state, TaskState::Failed);
-    assert!(done.error.unwrap().contains("account_suspended"));
+    assert!(done.error.unwrap().raw().contains("account_suspended"));
     let routes = rig.hub.routes().await.unwrap();
     assert!(
         routes[0]
@@ -178,6 +181,7 @@ async fn suspension_disables_the_route_and_rejects_later_tasks() {
             .as_ref()
             .unwrap()
             .reason
+            .raw()
             .contains("account_suspended")
     );
     assert!(matches!(
@@ -202,8 +206,11 @@ async fn app_proof_demand_on_refresh_disables_the_route() {
     let done = run(&rig.hub, "hello").await;
     assert_eq!(done.state, TaskState::Failed);
     let error = done.error.unwrap();
-    assert!(error.contains("login-blocked"), "{error}");
-    assert!(!error.contains("run `nunchi login pickle`"), "{error}");
+    assert!(error.raw().contains("login-blocked"), "{error:?}");
+    assert!(
+        !error.raw().contains("run `nunchi login pickle`"),
+        "{error:?}"
+    );
     let routes = rig.hub.routes().await.unwrap();
     assert!(
         routes[0]
@@ -211,6 +218,7 @@ async fn app_proof_demand_on_refresh_disables_the_route() {
             .as_ref()
             .unwrap()
             .reason
+            .raw()
             .contains("app_proof_required")
     );
     assert!(matches!(
@@ -246,7 +254,11 @@ async fn login_and_profile_failures_fail_the_task_with_a_hint() {
         let done = run(&rig.hub, "hello").await;
         assert_eq!(done.state, TaskState::Failed);
         assert!(
-            done.error.as_deref().unwrap().contains(hint),
+            done.error
+                .as_ref()
+                .map(|text| text.raw())
+                .unwrap()
+                .contains(hint),
             "{:?}",
             done.error
         );
@@ -286,7 +298,7 @@ async fn shutdown_stops_polling_and_frees_the_queue() {
     let next = hub(&rig.pickle);
     let done = run(&next, "again").await;
     assert_eq!(
-        done.result.as_deref(),
+        done.result.as_ref().map(|text| text.raw()),
         Some("다시 왔어요"),
         "{:?}",
         done.error

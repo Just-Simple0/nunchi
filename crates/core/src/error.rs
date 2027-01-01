@@ -1,3 +1,5 @@
+use crate::text::ExternalText;
+
 /// A variant that prints its cause does not also expose it as `source`, so a printed error chain
 /// shows each cause once.
 #[derive(Debug, thiserror::Error)]
@@ -8,17 +10,13 @@ pub enum Error {
     HistoryTooLarge,
     #[error("reply exceeds {limit} bytes", limit = crate::MAX_REPLY_BYTES)]
     ReplyTooLarge,
-    #[error("unknown agent `{0}`")]
-    UnknownProvider(String),
-    // Keep the leading text equal to ROUTE_DISABLED_PREFIX.
-    #[error(
-        "route disabled: agent `{agent}` transport `{transport}` was turned off: {reason} \
-         (check it, then run `nunchi route enable {agent}`)"
-    )]
+    #[error("{}", unknown_agent(.0.shown().as_ref()))]
+    UnknownProvider(ExternalText),
+    #[error("{}", disabled(agent, transport, &reason.shown()))]
     RouteDisabled {
         agent: String,
         transport: crate::model::Transport,
-        reason: String,
+        reason: ExternalText,
     },
     #[error(
         "agent `{0}` has no disabled route matching the one confirmed; run `nunchi route list`"
@@ -49,16 +47,16 @@ pub enum Error {
          without spaces; nothing was sent"
     )]
     InvalidIdempotencyKey,
-    #[error("task `{0}` not found")]
-    TaskNotFound(String),
-    #[error("room `{0}` not found")]
-    RoomNotFound(String),
+    #[error("{}", missing("task", .0.shown().as_ref()))]
+    TaskNotFound(ExternalText),
+    #[error("{}", missing("room", .0.shown().as_ref()))]
+    RoomNotFound(ExternalText),
     #[error("this room is archived; restore it first")]
     RoomArchived,
     #[error("this agent is not in the room; nothing was sent")]
     AgentNotInRoom,
-    #[error("the task `{0}` whose reply is passed on was not found; nothing was sent")]
-    SourceNotFound(String),
+    #[error("{}", missing_source(.0.shown().as_ref()))]
+    SourceNotFound(ExternalText),
     #[error("only the reply of a completed task can be passed on; nothing was sent")]
     SourceNotCompleted,
     #[error("a reply can be passed on only inside its own room; nothing was sent")]
@@ -84,8 +82,8 @@ pub enum Error {
         "replies are being passed on automatically in this room; stop that first; nothing was sent"
     )]
     RunActive,
-    #[error("run `{0}` not found")]
-    RunNotFound(String),
+    #[error("{}", missing("run", .0.shown().as_ref()))]
+    RunNotFound(ExternalText),
     #[error(
         "nunchi daemon is not running at {0} (start it with `nunchi daemon`; if you installed \
          the services, check them with `nunchi service status`)"
@@ -122,8 +120,8 @@ pub enum Error {
          restart the daemon with the same build as this client"
     )]
     DaemonOutdated,
-    #[error("{0}")]
-    Remote(String),
+    #[error("{}", .0.shown())]
+    Remote(ExternalText),
     #[error("config: {0}")]
     Config(String),
 }
@@ -145,14 +143,51 @@ impl From<std::io::Error> for Error {
 const ROUTE_DISABLED_PREFIX: &str = "route disabled: ";
 const COMMIT_PREFIX: &str = "ledger commit outcome unknown: ";
 
+fn unknown_agent(name: &str) -> String {
+    format!("unknown agent `{name}`")
+}
+
+fn missing(kind: &str, id: &str) -> String {
+    format!("{kind} `{id}` not found")
+}
+
+fn missing_source(id: &str) -> String {
+    format!("the task `{id}` whose reply is passed on was not found; nothing was sent")
+}
+
+fn disabled(agent: &str, transport: &crate::model::Transport, reason: &str) -> String {
+    format!(
+        "{ROUTE_DISABLED_PREFIX}agent `{agent}` transport `{transport}` was turned off: {reason} \
+         (check it, then run `nunchi route enable {agent}`)"
+    )
+}
+
 impl Error {
+    /// IPC and fenced responses carry original text, not the human-facing Display form.
+    pub fn for_delivery(&self) -> ExternalText {
+        match self {
+            Self::UnknownProvider(id) => unknown_agent(id.raw()).into(),
+            Self::TaskNotFound(id) => missing("task", id.raw()).into(),
+            Self::RoomNotFound(id) => missing("room", id.raw()).into(),
+            Self::SourceNotFound(id) => missing_source(id.raw()).into(),
+            Self::RunNotFound(id) => missing("run", id.raw()).into(),
+            Self::RouteDisabled {
+                agent,
+                transport,
+                reason,
+            } => disabled(agent, transport, reason.raw()).into(),
+            Self::Remote(message) => message.clone(),
+            _ => self.to_string().into(),
+        }
+    }
+
     /// Whether the daemon may have stored a change despite the error.
     ///
     /// Only the errors that certainly recorded nothing are named, so a new kind of error
     /// counts as unknown until someone shows otherwise.
     pub fn is_outcome_unknown(&self) -> bool {
         if let Self::Remote(message) = self {
-            return message.starts_with(COMMIT_PREFIX);
+            return message.raw().starts_with(COMMIT_PREFIX);
         }
         !matches!(
             self,
@@ -168,7 +203,7 @@ impl Error {
     /// carries errors as messages, so a client sees [`Error::Remote`].
     pub fn is_route_disabled(&self) -> bool {
         matches!(self, Self::RouteDisabled { .. })
-            || matches!(self, Self::Remote(message) if message.starts_with(ROUTE_DISABLED_PREFIX))
+            || matches!(self, Self::Remote(message) if message.raw().starts_with(ROUTE_DISABLED_PREFIX))
     }
 }
 
@@ -177,6 +212,25 @@ mod tests {
     use super::*;
     use crate::model::Transport;
     use crate::provider::ProviderError;
+
+    #[test]
+    fn rejected_identifiers_are_revealed_only_for_people() {
+        let id = "left\u{202e}right";
+        for error in [
+            Error::UnknownProvider(id.into()),
+            Error::TaskNotFound(id.into()),
+            Error::RoomNotFound(id.into()),
+            Error::SourceNotFound(id.into()),
+            Error::RunNotFound(id.into()),
+        ] {
+            let message = error.for_delivery();
+            assert!(message.raw().contains(id));
+            assert_eq!(
+                error.to_string(),
+                message.raw().replace(id, r"left\u{202e}right")
+            );
+        }
+    }
 
     #[test]
     fn provider_state_error_shows_its_cause_once() {
@@ -191,7 +245,7 @@ mod tests {
         assert!(Error::Io(std::io::Error::other("cut")).is_outcome_unknown());
         assert!(!Error::Connect(std::io::Error::other("denied")).is_outcome_unknown());
         assert!(!Error::Remote("unknown agent `a`".into()).is_outcome_unknown());
-        assert!(!Error::Remote(format!("ledger: {COMMIT_PREFIX}x")).is_outcome_unknown());
+        assert!(!Error::Remote(format!("ledger: {COMMIT_PREFIX}x").into()).is_outcome_unknown());
     }
 
     #[test]
@@ -202,7 +256,7 @@ mod tests {
             reason: "blocked".into(),
         };
         assert!(disabled.is_route_disabled());
-        assert!(Error::Remote(disabled.to_string()).is_route_disabled());
+        assert!(Error::Remote(disabled.to_string().into()).is_route_disabled());
         assert!(!Error::Remote("unknown agent `a`".into()).is_route_disabled());
     }
 }

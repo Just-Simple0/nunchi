@@ -35,7 +35,10 @@ async fn rotation_after_full_progress_is_recorded_with_the_pin_once() {
             _ => normal(path, b),
         })
         .await;
-    assert_eq!(done.result.as_deref(), Some("first answer"));
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("first answer")
+    );
     let pin = || -> String {
         db.query_row(
             "SELECT value FROM provider_state WHERE key LIKE 'pin:sha256:%'",
@@ -107,7 +110,10 @@ async fn rotation_beyond_the_approval_budget_fails_and_keeps_the_old_pin() {
             normal(path, b)
         })
         .await;
-    assert_eq!(done.error.as_deref(), Some("Muse event budget exceeded"));
+    assert_eq!(
+        done.error.as_ref().map(|text| text.raw()),
+        Some("Muse event budget exceeded")
+    );
     let stored: i64 = db
         .query_row(
             "SELECT count(*) FROM events WHERE kind='approval'",
@@ -158,7 +164,7 @@ async fn refused_rotation_event_leaves_the_old_pin_for_the_next_task() {
         })
         .await;
     assert_eq!((pin(), posts), (old.clone(), 0));
-    assert!(done.error.unwrap().contains("event refused"));
+    assert!(done.error.unwrap().raw().contains("event refused"));
 
     db.execute_batch("DROP TRIGGER refuse").unwrap();
     assert_eq!(rig.run(normal).await.state, TaskState::Completed);
@@ -195,7 +201,11 @@ async fn warning_only_in_follow_up_history_blocks_and_is_acknowledged_once() {
         .await;
     assert_eq!(done.state, TaskState::Failed);
     let block = rig.hub.routes().await.unwrap().remove(0).disabled.unwrap();
-    assert!(block.reason.contains("warning"), "{}", block.reason);
+    assert!(
+        block.reason.raw().contains("warning"),
+        "{}",
+        block.reason.shown()
+    );
     let cursor = || -> String {
         db.query_row(
             "SELECT value FROM provider_state WHERE key LIKE 'cursor:sha256:%'",
@@ -232,6 +242,6 @@ async fn warning_only_in_follow_up_history_blocks_and_is_acknowledged_once() {
             _ => normal(path, b),
         })
         .await;
-    assert_eq!(next.result.as_deref(), Some("ok"));
+    assert_eq!(next.result.as_ref().map(|text| text.raw()), Some("ok"));
     assert_eq!(posts, 1);
 }

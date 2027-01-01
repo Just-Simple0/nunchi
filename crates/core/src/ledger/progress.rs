@@ -111,8 +111,8 @@ mod tests {
         let id = ledger.create_task("a", "start").unwrap().id;
         let report = |text| ledger.record(&id, &ProviderEvent::Progress(text)).unwrap();
         report(NOTICE.into());
-        report("x".repeat(8 * 1024 * 1024));
-        report("y".repeat(8 * 1024 * 1024));
+        report("x".repeat(8 * 1024 * 1024).into());
+        report("y".repeat(8 * 1024 * 1024).into());
         let events = ledger
             .history(&HistoryQuery {
                 limit: 4,
@@ -127,7 +127,7 @@ mod tests {
         let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
         let id = ledger.create_task("a", "start").unwrap().id;
         let report = |text| ledger.record(&id, &ProviderEvent::Progress(text)).unwrap();
-        report("\0".repeat(8 * 1024 * 1024 - 1));
+        report("\0".repeat(8 * 1024 * 1024 - 1).into());
         report("xx".into());
         report("z".into());
         let last = ledger
@@ -156,7 +156,7 @@ mod tests {
         let path = dir.path().join("ledger.db");
         let ledger = Ledger::open(&path).unwrap();
         let id = ledger.create_task("a", "start").unwrap().id;
-        let oversized = ProviderEvent::Progress("x".repeat(8 * 1024 * 1024 + 1));
+        let oversized = ProviderEvent::Progress("x".repeat(8 * 1024 * 1024 + 1).into());
         ledger.record(&id, &oversized).unwrap();
         ledger
             .record(&id, &ProviderEvent::Reply("done".into()))
@@ -187,7 +187,9 @@ mod tests {
         let ledger = Ledger::open(std::path::Path::new(":memory:")).unwrap();
         let id = ledger.create_task("a", "start").unwrap().id;
         let record = |event| ledger.record(&id, &event).unwrap();
-        record(ProviderEvent::Progress("\0".repeat(8 * 1024 * 1024 - 4)));
+        record(ProviderEvent::Progress(
+            "\0".repeat(8 * 1024 * 1024 - 4).into(),
+        ));
         record(ProviderEvent::Progress("\0끝".into()));
         record(ProviderEvent::Progress("x".into()));
         record(ProviderEvent::Progress("y".into()));
@@ -208,7 +210,10 @@ mod tests {
             ApprovalState::Answered
         );
         let failed = record(ProviderEvent::Failed("offline".into()));
-        assert_eq!(failed.error.as_deref(), Some("offline"));
+        assert_eq!(
+            failed.error.as_ref().map(|text| text.raw()),
+            Some("offline")
+        );
         record(ProviderEvent::Progress("late".into()));
         let tail = ledger
             .history(&HistoryQuery {

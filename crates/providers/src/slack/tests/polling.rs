@@ -74,7 +74,7 @@ async fn unmarked_answer_completes_after_the_quiet_time() {
         })
     })
     .await;
-    assert_eq!(task.result.as_deref(), Some("answer"));
+    assert_eq!(task.result.as_ref().map(|text| text.raw()), Some("answer"));
     assert_eq!(finished, 50 + 120);
     let kinds: Vec<_> = events(&hub).await.into_iter().skip(1).collect();
     assert_eq!(

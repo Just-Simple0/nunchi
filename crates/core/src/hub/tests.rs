@@ -156,7 +156,7 @@ async fn a_full_event_queue_refuses_an_event_and_loses_none() {
     let id = hub.submit("agent", "x").await.unwrap().id;
     let task = hub.wait(&id, LONG).await.unwrap();
     let error = task.error.expect("the queue took every event");
-    assert!(error.contains("4096 are waiting"), "{error}");
+    assert!(error.raw().contains("4096 are waiting"), "{error:?}");
     let db = rusqlite::Connection::open(&path).unwrap();
     let count = |kind: &str, text: &str| {
         let sql = "SELECT count(*) FROM events WHERE kind = ?1 AND text = ?2";
@@ -231,7 +231,7 @@ async fn stop_beside_a_spinning_adapter(emits: bool) {
     );
     let task = next.task(&id).await.unwrap();
     assert_eq!(
-        task.error.as_deref(),
+        task.error.as_ref().map(|text| text.raw()),
         Some("the daemon stopped before the agent finished; not re-sent")
     );
 }

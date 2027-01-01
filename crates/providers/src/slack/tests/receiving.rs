@@ -48,7 +48,10 @@ async fn one_escaped_mention_then_only_the_assistants_answers_from_every_page() 
     );
     let prompt = "<!channel> <@U0PERSON01> a & b &lt;";
     let (task, hub) = Fake::new().await.run(router, prompt).await;
-    assert_eq!(task.result.as_deref(), Some("1 < 2 &amp; &lt;"));
+    assert_eq!(
+        task.result.as_ref().map(|text| text.raw()),
+        Some("1 < 2 &amp; &lt;")
+    );
     assert_eq!(
         events(&hub).await,
         [
@@ -132,7 +135,7 @@ async fn assistant_is_the_configured_user_and_app_together() {
         );
         let (task, hub) = Fake::configured(&config).await.run(router, "go").await;
         let expected = if line_break { "one\n\ntwo" } else { "one  two" };
-        assert_eq!(task.result.as_deref(), Some(expected));
+        assert_eq!(task.result.as_ref().map(|text| text.raw()), Some(expected));
         assert_eq!(events(&hub).await.len(), 3);
         let posts = posts.lock().unwrap();
         assert!(posts[0]["text"].as_str().unwrap().starts_with(&start));
@@ -158,5 +161,5 @@ async fn text_read_before_a_failure_is_kept() {
     let (task, hub) = Fake::new().await.run(router, "go").await;
     assert_eq!(task.state, TaskState::Failed);
     assert_eq!(events(&hub).await[2], (EventKind::Progress, "par".into()));
-    assert!(task.error.unwrap().contains("already in Slack"));
+    assert!(task.error.unwrap().raw().contains("already in Slack"));
 }

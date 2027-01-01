@@ -1,6 +1,7 @@
 //! Durable pickup policy and the only operations exposed to the inbox server.
 use crate::model::{TaskState, Transport};
 use crate::request::{RequestAction, RequestOutcome};
+use crate::text::ExternalText;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 
@@ -66,7 +67,7 @@ pub(crate) fn escaped_len(text: &str) -> usize {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Answer {
-    pub text: String,
+    pub text: ExternalText,
     #[serde(rename = "final")]
     pub is_final: bool,
     pub idempotency_key: String,
@@ -107,7 +108,7 @@ impl Action {
 pub struct Preview {
     pub id: String,
     pub created_at: i64,
-    pub preview: String,
+    pub preview: ExternalText,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -120,7 +121,7 @@ pub enum Outcome {
         #[serde(default)]
         requester: Option<String>,
         id: String,
-        text: String,
+        text: ExternalText,
         state: TaskState,
         claims: u32,
     },

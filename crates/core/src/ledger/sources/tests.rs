@@ -158,7 +158,7 @@ fn reading_progress_does_not_look_for_earlier_replies() {
     let ledger = ledger();
     let task = send(&ledger, None, None).unwrap();
     for n in 0..2_000 {
-        let progress = ProviderEvent::Progress(n.to_string());
+        let progress = ProviderEvent::Progress(n.to_string().into());
         ledger.record(&task.id, &progress).unwrap();
     }
     let conn = ledger.lock();
@@ -189,7 +189,7 @@ fn history_marks_the_stored_reply_and_the_source_of_a_task() {
     let results: Vec<&str> = events
         .iter()
         .filter(|event| event.is_result)
-        .map(|event| &*event.text)
+        .map(|event| event.text.raw())
         .collect();
     assert_eq!(results, ["found it"]);
     for event in &events {

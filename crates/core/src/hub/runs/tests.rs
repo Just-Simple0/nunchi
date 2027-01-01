@@ -315,7 +315,7 @@ async fn a_run_goes_from_agent_to_agent_by_itself_and_ends_at_its_number() {
     for step in 0..=3 {
         let (agent, task, sink) = daemon.arrival().await;
         assert_eq!(agent, ["a", "b"][step % 2]);
-        assert_eq!(task.prompt.contains("참고 자료 시작"), step > 0);
+        assert_eq!(task.prompt.raw().contains("참고 자료 시작"), step > 0);
         answer(&sink, "answer");
         // Said twice, and once more when the next task may be there already.
         answer(&sink, "answer");
@@ -587,7 +587,11 @@ async fn a_run_that_lost_an_event_never_goes_on_and_others_do() {
             lose(&db, &sink, event.clone()).await;
             answer(&sink, "answer");
             let done = daemon.client.wait(&first.id, LIMIT).await.unwrap();
-            assert_eq!(done.result.as_deref(), Some("answer"), "{event:?}");
+            assert_eq!(
+                done.result.as_ref().map(|text| text.raw()),
+                Some("answer"),
+                "{event:?}"
+            );
             daemon.complete_another_run().await;
             if late {
                 assert_eq!(daemon.run("r").await.stop, None);
@@ -643,7 +647,7 @@ async fn omitted_progress_advances_the_cursor_and_the_run_passes_the_reply() {
         .db()
         .execute("UPDATE tasks SET updated_ms=0 WHERE id=?1", [&first.id])
         .unwrap();
-    let oversized = ProviderEvent::Progress("x".repeat(8 * 1024 * 1024 + 1));
+    let oversized = ProviderEvent::Progress("x".repeat(8 * 1024 * 1024 + 1).into());
     sink.emit_with_state(oversized, "cursor", "42")
         .await
         .unwrap();
@@ -663,11 +667,11 @@ async fn omitted_progress_advances_the_cursor_and_the_run_passes_the_reply() {
         .await
         .unwrap();
     assert_eq!(events[0].kind, crate::model::EventKind::Progress);
-    assert!(events[0].text.starts_with("[생략한 진행 기록]"));
+    assert!(events[0].text.raw().starts_with("[생략한 진행 기록]"));
     answer(&sink, "kept answer");
     let (agent, task, _) = daemon.arrival().await;
     assert_eq!(agent, "b");
-    assert!(task.prompt.contains("kept answer"));
+    assert!(task.prompt.raw().contains("kept answer"));
     daemon.stop().await;
 }
 
@@ -753,7 +757,7 @@ async fn a_stored_task_that_cannot_be_sent_fails_and_ends_its_run() {
     let task = daemon.client.status(&run.task.id).await.unwrap();
     assert_eq!((run.step, task.state), (1, TaskState::Failed));
     assert_eq!(
-        task.error.as_deref(),
+        task.error.as_ref().map(|text| text.raw()),
         Some("not sent: agent adapter panicked")
     );
     assert_eq!(daemon.count().await, 2);
@@ -803,7 +807,7 @@ async fn other_news_makes_no_more_tries_questions_or_log_lines() {
     let reply = ProviderEvent::Reply("answer".into());
     sink.emit_with_state(reply, "cursor", "1").await.unwrap();
     for n in 0..200 {
-        let news = ProviderEvent::Progress(n.to_string());
+        let news = ProviderEvent::Progress(n.to_string().into());
         busy.emit_with_state(news, "cursor", "1").await.unwrap();
     }
     answer(&busy, "answer");
@@ -865,7 +869,7 @@ async fn an_event_dropped_when_all_others_are_recorded_ends_the_run_at_once() {
     for _ in 1..QUEUE {
         sink.emit(ProviderEvent::Delivered).unwrap();
     }
-    sink.emit(ProviderEvent::Progress(QUEUE.to_string()))
+    sink.emit(ProviderEvent::Progress(QUEUE.to_string().into()))
         .unwrap();
     let asked = sink.emit_with_state(approval(ApprovalKind::Card), "cursor", "1");
     let mut asked = Box::pin(asked);
@@ -916,7 +920,7 @@ async fn an_unsent_task_whose_failure_is_not_stored_fails_later_and_is_never_sen
     for id in [&second, &plain] {
         let task = daemon.client.wait(id, LIMIT).await.unwrap();
         assert_eq!(
-            task.error.as_deref(),
+            task.error.as_ref().map(|text| text.raw()),
             Some("not sent: agent adapter panicked")
         );
         let sql = "SELECT count(*) FROM events WHERE task_id = ?1 AND kind = 'failed'";

@@ -57,7 +57,11 @@ async fn elided_login_signal_is_idempotent_even_on_memory_recovery() {
             reject(403, nested).await;
             let seen = client.routes().await.unwrap().remove(0).disabled.unwrap();
             assert!(seen.changed_ms > old.changed_ms);
-            assert!(seen.reason.ends_with("(+4 more)"), "{}", seen.reason);
+            assert!(
+                seen.reason.raw().ends_with("(+4 more)"),
+                "{}",
+                seen.reason.shown()
+            );
             assert!(
                 client
                     .enable_route("muse", old.changed_ms, old.confirm)

@@ -77,7 +77,7 @@ impl Provider for Payer {
         sink.emit(ProviderEvent::Approval(ApprovalRequest {
             key: key.clone(),
             kind: ApprovalKind::Card,
-            question: format!("Pay with {} ({})?", SECRETS[1], SECRETS[2]),
+            question: format!("Pay with {} ({})?", SECRETS[1], SECRETS[2]).into(),
             options: vec![SECRETS[3].into(), "decline".into()],
         }))?;
         sink.emit(ProviderEvent::ApprovalResolved {
@@ -106,10 +106,10 @@ impl Provider for Breaker {
     }
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
-        if task.prompt.starts_with("fail") {
-            sink.emit(ProviderEvent::Failed(format!("failed {FAKE_CLOSE}")))
+        if task.prompt.raw().starts_with("fail") {
+            sink.emit(ProviderEvent::Failed(format!("failed {FAKE_CLOSE}").into()))
         } else {
-            sink.emit(ProviderEvent::Reply(format!("reply {FAKE_CLOSE}")))
+            sink.emit(ProviderEvent::Reply(format!("reply {FAKE_CLOSE}").into()))
         }
     }
 }
@@ -368,8 +368,12 @@ async fn owner_view(client: &Client, id: String) -> AgentRequest {
 
 /// Fails without printing the output, which would hold the request.
 fn assert_hidden(tool: &str, output: &str, request: &AgentRequest) {
-    for part in [&request.id, &request.nonce, &request.text] {
-        assert!(!output.contains(part.as_str()), "{tool} exposed a request");
+    for part in [
+        request.id.as_str(),
+        request.nonce.as_str(),
+        request.text.raw(),
+    ] {
+        assert!(!output.contains(part), "{tool} exposed a request");
     }
 }
 
@@ -433,7 +437,7 @@ async fn requests_without_owner_delivery_are_hidden_from_every_tool() {
                 assert_hidden(tool, output, request);
             }
             // A term under three characters is searched another way than a longer one.
-            for term in [request.text.as_str(), "zq"] {
+            for term in [request.text.raw(), "zq"] {
                 let (error, output) = call(&mcp, "get_history", json!({"search": term})).await;
                 assert!(!error && output == "no events", "search found a request");
             }
@@ -457,7 +461,7 @@ async fn requests_without_owner_delivery_are_hidden_from_every_tool() {
             Asked {
                 requester: &delivered.requester,
                 recipient: &delivered.recipient,
-                text: &delivered.text,
+                text: delivered.text.raw(),
                 nonce: &delivered.nonce,
             },
         );
@@ -466,7 +470,7 @@ async fn requests_without_owner_delivery_are_hidden_from_every_tool() {
         assert!(matches!(outcome, DecisionOutcome::Delivered(_)));
         for args in [json!({"search": delivered.text}), json!({})] {
             let (error, history) = call(&mcp, "get_history", args).await;
-            assert!(!error && history.contains(&delivered.text));
+            assert!(!error && history.contains(delivered.text.raw()));
         }
         mcp.cancel().await.unwrap();
     })

@@ -12,6 +12,7 @@ use nunchi_core::model::AskOptions;
 use nunchi_core::relay::{Language, MAX_CHARS, clean_note};
 use nunchi_core::room::{MAX_AGENTS, Room};
 use nunchi_core::run::StartRun;
+use nunchi_core::text::ExternalText;
 use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
 
@@ -52,7 +53,7 @@ pub(crate) struct Press {
     /// Everyone the text goes to, each once.
     pub agents: Vec<String>,
     pub room: Option<String>,
-    pub text: String,
+    pub text: ExternalText,
     pub relayed: Option<Relayed>,
     /// How the page said that the replies are passed on.
     pub run: Option<StartRun>,
@@ -82,7 +83,7 @@ impl Press {
         } = self;
         match (&self.relayed, &self.run) {
             (None, None) => None,
-            (Some(relayed), _) => Some(forms.fingerprint((agents, room, text, relayed))),
+            (Some(relayed), _) => Some(forms.fingerprint((agents, room, text.raw(), relayed))),
             (None, Some(run)) => {
                 Some(forms.fingerprint((agents, room, &run.order, run.hand_overs)))
             }
@@ -96,7 +97,7 @@ impl Press {
         let relayed = relayed.map(|relayed| (&relayed.source, clean_note(&relayed.note)));
         let print = |agents: &[&String]| match &relayed {
             Some(relayed) => forms.fingerprint((agents, true, relayed)),
-            None => forms.fingerprint((agents, false, &self.text)),
+            None => forms.fingerprint((agents, false, self.text.raw())),
         };
         let mut everyone: Vec<&String> = self.agents.iter().collect();
         everyone.sort_unstable();
@@ -274,7 +275,7 @@ async fn hand_over(app: Arc<App>, press: Arc<Press>, index: usize, number: u64) 
         source_task_id: press.relayed.as_ref().map(|relayed| &*relayed.source),
         run: press.run.as_ref(),
     };
-    match app.client.ask_with(agent, &press.text, options).await {
+    match app.client.ask_with(agent, press.text.raw(), options).await {
         Ok(submission) => {
             lock(&app).finish(number);
             Sent::Yes(submission.task.id)
@@ -364,7 +365,7 @@ async fn answer(
             "form" => input.form = value,
             // One for each box that is ticked.
             "agent" => receivers = receivers.and(add_receiver(&mut input.agents, value)),
-            "prompt" => input.text = line_feeds(&value),
+            "prompt" => input.text = line_feeds(&value).into(),
             "room" => input.room = Some(value),
             "path" => run.order.push(value),
             "hand_overs" => run.hand_overs = value.parse().unwrap_or(0),
@@ -378,10 +379,10 @@ async fn answer(
     if let Err((ko, en)) = receivers {
         return turned_down(ko, en);
     }
-    if input.text.trim().is_empty() {
+    if input.text.raw().trim().is_empty() {
         return turned_down("보낼 내용을 적어 줘.", "Enter a task to send.");
     }
-    if input.text.chars().count() > MAX_PROMPT_CHARS {
+    if input.text.raw().chars().count() > MAX_PROMPT_CHARS {
         return turned_down(
             "내용이 너무 길어. 10만 자 아래로 줄여 줘.",
             "Too long. Shorten the task to 100,000 characters or fewer.",

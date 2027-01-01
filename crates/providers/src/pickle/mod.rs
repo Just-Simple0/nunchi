@@ -85,19 +85,20 @@ impl Provider for Pickle {
         let _turn = serial(&self.queue, |event| events.emit(event)).await?;
         if let Some(reason) = self.latch.reason() {
             return Err(ProviderError::Blocked {
-                reason: format!("not sent: an earlier Pickle task hit a block signal ({reason})"),
+                reason: format!("not sent: an earlier Pickle task hit a block signal ({reason})")
+                    .into(),
             });
         }
         let outcome = turn::run(
             &self.session,
             &self.latch,
             &self.settings,
-            &task.prompt,
+            task.prompt.raw(),
             &mut events,
         )
         .await;
         if let Err(ProviderError::Blocked { reason }) = &outcome {
-            self.latch.raise(reason);
+            self.latch.raise(reason.raw());
         }
         outcome
     }

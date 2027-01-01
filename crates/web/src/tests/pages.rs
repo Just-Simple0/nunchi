@@ -44,23 +44,26 @@ async fn only_ever_text(lang: Lang) {
     // Marked, so the recorded reason is told apart from the same text in the prompt.
     daemon.record(
         &failed.id,
-        ProviderEvent::Failed(format!("reason {HOSTILE}")),
+        ProviderEvent::Failed(format!("reason {HOSTILE}").into()),
     );
     let waiting = daemon.ask(HOSTILE, HOSTILE).await;
     daemon.approval(&waiting, HOSTILE, HOSTILE, HOSTILE);
     // One of each place an assistant's text can be shown, with characters that cannot be seen.
     let hidden = |word: &str| format!("{word}{HIDDEN}");
     let working = daemon.ask("helper", &hidden("working")).await;
-    daemon.record(&working.id, ProviderEvent::Progress(hidden("progress")));
+    daemon.record(
+        &working.id,
+        ProviderEvent::Progress(hidden("progress").into()),
+    );
     let replied = daemon.ask("helper", &hidden("prompt")).await;
-    daemon.record(&replied.id, ProviderEvent::Reply(hidden("reply")));
+    daemon.record(&replied.id, ProviderEvent::Reply(hidden("reply").into()));
     let lost = daemon.ask("helper", &hidden("lost")).await;
-    daemon.record(&lost.id, ProviderEvent::Failed(hidden("failure")));
+    daemon.record(&lost.id, ProviderEvent::Failed(hidden("failure").into()));
     let asking = daemon.ask("helper", &hidden("asking")).await;
     daemon.approval(&asking, "hidden", &hidden("question"), &hidden("option"));
     let selected = daemon.ask("helper", "selectors").await;
     let reply = format!("{SELECTED} {ASTRAY}");
-    daemon.record(&selected.id, ProviderEvent::Reply(reply));
+    daemon.record(&selected.id, ProviderEvent::Reply(reply.into()));
     // The daemon refuses a hostile id here, but keeps any reason text.
     let reason = format!(
         r#"<script>alert(1)</script>"'><img src=x>{}"#,
@@ -246,7 +249,7 @@ async fn a_reply_over_the_ipc_limit_shows_fewer_messages() {
     for n in 0..3 {
         daemon.record(
             &task.id,
-            ProviderEvent::Progress(format!("part-{n}{}", "\u{1}".repeat(1 << 20))),
+            ProviderEvent::Progress(format!("part-{n}{}", "\u{1}".repeat(1 << 20)).into()),
         );
     }
     let chat = web.page("/part/chat").await;

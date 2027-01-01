@@ -238,7 +238,7 @@ pub(crate) async fn act(
         }
     };
     if room.archived_ms.is_some() {
-        let archived = || not_saved(lang, Error::Remote(Error::RoomArchived.to_string()));
+        let archived = || not_saved(lang, Error::Remote(Error::RoomArchived.to_string().into()));
         let body = problem.unwrap_or_else(archived);
         return refused(shell(lang, &app, Section::Room(&query.id), title, body).await);
     }
@@ -258,7 +258,7 @@ pub(crate) async fn act(
     }
     if let Err(err) = relay.check(&room.agents) {
         // Worded as the daemon would report it.
-        let problem = not_saved(lang, Error::Remote(err.to_string()));
+        let problem = not_saved(lang, Error::Remote(err.to_string().into()));
         return refused(edit_again(lang, &app, &room, &relay, Some(problem)).await);
     }
     let unconfirmed = (step == "on").then(|| {

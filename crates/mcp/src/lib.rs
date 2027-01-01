@@ -366,7 +366,7 @@ fn error_text(fence: &Fence, err: &Error) -> String {
         | Error::Commit(_)
         | Error::Io(_)
         | Error::Connect(_)
-        | Error::Config(_) => format!("nunchi error:\n{}", fence.wrap(&err.to_string())),
+        | Error::Config(_) => format!("nunchi error:\n{}", fence.wrap(err.for_delivery().raw())),
     };
     if err.is_route_disabled() {
         text.push('\n');

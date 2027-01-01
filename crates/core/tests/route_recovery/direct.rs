@@ -27,12 +27,13 @@ fn overflow_preserves_oldest_reasons_and_invalidates_stale_confirmation() {
             .unwrap();
     }
     let summary = current();
-    assert!(summary.reason.len() <= 512);
-    assert!(summary.reason.starts_with("경고-000-"));
-    let visible = summary.reason.matches("경고-").count();
+    assert!(summary.reason.raw().len() <= 512);
+    assert!(summary.reason.raw().starts_with("경고-000-"));
+    let visible = summary.reason.raw().matches("경고-").count();
     assert!(
         summary
             .reason
+            .raw()
             .ends_with(&format!("(+{} more)", 100 - visible))
     );
     ledger
@@ -40,7 +41,11 @@ fn overflow_preserves_oldest_reasons_and_invalidates_stale_confirmation() {
         .unwrap();
     let next = current();
     assert!(next.changed_ms > summary.changed_ms);
-    assert!(next.reason.ends_with(&format!("(+{} more)", 101 - visible)));
+    assert!(
+        next.reason
+            .raw()
+            .ends_with(&format!("(+{} more)", 101 - visible))
+    );
     assert!(!enable(&ledger, &summary));
 }
 

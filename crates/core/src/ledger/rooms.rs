@@ -81,7 +81,7 @@ impl Ledger {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut room = load(&tx, &change.room_id)?
-            .ok_or_else(|| Error::RoomNotFound(change.room_id.clone()))?;
+            .ok_or_else(|| Error::RoomNotFound(change.room_id.as_str().into()))?;
         match (change.archived, room.archived_ms) {
             (Some(true), None) => room.archived_ms = Some(now_ms()),
             (Some(false), Some(_)) => {
@@ -281,7 +281,7 @@ fn check_registered(
         .iter()
         .find(|agent| !already_in.contains(agent) && !registered(agent))
     {
-        Some(unknown) => Err(Error::UnknownProvider(unknown.clone())),
+        Some(unknown) => Err(Error::UnknownProvider(unknown.as_str().into())),
         None => Ok(()),
     }
 }
@@ -298,7 +298,7 @@ fn check_space(conn: &Connection) -> Result<()> {
 
 /// Puts a new task in the room, unless the room does not take tasks for its agent.
 pub(super) fn assign(conn: &Connection, task: &mut Task, room_id: &str) -> Result<()> {
-    let room = load(conn, room_id)?.ok_or_else(|| Error::RoomNotFound(room_id.to_owned()))?;
+    let room = load(conn, room_id)?.ok_or_else(|| Error::RoomNotFound(room_id.into()))?;
     if room.archived_ms.is_some() {
         return Err(Error::RoomArchived);
     }

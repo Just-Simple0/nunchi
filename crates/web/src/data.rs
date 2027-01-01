@@ -7,6 +7,7 @@ use nunchi_core::model::{
     AgentInfo, Event, HistoryQuery, Task, TaskPage, TaskQuery, TaskState, Transport,
 };
 use nunchi_core::room::{Room, RoomPage, RoomQuery};
+use nunchi_core::text::ExternalText;
 
 /// Only a known local route for every recipient warrants the local-only notice.
 pub(crate) fn all_local<'a>(
@@ -27,8 +28,8 @@ pub(crate) enum Unavailable {
     /// An older build that does not know a request, or a field of one, the dashboard sends.
     Outdated,
     /// The two sides could not understand each other, as two different builds cannot.
-    Mismatch(String),
-    Other(String),
+    Mismatch(ExternalText),
+    Other(ExternalText),
 }
 
 impl From<Error> for Unavailable {
@@ -37,9 +38,10 @@ impl From<Error> for Unavailable {
             Error::DaemonUnavailable(_) => Self::NotRunning,
             Error::DaemonOutdated => Self::Outdated,
             err @ (Error::Protocol(_) | Error::VersionMismatch { .. }) => {
-                Self::Mismatch(err.to_string())
+                Self::Mismatch(err.to_string().into())
             }
-            other => Self::Other(other.to_string()),
+            Error::Remote(message) => Self::Other(message),
+            other => Self::Other(other.to_string().into()),
         }
     }
 }
@@ -88,7 +90,7 @@ pub(crate) async fn room(client: &Client, id: &str) -> Result<Option<Room>, Unav
 /// One task, or `None` when there is none with this id.
 pub(crate) async fn task(client: &Client, id: &str) -> Result<Option<Task>, Unavailable> {
     // The daemon reports errors as text, so its own wording of this one is compared whole.
-    let not_found = Error::TaskNotFound(id.to_owned()).to_string();
+    let not_found = Error::TaskNotFound(id.into()).for_delivery();
     match client.status(id).await {
         Err(Error::Remote(message)) if message == not_found => Ok(None),
         found => Ok(Some(found?)),

@@ -131,7 +131,7 @@ async fn a_start_that_cannot_turn_a_requester_off_still_serves_and_logs_no_text(
     let hub = start(&path, agents);
     let lines = std::mem::take(&mut *logged.0.lock().unwrap());
     assert_eq!(lines.len(), 1);
-    for private in [&rig.row.text, &rig.row.nonce, &rig.row.id, "first"] {
+    for private in [rig.row.text.raw(), &rig.row.nonce, &rig.row.id, "first"] {
         assert!(!lines[0].contains(private));
     }
     let answer = hub.decide_request(rig.row.id.clone(), confirm(&rig.row));

@@ -44,7 +44,9 @@ impl Provider for Suspending {
                 reason: "account suspended".into(),
             });
         }
-        sink.emit(ProviderEvent::Reply(format!("ok: {}", task.prompt)))
+        sink.emit(ProviderEvent::Reply(
+            format!("ok: {}", task.prompt.raw()).into(),
+        ))
     }
 
     fn route_enabled(&self) {
@@ -66,7 +68,7 @@ async fn blocked_send_disables_route_until_confirmed_enable() {
     let failed = hub.wait(&task.id, bound).await.unwrap();
     assert_eq!(failed.state, TaskState::Failed);
     assert_eq!(
-        failed.error.as_deref(),
+        failed.error.as_ref().map(|text| text.raw()),
         Some("route blocked by the agent: account suspended")
     );
     let kinds: Vec<_> = hub
@@ -94,7 +96,7 @@ async fn blocked_send_disables_route_until_confirmed_enable() {
     let block = route(&routes, "suspending").disabled.clone().unwrap();
     assert_eq!(route(&routes, "suspending").transport, Transport::Private);
     assert_eq!(
-        (block.reason.as_str(), block.source),
+        (block.reason.raw(), block.source),
         ("account suspended", BlockSource::Ledger)
     );
     assert_eq!(route(&routes, "steady").disabled, None);
@@ -150,7 +152,10 @@ async fn blocked_send_disables_route_until_confirmed_enable() {
     let task = hub.submit("suspending", "after").await.unwrap();
     let done = hub.wait(&task.id, bound).await.unwrap();
     assert_eq!(done.state, TaskState::Completed);
-    assert_eq!(done.result.as_deref(), Some("ok: after"));
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("ok: after")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -175,7 +180,7 @@ async fn block_the_ledger_refuses_still_rejects_the_agent() {
     let task = hub.submit("suspending", "hello").await.unwrap();
     let failed = hub.wait(&task.id, bound).await.unwrap();
     assert_eq!(
-        failed.error.as_deref(),
+        failed.error.as_ref().map(|text| text.raw()),
         Some("route blocked by the agent: account suspended")
     );
     let block = route(&hub.routes().await.unwrap(), "suspending")
@@ -183,7 +188,7 @@ async fn block_the_ledger_refuses_still_rejects_the_agent() {
         .clone()
         .unwrap();
     assert_eq!(
-        (block.reason.as_str(), block.source),
+        (block.reason.raw(), block.source),
         ("account suspended", BlockSource::Marker),
         "the list shows the block the ledger refused"
     );

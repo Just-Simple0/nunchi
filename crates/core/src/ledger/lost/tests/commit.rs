@@ -112,7 +112,7 @@ fn settle(ledger: &Ledger, id: &str, route: Route) {
     } else {
         assert_eq!(task().state, TaskState::Failed);
         assert_eq!(
-            task().error.as_deref(),
+            task().error.as_ref().map(|text| text.raw()),
             Some("not sent: could not confirm the ledger commit")
         );
         assert_eq!(run(ledger).stop, Some(RunStop::Failed));

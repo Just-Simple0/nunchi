@@ -16,8 +16,8 @@ CREATE INDEX tasks_by_source ON tasks(source_task_id, created_ms, id)
 /// Names the task whose reply a new task passes on, unless that has no final reply or is in
 /// another room than the new task. Runs once the new task has its own room.
 pub(super) fn assign(conn: &Connection, task: &mut Task, source_id: &str) -> Result<()> {
-    let source = load_current(conn, source_id)?
-        .ok_or_else(|| Error::SourceNotFound(source_id.to_owned()))?;
+    let source =
+        load_current(conn, source_id)?.ok_or_else(|| Error::SourceNotFound(source_id.into()))?;
     if source.state != TaskState::Completed || source.result.is_none() {
         return Err(Error::SourceNotCompleted);
     }

@@ -107,7 +107,7 @@ async fn confirmed_block_during_keychain_read_prevents_upgrade_and_post() {
                     rig.fake.upgrades.lock().unwrap().len(),
                     usize::from(!before_upgrade)
                 );
-                assert!(result.error.unwrap().contains("disabled"));
+                assert!(result.error.unwrap().raw().contains("disabled"));
                 assert!(
                     !rig.events()
                         .await

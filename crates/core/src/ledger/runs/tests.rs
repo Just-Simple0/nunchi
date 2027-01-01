@@ -142,10 +142,14 @@ fn replies_go_round_in_the_order_until_the_number_is_reached() {
         let mut ends = Vec::new();
         for (index, task) in tasks.iter().enumerate().skip(1) {
             // The user's own request, and only the reply before this one.
-            assert!(task.prompt.starts_with("plan a trip\n\nThe block below"));
-            assert_eq!(task.prompt.matches("answer ").count(), 1);
-            assert!(task.prompt.contains(&format!("\nanswer {index}\n")));
-            ends.push(task.prompt.lines().last().unwrap());
+            assert!(
+                task.prompt
+                    .raw()
+                    .starts_with("plan a trip\n\nThe block below")
+            );
+            assert_eq!(task.prompt.raw().matches("answer ").count(), 1);
+            assert!(task.prompt.raw().contains(&format!("\nanswer {index}\n")));
+            ends.push(task.prompt.raw().lines().last().unwrap());
         }
         ends.sort_unstable();
         ends.dedup();
@@ -166,7 +170,11 @@ fn nothing_a_reply_says_changes_who_is_next_how_often_or_the_words_around_it() {
         let Some(next) = pass(&ledger) else { break };
         task = next;
         went.push_str(&task.agent);
-        let (_, block) = task.prompt.rsplit_once("\n\n[Reference start ").unwrap();
+        let (_, block) = task
+            .prompt
+            .raw()
+            .rsplit_once("\n\n[Reference start ")
+            .unwrap();
         let (code, rest) = block.split_once("]\n").unwrap();
         assert_eq!(rest, format!("{hostile}\n[Reference end {code}]"));
         assert!(!hostile.contains(code));
@@ -216,7 +224,7 @@ fn a_task_handed_over_before_the_stop_goes_on_and_is_the_last() {
     ledger.stop_run(&run(&ledger).id, RunStop::Pressed).unwrap();
     reply(&ledger, &second, "two");
     let second = ledger.task(&second.id).unwrap().unwrap();
-    assert_eq!(second.result.as_deref(), Some("two"));
+    assert_eq!(second.result.as_ref().map(|text| text.raw()), Some("two"));
     assert_eq!((pass(&ledger), count(&ledger)), (None, 2));
 }
 
@@ -238,7 +246,7 @@ fn repeated_and_late_replies_make_no_second_task() {
     }
     assert_eq!(count(&ledger), 2);
     assert_eq!(run(&ledger).stop, None, "a late failure is not this task's");
-    assert!(second.prompt.contains("\nanswer\n"));
+    assert!(second.prompt.raw().contains("\nanswer\n"));
     // The database itself refuses a second task for a step, whoever writes it.
     let other = ledger.create_task("b", "x").unwrap();
     let doubled = join(&ledger.lock(), &other, &id, 1);
@@ -297,7 +305,7 @@ fn answers_refused_with_a_conflict_replayed_or_late_do_not_pass_on_twice() {
         }
     ));
     let second = pass(&ledger).unwrap();
-    assert!(second.prompt.contains("\nnew\n") && !second.prompt.contains("\nold\n"));
+    assert!(second.prompt.raw().contains("\nnew\n") && !second.prompt.raw().contains("\nold\n"));
     for (lease, key) in [(&old, "k1"), (&new, "k2"), (&new, "k3")] {
         let again = answer(lease, key, "again");
         let replayed = matches!(again, Outcome::Replied { replayed: true, .. });

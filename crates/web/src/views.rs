@@ -24,7 +24,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use maud::{DOCTYPE, Html, html};
 use nunchi_core::model::{ApprovalKind, TaskState, Transport};
-use nunchi_core::text::reveal;
+use nunchi_core::text::ExternalText;
 use serde::Deserialize;
 
 use crate::data::Unavailable;
@@ -279,18 +279,18 @@ fn transport_label(lang: Lang, transport: Transport) -> &'static str {
 
 /// Text the daemon or an agent wrote, under a label that says so. It is shown as it is, but for
 /// what cannot be seen: an agent can write it, so nothing is read from it or translated.
-fn recorded(label: &str, text: &str) -> Html {
+fn recorded(label: &str, text: &ExternalText) -> Html {
     html! {
         div class="recorded" {
             span class="label" { (label) }
-            div class="text" { (reveal(text)) }
+            div class="text" { (text.shown()) }
         }
     }
 }
 
 /// Why a task failed: what the dashboard knows, then what was recorded.
 /// A warning about it goes after this, not inside it.
-fn failure(lang: Lang, reason: &str) -> Html {
+fn failure(lang: Lang, reason: &ExternalText) -> Html {
     html! {
         p { (lang.bound("이 일은 끝내지 못했어.", "The task could not be completed.")) }
         (recorded(lang.t("기록된 사유 (원문)", "Recorded reason (original)"), reason))

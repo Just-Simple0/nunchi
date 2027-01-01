@@ -93,9 +93,9 @@ fn dispatch(command: Command, home: &Path, store: Arc<dyn SecretStore>) -> anyho
                 writeln!(
                     out,
                     "{}\t{}\t{}",
-                    super::terminal_text(&row.id),
-                    super::terminal_text(&row.channel),
-                    super::terminal_text(&row.expires_at)
+                    super::terminal_text(row.id.raw()),
+                    super::terminal_text(row.channel.raw()),
+                    super::terminal_text(row.expires_at.raw())
                 )?;
             }
             Ok(())

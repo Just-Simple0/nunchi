@@ -84,7 +84,14 @@ impl Fake {
             result = axum::serve(self.listener, router) => panic!("server stopped: {result:?}"),
         };
         assert!(task.state.is_terminal());
-        assert!(!task.error.as_deref().unwrap_or_default().contains(TOKEN));
+        assert!(
+            !task
+                .error
+                .as_ref()
+                .map(|text| text.raw())
+                .unwrap_or_default()
+                .contains(TOKEN)
+        );
         (task, self.hub)
     }
 }
@@ -96,7 +103,10 @@ async fn events(hub: &Hub) -> Vec<(EventKind, String)> {
     };
     let mut events = hub.history(&query).await.unwrap();
     events.sort_by_key(|event| event.seq);
-    events.into_iter().map(|e| (e.kind, e.text)).collect()
+    events
+        .into_iter()
+        .map(|e| (e.kind, e.text.raw().to_owned()))
+        .collect()
 }
 
 fn accepted() -> Json<Value> {
@@ -138,8 +148,12 @@ async fn token_errors_point_to_the_login_command() {
     for (router, delivered) in [(on_post, false), (on_read, true)] {
         let (task, _) = Fake::new().await.run(router, "go").await;
         let error = task.error.unwrap();
-        assert!(error.contains("`nunchi login slack`"));
-        assert_eq!(error.contains("already in Slack"), delivered, "{error}");
+        assert!(error.raw().contains("`nunchi login slack`"));
+        assert_eq!(
+            error.raw().contains("already in Slack"),
+            delivered,
+            "{error:?}"
+        );
     }
     assert_eq!(posts.lock().unwrap().len(), 2);
 
@@ -147,7 +161,7 @@ async fn token_errors_point_to_the_login_command() {
     let account = token_account(fake.home.path(), &fake.settings.base).unwrap();
     assert!(fake.store.delete(&account).unwrap());
     let (task, _) = fake.run(Router::new(), "go").await;
-    assert!(task.error.unwrap().contains("`nunchi login slack`"));
+    assert!(task.error.unwrap().raw().contains("`nunchi login slack`"));
 }
 
 #[test]

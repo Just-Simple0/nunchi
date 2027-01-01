@@ -123,7 +123,10 @@ fn v2_tasks_are_preserved_but_never_exposed_as_inbox_tasks() {
     assert!(ledger.expire(&ledger.lock(), deadline).unwrap());
     let failed = ledger.task(&unclaimed.id).unwrap().unwrap();
     assert_eq!(failed.state, TaskState::Failed);
-    assert_eq!(failed.error.as_deref(), Some("expired: not picked up"));
+    assert_eq!(
+        failed.error.as_ref().map(|text| text.raw()),
+        Some("expired: not picked up")
+    );
 }
 
 #[test]

@@ -84,7 +84,7 @@ async fn two_connections_deliver_one_task_and_return_one_answer() {
         else {
             panic!()
         };
-        assert!(view.answer.as_deref() == Some("done"));
+        assert!(view.answer.as_ref().map(|text| text.raw()) == Some("done"));
         assert_eq!(
             client
                 .tasks(TaskQuery {

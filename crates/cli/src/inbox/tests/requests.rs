@@ -132,7 +132,7 @@ pub(super) async fn deliver(client: &Client) -> String {
         Asked {
             requester: &row.requester,
             recipient: &row.recipient,
-            text: &row.text,
+            text: row.text.raw(),
             nonce: &row.nonce,
         },
     );
@@ -172,7 +172,7 @@ async fn a_request_is_filed_followed_and_answered_without_waking_its_requester()
         quiet().await;
         let row = client.agent_requests(Default::default()).await.unwrap();
         let row = &row.page.requests[0];
-        assert_eq!((&*row.requester, &*row.text), ("alpha", TEXT));
+        assert_eq!((&*row.requester, row.text.raw()), ("alpha", TEXT));
         let next = filed["next"].as_str().unwrap();
         assert!(!next.trim().is_empty(), "{filed}");
         assert_eq!(

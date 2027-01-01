@@ -244,7 +244,7 @@ impl Ledger {
     ) -> Result<Task> {
         self.recording(task_id, None, |tx| {
             let current =
-                load_task(tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.to_owned()))?;
+                load_task(tx, task_id)?.ok_or_else(|| Error::TaskNotFound(task_id.into()))?;
             let task = Self::append(tx, current, event, now_ms())?;
             if let Some((agent, key, value)) = write {
                 state::put(tx, agent, key, value)?;
@@ -399,7 +399,7 @@ impl Ledger {
         for row in stmt.query_map(params_from_iter(args.iter()), event_from_row)? {
             let event = row?;
             remaining = remaining
-                .checked_sub(event.text.len())
+                .checked_sub(event.text.raw().len())
                 .ok_or(Error::HistoryTooLarge)?;
             events.push(event);
         }
@@ -533,7 +533,7 @@ fn insert_task(conn: &Connection, agent: &str, prompt: &str) -> Result<Task> {
     let task = Task {
         id: uuid::Uuid::now_v7().to_string(),
         agent: agent.to_owned(),
-        prompt: prompt.to_owned(),
+        prompt: prompt.into(),
         state: TaskState::Submitted,
         result: None,
         error: None,
@@ -575,7 +575,9 @@ fn insert_event(
     ts_ms: i64,
 ) -> Result<bool> {
     match event {
-        ProviderEvent::Progress(text) if !progress::fits(conn, task_id, text)? => return Ok(false),
+        ProviderEvent::Progress(text) if !progress::fits(conn, task_id, text.raw())? => {
+            return Ok(false);
+        }
         ProviderEvent::Note(text) => {
             progress::note(conn, task_id, progress::Note::Adapter(text), ts_ms)?;
         }
@@ -694,6 +696,18 @@ pub(crate) fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .expect("system clock is before 1970");
     i64::try_from(since_epoch.as_millis()).expect("timestamp fits in i64")
+}
+
+impl FromSql for crate::text::ExternalText {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        String::column_result(value).map(Self::from)
+    }
+}
+
+impl ToSql for crate::text::ExternalText {
+    fn to_sql(&self, target: Assign<'_>) -> rusqlite::Result<()> {
+        self.raw().to_sql(target)
+    }
 }
 
 macro_rules! sql_text_enum {
@@ -840,7 +854,7 @@ mod tests {
         let task = next.task(id).await.unwrap();
         assert_eq!(task.state, TaskState::Failed);
         assert_eq!(
-            task.error.as_deref(),
+            task.error.as_ref().map(|text| text.raw()),
             Some("the daemon stopped before the agent finished; not re-sent")
         );
         assert_eq!(
@@ -963,7 +977,10 @@ mod tests {
             .busy_handler(Some(move |_| other.execute_batch("COMMIT").is_ok()))
             .unwrap();
         let task = ledger.record(&id, &ProviderEvent::Reply("ok".into()));
-        assert_eq!(task.unwrap().result.as_deref(), Some("ok"));
+        assert_eq!(
+            task.unwrap().result.as_ref().map(|text| text.raw()),
+            Some("ok")
+        );
     }
 
     #[test]
@@ -1018,7 +1035,7 @@ mod tests {
             .unwrap();
         // Final replies can still exceed the history limit together.
         let other = ledger.create_task("echo", "next").unwrap();
-        let reply = ProviderEvent::Reply("\0".repeat((8 << 20) + 1));
+        let reply = ProviderEvent::Reply("\0".repeat((8 << 20) + 1).into());
         ledger.record(&task.id, &reply).unwrap();
         ledger.record(&other.id, &reply).unwrap();
         let err = ledger
@@ -1038,7 +1055,7 @@ mod tests {
         let (ledger, _dir) = ledger();
         let task = ledger.create_task("echo", "start").unwrap();
         for step in 0..2 {
-            let progress = ProviderEvent::Progress(format!("code 987654 step {step}"));
+            let progress = ProviderEvent::Progress(format!("code 987654 step {step}").into());
             ledger.record(&task.id, &progress).unwrap();
         }
         for n in 0..3 {
@@ -1064,7 +1081,7 @@ mod tests {
             );
             let hidden = vec![EventKind::Approval, EventKind::ApprovalResolved];
             let kept = ledger.history(&query(hidden)).unwrap();
-            let texts: Vec<&str> = kept.iter().map(|e| e.text.as_str()).collect();
+            let texts: Vec<&str> = kept.iter().map(|e| e.text.raw()).collect();
             assert_eq!(
                 texts,
                 ["code 987654 step 0", "code 987654 step 1"],
@@ -1089,7 +1106,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let texts: Vec<_> = events.iter().map(|e| e.text.as_str()).collect();
+        let texts: Vec<_> = events.iter().map(|e| e.text.raw()).collect();
         assert_eq!(texts, ["first", "second"]);
     }
 
@@ -1105,7 +1122,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(after.state, TaskState::Completed);
-        assert_eq!(after.result.as_deref(), Some("booked"));
+        assert_eq!(after.result.as_ref().map(|text| text.raw()), Some("booked"));
         assert_eq!(after.error, None);
         let kinds: Vec<_> = ledger
             .history(&HistoryQuery {
@@ -1131,7 +1148,10 @@ mod tests {
             ledger.record(&task.id, &reply).unwrap();
         }
         let stored = ledger.task(&task.id).unwrap().unwrap();
-        assert_eq!(stored.result.as_deref(), Some("booked"));
+        assert_eq!(
+            stored.result.as_ref().map(|text| text.raw()),
+            Some("booked")
+        );
     }
 
     #[test]

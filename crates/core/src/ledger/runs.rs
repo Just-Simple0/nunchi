@@ -222,7 +222,7 @@ impl Ledger {
         let passed = Passed {
             note: &request,
             author: &last.agent,
-            reply,
+            reply: reply.raw(),
         };
         let next = || -> Result<std::result::Result<(Task, Route), RunStop>> {
             let room = rooms::load(&tx, &room_id)?;
@@ -288,7 +288,7 @@ impl Ledger {
             Some(id) => rooms::load_with_run(&tx, &id)?,
             None => None,
         };
-        let room = room.ok_or_else(|| Error::RunNotFound(run_id.to_owned()))?;
+        let room = room.ok_or_else(|| Error::RunNotFound(run_id.into()))?;
         self.commit(tx, true, None)
             .inspect_err(|_| self.lose(run_id))?;
         Ok(room)

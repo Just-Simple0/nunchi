@@ -31,7 +31,7 @@ pub async fn list(client: &Client) -> anyhow::Result<()> {
 }
 
 fn describe(block: &RouteBlock) -> String {
-    let reason = terminal_text(&block.reason);
+    let reason = terminal_text(block.reason.raw());
     match block.source {
         BlockSource::Ledger => reason,
         BlockSource::Marker => {
@@ -66,7 +66,7 @@ pub async fn enable(client: &Client, agent: &str) -> anyhow::Result<()> {
             "agent `{}` route `{}` state is unknown and stays blocked: {}",
             terminal_text(agent),
             route.transport,
-            terminal_text(&block.reason)
+            terminal_text(block.reason.raw())
         );
     }
     println!(

@@ -86,11 +86,11 @@ impl Hub {
         }
     }
 
-    pub(crate) async fn disable_route(&self, agent: String, reason: String) -> Result<Route> {
+    pub(crate) async fn disable_route(&self, agent: String, reason: ExternalText) -> Result<Route> {
         let _admission = self.enter()?;
         // Login can precede registration or target a different transport than the running daemon.
         let transport = Transport::Private;
-        Self::validate_block(&agent, &reason)?;
+        Self::validate_block(&agent, reason.raw())?;
         self.state(&agent, transport).disable_route(reason).await;
         Ok(self
             .effective_routes(vec![(agent, transport)])
@@ -116,7 +116,7 @@ impl StateStore {
             .await
     }
 
-    pub(super) fn found_block(&self) -> Option<String> {
+    pub(super) fn found_block(&self) -> Option<ExternalText> {
         lock(&self.found_block).clone()
     }
 
@@ -134,7 +134,11 @@ impl StateStore {
         let Some(reason) = &*found else {
             return;
         };
-        match self.ledger.markers.add(&self.agent, self.transport, reason) {
+        match self
+            .ledger
+            .markers
+            .add(&self.agent, self.transport, reason.raw())
+        {
             Ok(()) => *found = None,
             Err(err) => {
                 tracing::error!(agent = %self.agent, transport = %self.transport, %err, "could not write the marker file; a restart loses this route block")
@@ -142,21 +146,23 @@ impl StateStore {
         }
     }
 
-    pub(super) async fn disable_route(&self, reason: String) {
-        tracing::warn!(agent = %self.agent, transport = %self.transport, reason = %crate::text::reveal(&crate::ledger::display_text(&reason)), "kill switch disabled the route");
+    pub(super) async fn disable_route(&self, reason: ExternalText) -> ExternalText {
+        let bounded = ExternalText::from(crate::ledger::display_text(reason.raw()));
+        tracing::warn!(agent = %self.agent, transport = %self.transport, reason = %bounded.shown(), "kill switch disabled the route");
         let (state, recorded) = (self.clone(), reason.clone());
         let result = self
             .ledger
             .blocking(move |_| {
-                state.record_block(&recorded);
+                state.record_block(recorded.raw());
                 Ok(())
             })
             .await;
         if let Err(err) = result {
             // The runtime is stopping and dropped the call, but the next start needs the block.
             tracing::error!(agent = %self.agent, %err, "recording the route block on the stopping runtime");
-            self.record_block(&reason);
+            self.record_block(reason.raw());
         }
+        bounded
     }
 
     pub(super) fn record_block(&self, reason: &str) {

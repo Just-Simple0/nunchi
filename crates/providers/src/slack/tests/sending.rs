@@ -17,7 +17,7 @@ async fn unconfirmed_post_is_never_sent_again() {
         let status = StatusCode::from_u16(status).unwrap();
         let router = posting(&posts, move || (status, body.clone()));
         let (task, hub) = Fake::new().await.run(router, "go").await;
-        assert!(task.error.unwrap().contains("may have been posted"));
+        assert!(task.error.unwrap().raw().contains("may have been posted"));
         assert_eq!(posts.lock().unwrap().len(), 1);
         assert_eq!(events(&hub).await[1].0, EventKind::Failed);
     }
@@ -39,7 +39,7 @@ async fn dropped_connection_after_the_post_is_not_retried() {
         () = server => unreachable!(),
         result = fake.hub.wait(&task.id, LIMIT) => result.unwrap(),
     };
-    assert!(task.error.unwrap().contains("may have been posted"));
+    assert!(task.error.unwrap().raw().contains("may have been posted"));
     assert_eq!(requests, 1);
 }
 

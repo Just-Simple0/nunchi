@@ -65,9 +65,9 @@ impl From<ApiError> for ProviderError {
     fn from(err: ApiError) -> Self {
         match err {
             ApiError::Suspended { .. } | ApiError::LoginBlocked { .. } => ProviderError::Blocked {
-                reason: err.to_string(),
+                reason: err.to_string().into(),
             },
-            _ => ProviderError::Failed(err.to_string()),
+            _ => ProviderError::Failed(err.to_string().into()),
         }
     }
 }

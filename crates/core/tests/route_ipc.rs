@@ -237,7 +237,7 @@ async fn disable_then_confirmed_enable_clears_block_and_calls_hook_once() {
         assert_eq!(provider.0.load(Ordering::SeqCst), 1);
         let task = client.ask("demo", "after").await.unwrap();
         let done = client.wait(&task.id, LIMIT).await.unwrap();
-        assert_eq!(done.result.as_deref(), Some("after"));
+        assert_eq!(done.result.as_ref().map(|text| text.raw()), Some("after"));
         stop.send(()).unwrap();
     };
     let running = server.run(hub, async { shutdown.await.unwrap() });

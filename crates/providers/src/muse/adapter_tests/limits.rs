@@ -29,7 +29,7 @@ async fn approval_changes_do_not_consume_progress_slots() {
         ]))),
         _ => normal(path, b),
     }).await;
-    assert_eq!(done.result.as_deref(), Some("answer"));
+    assert_eq!(done.result.as_ref().map(|text| text.raw()), Some("answer"));
     let db = Connection::open(ledger_path(rig.home.path())).unwrap();
     let count: i64 = db
         .query_row(
@@ -68,7 +68,7 @@ async fn approval_counts_only_nonempty_labels_and_rejects_seventeen() {
             assert_eq!(rows[0].options, ["허용"; 16]);
         } else {
             assert_eq!(
-                done.error.as_deref(),
+                done.error.as_ref().map(|text| text.raw()),
                 Some("Muse approval exceeds 16 options")
             );
             assert!(rows.is_empty());
@@ -136,5 +136,5 @@ async fn first_warning_is_recorded_before_the_cursor_and_acknowledged_once() {
             _ => normal(path, b),
         })
         .await;
-    assert_eq!(next.result.as_deref(), Some("ok"));
+    assert_eq!(next.result.as_ref().map(|text| text.raw()), Some("ok"));
 }

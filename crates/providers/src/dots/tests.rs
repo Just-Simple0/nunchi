@@ -131,7 +131,7 @@ async fn accepted_once_then_progress_and_reply_with_sequence_cursor() {
         );
     let prompt = "가".repeat(16_000);
     let (task, hub) = fake.run(app, &prompt).await;
-    assert_eq!(task.result.as_deref(), Some("완료"));
+    assert_eq!(task.result.as_ref().map(|text| text.raw()), Some("완료"));
     assert_eq!(
         rx.try_recv().unwrap(),
         json!({"text":prompt,"channel":"work","idempotency_key":task.id,"metadata":{"nunchi_task":task.id}})
@@ -171,7 +171,7 @@ async fn terminal_status_and_response_failures_reach_the_ledger() {
             .run(routes(status, json!([])), "go")
             .await;
         assert_eq!(
-            task.error.as_deref(),
+            task.error.as_ref().map(|text| text.raw()),
             Some(
                 format!("{code}: reconnect the plugin and ask the dot to subscribe again").as_str()
             )
@@ -203,7 +203,7 @@ async fn terminal_status_and_response_failures_reach_the_ledger() {
             .await
             .run(routes(status, json!([])), "go")
             .await;
-        assert_eq!(task.error.as_deref(), Some(expected));
+        assert_eq!(task.error.as_ref().map(|text| text.raw()), Some(expected));
     }
     let status = json!({"delivery_status":"cancelled","error":"request_superseded","reply_status":"cancelled","superseded_by":"req_2"});
     let messages = json!([{"kind":"cancel","sequence":1,"superseded_by":"req_2"}]);
@@ -211,7 +211,10 @@ async fn terminal_status_and_response_failures_reach_the_ledger() {
         .await
         .run(routes(status, messages), "go")
         .await;
-    assert_eq!(task.error.as_deref(), Some("superseded by req_2"));
+    assert_eq!(
+        task.error.as_ref().map(|text| text.raw()),
+        Some("superseded by req_2")
+    );
 }
 
 #[tokio::test]
@@ -227,7 +230,7 @@ async fn max_wait_interrupts_a_stalled_poll() {
         );
     let (task, _) = Fake::new("max_wait_secs=10").await.run(app, "go").await;
     assert_eq!(
-        task.error.as_deref(),
+        task.error.as_ref().map(|text| text.raw()),
         Some("dots did not reply within 10 seconds")
     );
     let shortest = Dots::new(
@@ -248,7 +251,7 @@ async fn oversized_unicode_prompt_never_reaches_bridge() {
         .run(Router::new(), &"가".repeat(16001))
         .await;
     assert_eq!(
-        task.error.as_deref(),
+        task.error.as_ref().map(|text| text.raw()),
         Some("dots prompt exceeds 16000 characters")
     );
 }

@@ -86,7 +86,7 @@ fn confirm(row: &AgentRequest) -> Decision {
         Asked {
             requester: &row.requester,
             recipient: &row.recipient,
-            text: &row.text,
+            text: row.text.raw(),
             nonce: &row.nonce,
         },
     );

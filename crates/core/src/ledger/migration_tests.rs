@@ -40,7 +40,11 @@ fn v1_ledger_upgrades_with_its_tasks_and_searchable_history() {
     assert_eq!(version as usize, MIGRATIONS.len());
     let task = ledger.task("t-1").unwrap().unwrap();
     assert_eq!(
-        (task.agent.as_str(), task.state, task.result.as_deref()),
+        (
+            task.agent.as_str(),
+            task.state,
+            task.result.as_ref().map(|text| text.raw())
+        ),
         ("alpha", TaskState::Completed, Some("식당 세 곳"))
     );
     assert_eq!((task.created_ms, task.updated_ms), (10, 20));

@@ -1,3 +1,4 @@
+use crate::text::ExternalText;
 use serde::{Deserialize, Serialize};
 
 use crate::room::RoomRef;
@@ -55,10 +56,10 @@ impl TaskState {
 pub struct Task {
     pub id: String,
     pub agent: String,
-    pub prompt: String,
+    pub prompt: ExternalText,
     pub state: TaskState,
-    pub result: Option<String>,
-    pub error: Option<String>,
+    pub result: Option<ExternalText>,
+    pub error: Option<ExternalText>,
     pub created_ms: i64,
     pub updated_ms: i64,
     /// The task failed after an agent claimed it from its inbox, so part of it may be done.
@@ -265,8 +266,8 @@ pub struct Approval {
     pub agent: String,
     pub key: String,
     pub kind: ApprovalKind,
-    pub question: String,
-    pub options: Vec<String>,
+    pub question: ExternalText,
+    pub options: Vec<ExternalText>,
     pub state: ApprovalState,
     pub created_ms: i64,
     pub updated_ms: i64,
@@ -282,7 +283,7 @@ pub struct Route {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteBlock {
-    pub reason: String,
+    pub reason: ExternalText,
     pub changed_ms: i64,
     /// Identity of the reviewed reasons and transport, independent of persistence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -310,7 +311,7 @@ pub struct Event {
     pub task_id: String,
     pub agent: String,
     pub kind: EventKind,
-    pub text: String,
+    pub text: ExternalText,
     pub ts_ms: i64,
     /// The room its task was sent from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -383,7 +384,7 @@ pub struct TaskSummary {
     pub id: String,
     pub agent: String,
     /// The first characters of the prompt.
-    pub preview: String,
+    pub preview: ExternalText,
     pub state: TaskState,
     pub created_ms: i64,
     pub updated_ms: i64,

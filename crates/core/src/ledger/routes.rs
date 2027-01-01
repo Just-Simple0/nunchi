@@ -105,8 +105,8 @@ impl PendingBlock {
                 == confirm
     }
 
-    pub fn reason(&self) -> String {
-        self.reasons.render().0
+    pub fn reason(&self) -> crate::text::ExternalText {
+        self.reasons.render().0.into()
     }
 
     /// How this block shows while the ledger does not have it.
@@ -122,7 +122,7 @@ impl PendingBlock {
     fn render(&self, source: BlockSource, transport: Transport) -> RouteBlock {
         let (reason, omitted) = self.reasons.render();
         RouteBlock {
-            reason,
+            reason: reason.into(),
             changed_ms: self.changed_ms,
             confirm: Some(self.reasons.confirmation(transport, omitted)),
             source,

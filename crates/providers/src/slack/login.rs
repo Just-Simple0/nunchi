@@ -81,9 +81,11 @@ pub async fn login(args: &[String], home: &Path) -> Result<(), LoginError> {
     .await
     .map_err(|_| LoginError::Failed("terminal task failed".into()))??;
     let identity = save(&agents, &token, Arc::new(Keychain), home).await?;
+    // Debug of a str quotes the name and escapes what cannot be seen.
     println!(
         "logged in to Slack workspace {:?} as {:?}; bot token saved in the macOS keychain",
-        identity.team, identity.user
+        identity.team.raw(),
+        identity.user.raw()
     );
     println!(
         "every agent with transport = \"slack\" uses it; other transports keep their own logins \

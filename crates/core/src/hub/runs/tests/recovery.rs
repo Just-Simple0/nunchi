@@ -93,7 +93,7 @@ async fn a_rolled_back_stop_or_archive_still_blocks_a_late_reply() {
         db.execute_batch("DROP TRIGGER bad_end").unwrap();
         answer(&sink, "late");
         let done = daemon.client.wait(&first.id, LIMIT).await.unwrap();
-        assert_eq!(done.result.as_deref(), Some("late"));
+        assert_eq!(done.result.as_ref().map(|text| text.raw()), Some("late"));
         stopped_without_sending(daemon).await;
     }
 }
@@ -181,7 +181,7 @@ async fn a_stored_claim_wakes_waiters_even_when_commit_reports_failure() {
     daemon.fail_next_commit();
     let claim = Action::Claim(task.id.clone());
     let result = daemon.client.inbox("mailbox", claim).await;
-    assert!(matches!(result, Err(Error::Remote(text)) if text.starts_with("ledger: ")));
+    assert!(matches!(result, Err(Error::Remote(text)) if text.raw().starts_with("ledger: ")));
     assert_eq!(
         daemon.hub.task(&task.id).await.unwrap().state,
         TaskState::Working

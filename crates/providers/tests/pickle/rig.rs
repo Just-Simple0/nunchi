@@ -118,5 +118,8 @@ pub async fn history(hub: &Hub) -> Vec<(EventKind, String)> {
         ..HistoryQuery::default()
     };
     let events = hub.history(&query).await.unwrap();
-    events.into_iter().map(|e| (e.kind, e.text)).collect()
+    events
+        .into_iter()
+        .map(|e| (e.kind, e.text.raw().to_owned()))
+        .collect()
 }

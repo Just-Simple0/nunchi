@@ -36,7 +36,7 @@ async fn public_socket_parent_blocks_tasks_and_subscriptions_before_connect() {
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
-        assert_eq!(result.error.as_deref(), Some(expected));
+        assert_eq!(result.error.as_ref().map(|text| text.raw()), Some(expected));
         assert!(
             matches!(dots.subscriptions().await, Err(ProviderError::Failed(e)) if e == expected)
         );
@@ -99,7 +99,10 @@ async fn missing_default_socket_never_contacts_the_funnel_port() {
         tcp.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert_eq!(result.error.as_deref(), Some("dots-bridge is not running"));
+    assert_eq!(
+        result.error.as_ref().map(|text| text.raw()),
+        Some("dots-bridge is not running")
+    );
 }
 
 #[tokio::test]
@@ -119,7 +122,10 @@ async fn bridge_redirect_never_reaches_target() {
         );
     let (task, _) = Fake::new("").await.run(router, "go").await;
     assert_eq!(rx.len(), 0);
-    assert_eq!(task.error.as_deref(), Some("dots-bridge returned HTTP 302"));
+    assert_eq!(
+        task.error.as_ref().map(|text| text.raw()),
+        Some("dots-bridge returned HTTP 302")
+    );
 }
 
 #[tokio::test]
@@ -177,7 +183,7 @@ async fn http_responses_are_not_retried_or_echoed() {
             }),
         );
         let (task, _) = Fake::new("").await.run(router, "go").await;
-        assert_eq!(task.error.as_deref(), Some(expected));
+        assert_eq!(task.error.as_ref().map(|text| text.raw()), Some(expected));
         assert_eq!(rx.len(), 1);
     }
 }
@@ -246,7 +252,7 @@ async fn dropped_status_request_retries_on_a_fresh_connection() {
         () = server => panic!("server stopped"),
         result = fake.hub.wait(&task.id, LIMIT) => result.unwrap(),
     };
-    assert_eq!(result.result.as_deref(), Some("done"));
+    assert_eq!(result.result.as_ref().map(|text| text.raw()), Some("done"));
 }
 
 #[tokio::test]
@@ -294,7 +300,7 @@ async fn missing_api_key_records_setup_instructions_on_the_task() {
     let result = hub.wait(&task.id, LIMIT).await.unwrap();
     assert_eq!(result.state, nunchi_core::model::TaskState::Failed);
     assert_eq!(
-        result.error.as_deref(),
+        result.error.as_ref().map(|text| text.raw()),
         Some("dots keys not found: run nunchi dots serve first")
     );
 }
@@ -305,5 +311,8 @@ async fn refused_connection_reports_stopped_sidecar() {
     drop(fake.listener);
     let task = fake.hub.submit("dots", "go").await.unwrap();
     let result = fake.hub.wait(&task.id, LIMIT).await.unwrap();
-    assert_eq!(result.error.as_deref(), Some("dots-bridge is not running"));
+    assert_eq!(
+        result.error.as_ref().map(|text| text.raw()),
+        Some("dots-bridge is not running")
+    );
 }

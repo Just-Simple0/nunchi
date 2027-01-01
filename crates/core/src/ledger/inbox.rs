@@ -94,8 +94,8 @@ impl Ledger {
         for (task, claims, max_claims) in due {
             let (event, deadline) = match task.state {
                 TaskState::Submitted if claims == 0 => {
-                    let reason = "expired: not picked up".into();
-                    (Some(ProviderEvent::Failed(reason)), None)
+                    let reason = "expired: not picked up";
+                    (Some(ProviderEvent::Failed(reason.into())), None)
                 }
                 TaskState::Submitted => {
                     let unit = if claims == 1 {
@@ -106,12 +106,12 @@ impl Ledger {
                     let reason = format!(
                         "expired: not picked up again after {claims} {unit}; {PARTIAL_HANDLING}"
                     );
-                    (Some(ProviderEvent::Failed(reason)), None)
+                    (Some(ProviderEvent::Failed(reason.into())), None)
                 }
                 TaskState::Working if claims >= max_claims => (
-                    Some(ProviderEvent::Failed(format!(
-                        "expired: lease expired {claims} times; {PARTIAL_HANDLING}"
-                    ))),
+                    Some(ProviderEvent::Failed(
+                        format!("expired: lease expired {claims} times; {PARTIAL_HANDLING}").into(),
+                    )),
                     None,
                 ),
                 TaskState::Working => (
@@ -272,7 +272,7 @@ impl Queue<'_> {
                         }
                     });
                 }
-                if answer.text.len() > self.policy.max_reply_bytes {
+                if answer.text.raw().len() > self.policy.max_reply_bytes {
                     return Ok(Outcome::TooLarge);
                 }
                 if key.trim().is_empty() || key.len() > 256 {

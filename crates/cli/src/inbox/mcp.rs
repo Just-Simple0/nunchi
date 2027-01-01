@@ -187,7 +187,7 @@ impl Tools {
             id: args.task_id,
             lease: Some(args.lease),
             answer: Answer {
-                text: args.text,
+                text: args.text.into(),
                 is_final: args.is_final,
                 idempotency_key: args.idempotency_key,
             },
@@ -215,7 +215,7 @@ impl Tools {
         };
         let action = RequestAction::File {
             to: args.to,
-            text: args.text,
+            text: args.text.into(),
             idempotency_key: args.idempotency_key,
         };
         // Replies can be allowed larger bodies than REST takes for a request. One of those might

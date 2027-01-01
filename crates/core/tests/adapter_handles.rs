@@ -36,9 +36,9 @@ impl Provider for Cursor {
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
         let previous = sink.state().get("cursor").await?;
-        sink.state().set("cursor", &task.prompt).await?;
+        sink.state().set("cursor", task.prompt.raw()).await?;
         sink.emit(ProviderEvent::Reply(
-            previous.unwrap_or_else(|| "none".into()),
+            previous.unwrap_or_else(|| "none".into()).into(),
         ))
     }
 }
@@ -47,7 +47,7 @@ async fn reply(hub: &Hub, agent: &str, prompt: &str) -> String {
     let task = hub.submit(agent, prompt).await.unwrap();
     let done = hub.wait(&task.id, Duration::from_secs(2)).await.unwrap();
     assert_eq!(done.state, TaskState::Completed);
-    done.result.unwrap()
+    done.result.unwrap().raw().to_owned()
 }
 
 fn cursor_hub(path: &Path) -> Hub {
@@ -84,7 +84,7 @@ impl Provider for Talkative {
 
     async fn send(&self, _: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
         for n in 1..=2050 {
-            sink.emit(ProviderEvent::Progress(n.to_string()))?;
+            sink.emit(ProviderEvent::Progress(n.to_string().into()))?;
         }
         sink.emit(ProviderEvent::Reply("finished".into()))
     }
@@ -96,7 +96,10 @@ async fn progress_limit_keeps_the_reply_and_one_notice() {
     let hub = Hub::new(ledger, vec![Arc::new(Talkative)]).unwrap();
     let task = hub.submit("talkative", "hello").await.unwrap();
     let done = hub.wait(&task.id, Duration::from_secs(30)).await.unwrap();
-    assert_eq!(done.result.as_deref(), Some("finished"));
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("finished")
+    );
     let tail = hub
         .history(&HistoryQuery {
             limit: 3,
@@ -106,7 +109,7 @@ async fn progress_limit_keeps_the_reply_and_one_notice() {
         .unwrap();
     assert_eq!(tail[0].text, "2048");
     assert_eq!(tail[1].kind, EventKind::Progress);
-    assert!(tail[1].text.starts_with("[생략한 진행 기록]"));
+    assert!(tail[1].text.raw().starts_with("[생략한 진행 기록]"));
     assert_eq!(tail[2].kind, EventKind::Reply);
 }
 
@@ -183,10 +186,11 @@ impl Provider for Joint {
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
         sink.emit(ProviderEvent::Delivered)?;
-        let moved = ProviderEvent::Progress(format!("moved to {}", task.prompt));
-        sink.emit_with_state(moved, "cursor", &task.prompt).await?;
+        let moved = ProviderEvent::Progress(format!("moved to {}", task.prompt.raw()).into());
+        sink.emit_with_state(moved, "cursor", task.prompt.raw())
+            .await?;
         let stored = sink.state().get("cursor").await?;
-        sink.emit(ProviderEvent::Reply(stored.unwrap_or_default()))
+        sink.emit(ProviderEvent::Reply(stored.unwrap_or_default().into()))
     }
 }
 
@@ -214,7 +218,7 @@ async fn an_event_and_its_state_are_stored_together_or_not_at_all() {
         let task = hub.submit("joint", "2").await.unwrap();
         let done = hub.wait(&task.id, Duration::from_secs(10)).await.unwrap();
         assert_eq!(done.state, TaskState::Failed, "{table}");
-        assert!(done.error.unwrap().contains("refused"), "{table}");
+        assert!(done.error.unwrap().raw().contains("refused"), "{table}");
         assert_eq!(cursor().unwrap().as_deref(), Some("1"), "{table}");
         db.execute_batch("DROP TRIGGER refuse").unwrap();
     }

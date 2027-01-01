@@ -74,12 +74,12 @@ pub(crate) fn task(task: &Task, notes: &[String], fence: &Fence) -> String {
     {
         let _ = write!(out, "\nnote: {note}");
     }
-    let _ = write!(out, "\nprompt:\n{}", fence.wrap(&task.prompt));
+    let _ = write!(out, "\nprompt:\n{}", fence.wrap(task.prompt.raw()));
     if let Some(result) = &task.result {
-        let _ = write!(out, "\nresult:\n{}", fence.wrap(result));
+        let _ = write!(out, "\nresult:\n{}", fence.wrap(result.raw()));
     }
     if let Some(error) = &task.error {
-        let _ = write!(out, "\nerror:\n{}", fence.wrap(error));
+        let _ = write!(out, "\nerror:\n{}", fence.wrap(error.raw()));
     }
     out
 }
@@ -129,7 +129,7 @@ pub(crate) fn events(events: &[Event], fence: &Fence) -> String {
             if event.kind.hides_text() {
                 APPROVAL_DETAILS_HIDDEN.to_owned()
             } else {
-                fence.wrap_up_to(MAX_EVENT_CHARS, &event.text)
+                fence.wrap_up_to(MAX_EVENT_CHARS, event.text.raw())
             }
         );
     }

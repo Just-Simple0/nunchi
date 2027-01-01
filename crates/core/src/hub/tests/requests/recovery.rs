@@ -29,7 +29,7 @@ async fn uncertain_confirmation_only_fails_a_push() {
         } else {
             assert_eq!(task.state, TaskState::Failed);
             assert_eq!(
-                task.error.as_deref(),
+                task.error.as_ref().map(|text| text.raw()),
                 Some("not sent: could not confirm the ledger commit")
             );
         }
@@ -93,9 +93,9 @@ async fn quoted_requests_from_both_senders_are_redacted_before_get_and_replay_cu
         else {
             panic!()
         };
-        assert!(text.contains(&row.nonce));
-        quotes.push_str(&text);
-        expected.push_str(&text.replace(&row.nonce, "[…]"));
+        assert!(text.raw().contains(&row.nonce));
+        quotes.push_str(text.raw());
+        expected.push_str(&text.raw().replace(&row.nonce, "[…]"));
         let last = key == "last";
         if last {
             let padding = "x".repeat(MAX_ANSWER_UNITS - escaped_len(&expected) - 3);
@@ -110,7 +110,7 @@ async fn quoted_requests_from_both_senders_are_redacted_before_get_and_replay_cu
             id: id.clone(),
             lease: Some(lease),
             answer: Answer {
-                text: quotes.clone(),
+                text: quotes.clone().into(),
                 is_final: true,
                 idempotency_key: key.into(),
             },
@@ -133,12 +133,20 @@ async fn quoted_requests_from_both_senders_are_redacted_before_get_and_replay_cu
                 let answer = view.answer.unwrap();
                 let leaks = earlier
                     .iter()
-                    .map(|code| answer.contains(code))
+                    .map(|code| answer.raw().contains(code))
                     .collect::<Vec<_>>();
                 results.push((leaks, answer == expected, view.truncated));
             }
             assert_eq!(results, vec![(vec![false; 3], true, true); 2]);
-            assert!(hub.task(&id).await.unwrap().result.as_ref() == Some(&quotes));
+            assert!(
+                hub.task(&id)
+                    .await
+                    .unwrap()
+                    .result
+                    .as_ref()
+                    .map(|t| t.raw())
+                    == Some(quotes.as_str())
+            );
         }
     }
 }
