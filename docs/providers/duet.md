@@ -115,8 +115,9 @@ Duet에게는 자기 작업과 자기가 남긴 부탁만 보여. 기록 검색,
 2. `nunchi service install duet`으로 데몬과 `serve`를 상시 실행하고(Pickle도 쓰면 `install pickle duet`) Funnel에 경로를 추가해.
    nunchi를 새로 빌드하면 같은 `install`을 다시 실행해. 확인은 `nunchi service status`, 제거는 6절대로 경로를 닫은 뒤 `nunchi service uninstall`이야.
    자세한 내용은 `pickle-inbox.md` 1절의 상시 실행을 봐. 터미널에서 `nunchi inbox serve duet`을 직접 띄워도 되지만, 그때는 새 빌드로 데몬과 함께 다시 시작해.
+   `config.toml`의 `listen_port`를 바꿨으면 첫 줄의 `8788`을 그 값으로 바꿔.
    ```sh
-   port=8788   # config.toml의 listen_port를 바꿨으면 그 값
+   port=8788
    tailscale funnel --bg --set-path=/duet "http://127.0.0.1:$port/duet"
    tailscale funnel status
    ```
@@ -180,10 +181,10 @@ Duet에게는 자기 작업과 자기가 남긴 부탁만 보여. 기록 검색,
   serve를 터미널에서 직접 띄웠다면 자동으로 다시 뜨지 않고 포트도 지켜지지 않아. 끄거나 비정상 종료하면 바로 경로를 닫고, 재부팅 전에도 닫아.
   루트 `/` 규칙이 남아 있으면 `/duet`을 닫은 뒤 Duet의 토큰이 그쪽으로 넘어가. 루트 규칙은 두지 마.
   ```sh
-  tailscale funnel --https=443 --set-path=/duet off   # /duet만 닫기(2026-12-24 동작 확인. 다른 경로가 열려 있을 때는 아직)
-  tailscale funnel status                             # /duet이 없어야 해
-  tailscale funnel reset                              # 남아 있으면 이걸로. Pickle·Dots 공개도 모두 꺼져
+  tailscale funnel --https=443 --set-path=/duet off
+  tailscale funnel status
   ```
+  첫 줄은 `/duet`만 닫아(2026-12-24 동작 확인. 다른 경로가 열려 있을 때는 아직). `status`에 `/duet`이 남아 있으면 `tailscale funnel reset`을 실행해. Pickle·Dots 공개도 모두 꺼져.
   경로가 열린 채 serve가 꺼져 있었고 그사이 8788을 다른 프로세스가 썼을 수 있으면 토큰이 샌 것으로 보고 `nunchi inbox token duet --rotate`로 바꾼 뒤 커넥터를 다시 추가해.
 - **kill switch:** Duet 쪽 정지나 경고를 nunchi가 알 방법이 없어서 자동 차단은 없어.
   경로를 차단하면 새 작업 접수와 대기 중인 작업의 수령을 막아. 작업은 원래 기한까지 대기하고 경로를 다시 켜면 수령할 수 있어.

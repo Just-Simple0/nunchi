@@ -43,10 +43,12 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   **공개했다면 터미널에서 띄운 serve를 종료하거나 `nunchi service uninstall`을 실행할 때 반드시 `tailscale funnel reset`도 실행해.** 포워딩이 남으면 나중에 같은 포트를 쓰는 다른 서비스가 공개될 수 있어.
 - **상시 실행(macOS LaunchAgent):** `nunchi service`가 데몬과 지정한 비서의 `serve`를 로그인할 때 띄우고, 죽으면 다시 띄워. 공개할 거면 이 방식을 권해.
   ```sh
-  nunchi service install pickle        # 여러 비서면 install pickle duet dots. 설정과 토큰이 먼저 있어야 해(dots는 dots.md 3·4절)
-  nunchi service status                # 설치·등록·응답 여부와 로그 위치. 이상이 있으면 종료 코드 1
-  nunchi service uninstall             # Funnel을 먼저 닫아. 터미널에서 yes를 입력해야 해
+  nunchi service install pickle
+  nunchi service status
   ```
+  - 여러 비서면 `nunchi service install pickle duet dots`야. 설정과 토큰이 먼저 있어야 해(dots는 dots.md 3·4절).
+  - `status`는 설치·등록·응답 여부와 로그 위치를 보여 줘. 이상이 있으면 종료 코드 1이야.
+  - 제거는 `nunchi service uninstall`이야. Funnel을 먼저 닫고, 터미널에서 `yes`를 입력해야 해.
   - 설치 전에 터미널에서 띄운 데몬과 `serve`를 꺼. 켜져 있으면 아무것도 바꾸지 않고 거절해.
   - 업데이트는 새로 빌드한 바이너리로 같은 `install`을 다시 실행해. 이미 설치한 비서를 모두 적어야 해. 바이너리를 `$NUNCHI_HOME/bin/nunchi`로 바꾸고
     데몬과 `serve`를 함께 다시 시작해. 길면 2분 30초쯤 걸려.

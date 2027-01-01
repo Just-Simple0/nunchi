@@ -168,9 +168,11 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 **상시 실행(macOS, 권장):** 3절대로 설치하고 `[agents.dots]`를 설정한 뒤 `nunchi dots serve` 대신 LaunchAgent로 띄워.
 로그인할 때 시작하고 죽으면 다시 떠. 공통 동작은 `pickle-inbox.md` 1절의 상시 실행을 봐.
 ```sh
-nunchi service install dots          # Pickle·Duet도 쓰면 install pickle duet dots. 이미 설치한 비서를 모두 적어야 해
-nunchi service status                # 브리지는 인증 없이 열려 있는 /health가 200이면 answering=true야
+nunchi service install dots
+nunchi service status
 ```
+- Pickle·Duet도 쓰면 `nunchi service install pickle duet dots`야. 이미 설치한 비서를 모두 적어야 해.
+- `status`에서 브리지는 인증 없이 열려 있는 `/health`가 200이면 `answering=true`야.
 - 설치 전에 터미널의 `nunchi dots serve`를 꺼. 설정이 틀렸거나 `bridge_python`이 실행 파일이 아니거나 포트가 쓰이고 있으면 아무것도 바꾸지 않고 거절해.
   키는 없어도 돼. 처음 뜰 때 만들어.
 - 업데이트: nunchi를 새로 빌드했거나 `redirect_uri` 같은 설정을 바꿨으면 같은 `install`을 다시 실행해. 데몬도 함께 다시 시작해.
@@ -185,14 +187,15 @@ nunchi service status                # 브리지는 인증 없이 열려 있는 
 
 1. Funnel(사람이 직접): 스파이크 때 만든 루트 `/` 같은 예전 규칙이 있으면 먼저 `tailscale funnel reset`을 실행해.
    `public_base_url = "https://<기기>.<tailnet>.ts.net"`(포트 없음)으로 설정하고 브리지를 띄운 뒤(`nunchi service install …` 또는 `nunchi dots serve`) 별도 터미널에서 공개해.
+   `config.toml`의 `bridge_port`를 바꿨으면 첫 줄의 `8765`를 그 값으로 바꿔.
    ```sh
-   port=8765   # config.toml의 bridge_port를 바꿨으면 그 값
+   port=8765
    for p in /.well-known /authorize /token /revoke /consent /mcp; do
      tailscale funnel --bg --set-path=$p "http://127.0.0.1:$port$p"
    done
-   tailscale funnel status   # Dots만 쓰면 이 6줄뿐이야. /v1과 루트 /는 없어야 해
+   tailscale funnel status
    ```
-   끝낼 때는 `tailscale funnel reset`.
+   Dots만 쓰면 `status`에 이 여섯 경로만 나와. `/v1`과 루트 `/`는 없어야 해. 끝낼 때는 `tailscale funnel reset`.
    **여기서는 브리지 경로만 열어.** 다른 서버의 경로는 그 서버를 실행하는 사람만 열어. 아무도 잡지 않은 포트를 공개하면 이 Mac의 아무 프로그램이나 그 포트를 잡을 수 있어.
    `reset`은 모든 경로를 닫으니, 쓰고 있는 다른 서버의 경로(Pickle `/v1`은 [pickle-inbox.md](pickle-inbox.md) 1절, Duet `/duet`은 [duet.md](duet.md) 5절)도 각 문서대로 다시 열어.
    2026-12-22 tailnet 전용 `tailscale serve`에서 **루트 `/`를 브리지에 연결했던 예전 설정**으로는
