@@ -224,6 +224,8 @@ impl Inbox {
                 | Outcome::Claimed { .. }
                 | Outcome::Replied { .. }
                 | Outcome::KeyReused
+                | Outcome::ProgressLimit
+                | Outcome::RouteOff
                 | Outcome::Conflict
                 | Outcome::TooLarge
                 | Outcome::InvalidKey,

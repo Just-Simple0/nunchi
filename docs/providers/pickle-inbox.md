@@ -121,8 +121,9 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
 | `GET /v1/inbox/count` | `check.sh` 전용. 가져갈 작업 수 | `{"count": n}` |
 | `GET /v1/inbox` | 오래된 순으로 최대 31개, 미리보기 64자까지. JSON 전체 16 KiB 미만 | `{"tasks":[{id, created_at, preview}]}` |
 | `GET /v1/tasks/{id}` | nunchi의 안내와 작업 본문 전체 | `{id, notice, task, text, state, claims}` |
-| `POST /v1/tasks/{id}/claim` | `{}`로 가져가기. 살아 있는 lease는 409, 종료·미등록·다른 비서 작업은 404 | `{lease_expires_at, claims}`와 `X-Nunchi-Lease` 헤더 |
+| `POST /v1/tasks/{id}/claim` | `{}`로 가져가기. 경로가 꺼졌으면 409와 JSON `error`, 살아 있는 lease는 409, 종료·미등록·다른 비서 작업은 404 | `{lease_expires_at, claims}`와 `X-Nunchi-Lease` 헤더 |
 | `POST /v1/tasks/{id}/reply` | `{text, final, idempotency_key}`. 같은 수령 회차에서 같은 키로 재시도하면 같은 `state` | `{state, replayed}` |
+- 경로가 꺼지면 새 작업 접수와 수령을 막아. 수령을 거절한 작업은 원래 기한까지 대기하고, 경로를 다시 켜면 가져갈 수 있어. 작업 수·목록·본문 조회와 이미 수령한 작업의 답변은 계속 받아.
 - `claims`는 수령 전 0, 첫 수령 때 1이고 성공할 때마다 1씩 늘어. 전에 수령한 적이 있는 작업은 `notice`에 통화·메시지·예약·결제 중복 방지 안내가 붙어.
   `claims`가 2 이상이거나, 1인데 리스가 끝나 `submitted`로 돌아온 작업이 그래. 그래서 다시 `claim`하기 전에도 보여. 첫 수령 중에는 안 붙어.
 - `{id}`가 하이픈을 넣은 36바이트 UUID가 아니면 데몬에 묻지 않고 404를 돌려줘. 다만 본문이나 리스 헤더도 잘못됐으면 그 오류(400·409·413·415·422)가 먼저 나올 수 있어. MCP 입구는 없는 작업과 같은 오류를 돌려줘.
@@ -137,6 +138,9 @@ OMO ─(stdio MCP: send_task)─▶ nunchi daemon ──원장(submitted)
   진행 답변에 쓴 키로 최종 답을 보내거나 그 반대로 하면 기록하지 않고 409와 JSON `error`를 돌려줘. 같은 리스와 새 키로 다시 보내.
   리스가 끝나 거절되면 다시 `claim`해서, 일을 반복하지 말고 이미 가진 답만 보내. `claim`도 거절되면 멈춰.
   다른 회차의 키를 쓰면 409야. 재수령된 작업에 헤더를 생략하면 첫 회차에 쓴 키라도 409야.
+- 진행 답변(`final=false`)은 작업 하나에 모든 수령 회차를 합쳐 2,048건, `text` 합계 UTF-8 8 MiB까지야.
+  어느 한도든 넘으면 409와 JSON `error`를 돌려줘. 답을 기록하거나 리스를 연장하지 않아.
+  이미 기록한 키로 재시도하면 기존 영수증을 돌려줘. 리스가 끝나기 전에 새 키로 최종 답(`final=true`)을 보내.
 - POST는 `application/json`으로 보내. `claim`은 `{}`만 받고 공백을 포함해 1 KiB(1024바이트)를 넘으면 413이야.
   `reply`는 원장에서 새 답변의 `text`를 JSON 디코딩한 뒤 UTF-8 바이트 수가 `max_reply_bytes`를 넘으면 413을 돌려줘.
   따옴표·역슬래시·제어 문자 이스케이프를 고려해 `reply` HTTP 본문 전체는 `6 × max_reply_bytes + 4096`바이트까지 받아.

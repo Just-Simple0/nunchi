@@ -365,7 +365,8 @@ impl Hub {
     }
 
     pub(crate) async fn inbox(&self, agent: String, action: Action) -> Result<Outcome> {
-        let Some(policy) = self.provider(&agent)?.inbox() else {
+        let provider = self.provider(&agent)?;
+        let Some(policy) = provider.inbox() else {
             return Ok(Outcome::Missing);
         };
         if let Action::Request(request) = action {
@@ -379,13 +380,24 @@ impl Hub {
         }
         let admission = self.enter()?;
         let changed = self.changed.clone();
+        let transport = provider.capabilities().transport;
+        let blocks = Arc::clone(&self.unrecorded_blocks);
         self.ledger
             .blocking(move |ledger| {
                 let _admission = admission;
+                // As for submission, hold the memory block lock through the claim commit.
+                let pending = matches!(action, Action::Claim(_)).then(|| lock(&blocks));
+                if let Some(routes) = &pending
+                    && routes
+                        .active
+                        .contains_key(&(agent.clone(), transport.as_str()))
+                {
+                    return Ok(Outcome::RouteOff);
+                }
                 // A failed claim or reply may have committed. Replaying its receipt
                 // changes nothing, so wake waiters now. The relay never calls inbox.
                 let wake_on_error = matches!(action, Action::Claim(_) | Action::Reply { .. });
-                let result = ledger.inbox(&agent, policy, action);
+                let result = ledger.inbox_on((&agent, transport), policy, action);
                 if result
                     .as_ref()
                     .map_or(wake_on_error, |(_, updated)| *updated)

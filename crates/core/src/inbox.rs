@@ -131,6 +131,8 @@ pub enum Outcome {
     },
     /// Not recorded: the key already belongs to a reply of the other kind (progress or final).
     KeyReused,
+    ProgressLimit,
+    RouteOff,
     Missing,
     Conflict,
     TooLarge,

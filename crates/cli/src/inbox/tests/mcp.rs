@@ -57,7 +57,15 @@ pub(super) async fn exercise_hub_with(
     scenario: impl AsyncFnOnce(Arc<Hub>, Client, Probe),
 ) {
     let dir = tempfile::tempdir().unwrap();
-    let socket = nunchi_core::socket_path(dir.path());
+    exercise_in(dir.path(), settings, scenario).await;
+}
+
+pub(super) async fn exercise_in(
+    home: &Path,
+    settings: Settings,
+    scenario: impl AsyncFnOnce(Arc<Hub>, Client, Probe),
+) {
+    let socket = nunchi_core::socket_path(home);
     let server = Server::bind(&socket).await.unwrap();
     let adapters = ["alpha", "beta"].map(|id| {
         Arc::new(Adapter {
@@ -66,7 +74,7 @@ pub(super) async fn exercise_hub_with(
             check_in: None,
         }) as Arc<dyn Provider>
     });
-    let ledger = Ledger::open(&nunchi_core::ledger_path(dir.path())).unwrap();
+    let ledger = Ledger::open(&nunchi_core::ledger_path(home)).unwrap();
     let hub = Arc::new(Hub::new(ledger, adapters.into()).unwrap());
     let client = Client::new(socket);
     let (stop, shutdown) = oneshot::channel();

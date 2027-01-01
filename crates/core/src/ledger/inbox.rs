@@ -2,7 +2,7 @@
 use super::{Ledger, TASK_COLUMNS, now_ms, task_from_row};
 use crate::Result;
 use crate::inbox::{Action, Outcome, Policy, Preview};
-use crate::model::TaskState;
+use crate::model::{TaskState, Transport};
 use crate::provider::ProviderEvent;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -42,14 +42,29 @@ impl Ledger {
         Ok(changed || requests_changed)
     }
 
+    #[cfg(test)]
     pub(crate) fn inbox(
         &self,
         agent: &str,
         policy: Policy,
         action: Action,
     ) -> Result<(Outcome, bool)> {
+        self.inbox_on((agent, Transport::Official), policy, action)
+    }
+
+    pub(crate) fn inbox_on(
+        &self,
+        (agent, transport): (&str, Transport),
+        policy: Policy,
+        action: Action,
+    ) -> Result<(Outcome, bool)> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if matches!(action, Action::Claim(_))
+            && super::routes::stored_block(&tx, agent, transport)?.is_some()
+        {
+            return Ok((Outcome::RouteOff, false));
+        }
         let now = now_ms();
         let expired = self.expire(&tx, now)?;
         let before = tx.total_changes();
@@ -270,6 +285,21 @@ impl Queue<'_> {
                 let event = if answer.is_final {
                     ProviderEvent::Reply(answer.text)
                 } else {
+                    // events_by_task bounds the scan; octet_length reads the stored byte
+                    // length without loading the text, including bytes after a NUL.
+                    let over_limit: bool = conn.query_row(
+                        "SELECT count(*) >= 2048 OR coalesce(sum(bytes), 0) + ?2 > 8 * 1024 * 1024
+                         FROM (SELECT octet_length(text) AS bytes FROM events
+                               WHERE task_id=?1 AND kind='progress' LIMIT 2048)",
+                        params![
+                            id,
+                            i64::try_from(answer.text.len()).map_err(std::io::Error::other)?
+                        ],
+                        |row| row.get(0),
+                    )?;
+                    if over_limit {
+                        return Ok(Outcome::ProgressLimit);
+                    }
                     ProviderEvent::Progress(answer.text)
                 };
                 let next = Ledger::append(conn, task, &event, self.now)?;
