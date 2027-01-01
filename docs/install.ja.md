@@ -7,21 +7,20 @@
 ## オプション
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.2 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 ## 検証される点とされない点
 
 スクリプトは取得したアーカイブの SHA-256 が同じリリースの `SHA256SUMS` と一致しない場合、インストールを中止します。転送中の破損は防げますが、チェックサムごとリリース全体が差し替えられた場合は検知できず、インストールスクリプト自体も検証しません。`curl` で取得したファイルには macOS の隔離（quarantine）属性が付かないため、初回起動時のシステム検査も行われません。そのためチェックサムと下の来歴確認が重要です。
 
-アーカイブがこのリポジトリのリリースワークフローから生成されたことまで確認したい場合は、インストールスクリプトの代わりに [GitHub CLI](https://cli.github.com) で取得・検証してから手動で展開してください。GitHub へのログインが必要です。ブラウザでダウンロードすると、未署名ファイルとして macOS に実行を止められることがあります。Intel Mac の場合はファイル名の `aarch64` を `x86_64` に置き換えてください。
+アーカイブがこのリポジトリのリリースワークフローから生成されたことまで確認したい場合は、インストールスクリプトの代わりに [GitHub CLI](https://cli.github.com) で取得・検証してから手動で展開してください。GitHub へのログインが必要なので、初回は `gh auth login` を一度実行してください。最後の行の `v0.3.2` は、取得したバージョンに変更してください。ブラウザでダウンロードすると、未署名ファイルとして macOS に実行を止められることがあります。Intel Mac の場合はファイル名の `aarch64` を `x86_64` に置き換えてください。
 
 ```bash
-gh auth login   # 初回のみ
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.1   # 取得したバージョンに変更
+  --source-ref refs/tags/v0.3.2
 ```
 
 この確認はコードの安全性を保証するものではありません。どこでどのコミットからビルドされたかを示すだけです。
@@ -63,14 +62,14 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 バックアップ後の記録はすべて失われ、バックアップ時に未完了だった inbox タスクは再び引き渡されることがあります。
 
-### 0.3.0 からアップデートする場合
+### 0.3.0 または 0.3.1 からアップデートする場合
 
-履歴はすでに 0.3.1 が使う形式（台帳スキーマ 8）なので、バックアップは必須ではありません。上のバックアップコマンドは実行しないでください。この台帳は意図的に拒否されます。そのまま新しいバージョンをインストールしてください。
+履歴はすでに 0.3.2 が使う形式（台帳スキーマ 8）なので、バックアップは必須ではありません。上のバックアップコマンドは実行しないでください。この台帳は意図的に拒否されます。そのまま新しいバージョンをインストールしてください。
 
-元に戻すときは 0.3.0 をもう一度インストールし、アップデート後と同じ方法で再起動します。台帳はそのままにします。別のディレクトリにインストールしている場合は、ここでも `NUNCHI_INSTALL_DIR` でそのディレクトリを指定してください。
+元に戻すときは、それまで使っていたバージョンをもう一度インストールし、アップデート後と同じ方法で再起動します。下のコマンドは 0.3.1 用です。0.3.0 を使っていた場合は、その番号に変更してください。台帳はそのままにします。別のディレクトリにインストールしている場合は、ここでも `NUNCHI_INSTALL_DIR` でそのディレクトリを指定してください。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 sh
 ```
 
 ### 新しいバージョンのインストール
