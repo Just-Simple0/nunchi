@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
+use rustix::fs::OFlags;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::time::{FormatTime, SystemTime};
@@ -77,11 +78,16 @@ struct Rotating {
 
 impl Rotating {
     fn open(path: &Path, limit: u64) -> std::io::Result<Self> {
+        // NONBLOCK keeps a FIFO in the log's place from hanging the job.
         let file = File::options()
             .create(true)
             .append(true)
             .mode(0o600)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
             .open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(not_a_file());
+        }
         file.set_permissions(Permissions::from_mode(0o600))?;
         Ok(Self {
             path: path.to_owned(),
@@ -108,6 +114,10 @@ impl Rotating {
         };
         let length = record.len() as u64;
         if self.size > 0 && self.size.saturating_add(length) > self.limit {
+            // Renaming would move a link put in the log's place into the rotated file's.
+            if !std::fs::symlink_metadata(&self.path)?.is_file() {
+                return Err(not_a_file());
+            }
             let mut rotated = self.path.clone().into_os_string();
             rotated.push(".1");
             std::fs::rename(&self.path, rotated)?;
@@ -117,6 +127,21 @@ impl Rotating {
         self.size += length;
         Ok(())
     }
+}
+
+/// Why a job would refuse the log at `path`. Only looks; a log not written yet is fine.
+pub(crate) fn refusal(path: &Path) -> std::io::Result<Option<&'static str>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => Ok(Some("is a symbolic link")),
+        Ok(meta) if !meta.is_file() => Ok(Some("is not a regular file")),
+        Ok(_) => Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn not_a_file() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, "not a regular file")
 }
 
 #[cfg(test)]
@@ -170,6 +195,61 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.as_bytes(), ["가".as_bytes(), TRUNCATED].concat());
         assert!(text.len() as u64 <= limit);
+    }
+
+    fn outside(home: &Path) -> PathBuf {
+        let target = home.join("outside");
+        std::fs::write(&target, "kept").unwrap();
+        std::fs::create_dir(home.join("logs")).unwrap();
+        target
+    }
+
+    #[test]
+    fn linked_log_file_is_refused_and_its_target_left_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let target = outside(home.path());
+        let mode = target.metadata().unwrap().permissions().mode();
+        let path = home.path().join("logs/daemon.log");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(Log::open(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
+        assert_eq!(target.metadata().unwrap().permissions().mode(), mode);
+    }
+
+    #[test]
+    fn log_that_is_not_a_regular_file_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("daemon.log");
+        let made = std::process::Command::new("/usr/bin/mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        // With a reader the open succeeds, so only the type check can refuse it.
+        let reader = File::options()
+            .read(true)
+            .custom_flags(OFlags::NONBLOCK.bits() as i32)
+            .open(&path)
+            .unwrap();
+        assert!(Log::open(&path).is_err());
+        // Without one, a plain open would wait for a reader forever.
+        drop(reader);
+        assert!(Log::open(&path).is_err());
+    }
+
+    #[test]
+    fn log_replaced_by_a_link_is_refused_at_rotation() {
+        let home = tempfile::tempdir().unwrap();
+        let target = outside(home.path());
+        let path = home.path().join("logs/daemon.log");
+        let mut log = Log::with_limit(&path, 10).unwrap();
+        log.write_all(b"11111111\n").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(log.write_all(b"2222\n").is_err());
+        assert!(path.symlink_metadata().unwrap().is_symlink());
+        assert!(!home.path().join("logs/daemon.log.1").exists());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "kept");
     }
 
     #[test]

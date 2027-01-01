@@ -60,7 +60,7 @@ fn bridge_joins_an_installed_inbox_and_leaves_with_it() {
     assert!(service.status().unwrap());
     // Every installed job must be named, the bridge included.
     rig.refuses(&["pickle"]);
-    service.uninstall().unwrap();
+    uninstall(&service).unwrap();
     assert_eq!(rig.plists(), 0);
     assert_eq!(*rig.fake.loaded.borrow(), BTreeSet::new());
 }

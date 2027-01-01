@@ -1,6 +1,7 @@
 //! `nunchi service`: run the daemon and the agents' servers as macOS LaunchAgents. launchd owns
 //! each server's port, so no other process can take it while `serve` restarts.
 
+mod funnel;
 mod host;
 mod install;
 mod plist;
@@ -10,7 +11,7 @@ pub(crate) use host::{bridge_answers, inbox_answers};
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,7 @@ use anyhow::{Context, ensure};
 use nunchi_core::config::Config;
 use nunchi_providers::keychain::{Keychain, SecretStore, account_home};
 
-use crate::launchd::{Instance, Job};
+use crate::launchd::{Instance, Job, log_refusal};
 use crate::{remove_if_present, terminal_text};
 use host::{Host, Mac, Probe};
 
@@ -77,21 +78,32 @@ fn execute(command: Command, service: &Service) -> anyhow::Result<()> {
                 std::io::stdin().is_terminal(),
                 "`nunchi service uninstall` needs an interactive terminal to confirm; refusing"
             );
-            println!(
-                "This stops the daemon and every agent server of {}.\n\
-                 Their ports become free for any process, so close their Funnel paths first \
-                 (check with `tailscale funnel status`).",
-                terminal_text(&service.home.display().to_string())
-            );
-            ensure!(
-                crate::confirm("Funnel is closed; uninstall?")?,
-                "not confirmed; nothing was removed"
-            );
-            service.uninstall()?;
-            println!("uninstalled; config, ledger, logs and Keychain items were kept");
-            Ok(())
+            confirm_uninstall(service, crate::confirm)
         }
     }
+}
+
+fn confirm_uninstall(
+    service: &Service,
+    confirm: impl FnOnce(&str) -> anyhow::Result<bool>,
+) -> anyhow::Result<()> {
+    let held = service.hold()?;
+    let unchecked = service.funnel_check(&held.jobs)?;
+    println!(
+        "This stops the daemon and every agent server of {}.\n\
+         Their ports become free for any process, so close their Funnel paths first \
+         (check with `tailscale funnel status`).",
+        terminal_text(&service.home.display().to_string())
+    );
+    let question = "Have you closed the Funnel paths of these services? Uninstall?";
+    let question = match unchecked {
+        Some(unchecked) => format!("{unchecked}\n{question}"),
+        None => question.into(),
+    };
+    ensure!(confirm(&question)?, "not confirmed; nothing was removed");
+    service.uninstall(held)?;
+    println!("uninstalled; config, ledger, logs and Keychain items were kept");
+    Ok(())
 }
 
 struct Service<'a> {
@@ -166,6 +178,10 @@ impl<'a> Service<'a> {
         }
     }
 
+    fn is_there(&self, job: &Job) -> anyhow::Result<bool> {
+        Ok(self.installed_plist(job)?.is_some() || self.host.loaded(&self.label(job))?)
+    }
+
     /// Jobs of this home that have a plist or are loaded. Configured agents are checked too, so
     /// a job whose plist was deleted by hand is still found.
     fn present(&self) -> anyhow::Result<BTreeSet<Job>> {
@@ -187,7 +203,7 @@ impl<'a> Service<'a> {
         }
         let mut present = BTreeSet::new();
         for job in candidates {
-            if self.installed_plist(&job)?.is_some() || self.host.loaded(&self.label(&job))? {
+            if self.is_there(&job)? {
                 present.insert(job);
             }
         }
@@ -239,18 +255,38 @@ impl<'a> Service<'a> {
         Ok(())
     }
 
-    fn uninstall(&self) -> anyhow::Result<()> {
-        let _lock = self.exclusive()?;
-        let mut failures = Vec::new();
-        for job in self.present()?.iter().rev() {
+    fn hold(&self) -> anyhow::Result<Held> {
+        let lock = self.exclusive()?;
+        Ok(Held {
+            jobs: self.present()?,
+            _lock: lock,
+        })
+    }
+
+    /// Removes the jobs in `held` and no others.
+    fn uninstall(&self, held: Held) -> anyhow::Result<()> {
+        let mut left = BTreeMap::new();
+        for job in held.jobs.iter().rev() {
             if let Err(err) = self.unload(job).and_then(|()| self.remove_files(job)) {
-                failures.push(format!("{}: {err:#}", self.label(job)));
+                left.insert(self.label(job), format!("{err:#}"));
             }
         }
+        // The binary stays while anything of this home could still run it.
+        // Neither the config nor a plist may name a removed job any more.
+        for job in self.present()?.union(&held.jobs) {
+            if self.is_there(job)? {
+                left.entry(self.label(job))
+                    .or_insert_with(|| "still there; left alone".into());
+            }
+        }
+        let left: Vec<_> = left
+            .iter()
+            .map(|(label, why)| format!("{label}: {why}"))
+            .collect();
         ensure!(
-            failures.is_empty(),
+            left.is_empty(),
             "not everything was removed; run it again: {}",
-            failures.join("; ")
+            left.join("; ")
         );
         self.remove_binary()
     }
@@ -272,18 +308,32 @@ impl<'a> Service<'a> {
         let mut healthy = true;
         for job in jobs {
             let state = self.job_state(&job)?;
+            let log = job.log_path(&self.home);
+            let refused = self.log_problem(&job, &state)?;
             println!(
-                "{}\tinstalled={} loaded={} answering={}{}\t{}",
+                "{}\tinstalled={} loaded={} answering={}{}\t{}{}",
                 terminal_text(&self.label(&job)),
                 state.installed,
                 state.loaded,
                 state.answering,
                 if state.disabled { " disabled=true" } else { "" },
-                terminal_text(&job.log_path(&self.home).display().to_string())
+                terminal_text(&log.display().to_string()),
+                refused.map_or_else(String::new, |why| format!(
+                    "\tproblem: the log file {why}, so the job cannot write to it"
+                ))
             );
-            healthy &= state.installed && state.loaded && state.answering;
+            healthy &= state.installed && state.loaded && state.answering && refused.is_none();
         }
         Ok(healthy)
+    }
+
+    /// Why an installed or loaded job cannot write its log.
+    fn log_problem(&self, job: &Job, state: &JobState) -> anyhow::Result<Option<&'static str>> {
+        if !state.installed && !state.loaded {
+            return Ok(None);
+        }
+        let log = job.log_path(&self.home);
+        log_refusal(&log).with_context(|| format!("reading {}", log.display()))
     }
 
     /// How to ask the job whether it works; `None` for a server without a port.
@@ -309,6 +359,12 @@ impl<'a> Service<'a> {
             disabled: self.host.disabled(&label)?,
         })
     }
+}
+
+/// The home's lock and the jobs found under it, so that an uninstall removes what it checked.
+struct Held {
+    jobs: BTreeSet<Job>,
+    _lock: HomeLock,
 }
 
 /// Holds the home's flock. Closing the file is not enough: macOS posix_spawn copies descriptors

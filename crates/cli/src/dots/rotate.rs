@@ -1,11 +1,11 @@
-use std::fs::{File, OpenOptions, TryLockError};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail, ensure};
 use nunchi_providers::dots::{KeyKind, Settings, delete_key};
 use nunchi_providers::keychain::SecretStore;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
+use rustix::fs::{Mode, OFlags, open};
 
 #[derive(Clone, Copy, clap::ValueEnum)]
 pub(crate) enum KeyName {
@@ -93,13 +93,10 @@ pub(in crate::dots) fn bridge_lock(
         .parent()
         .context("dots socket has no directory")?
         .join("bridge.lock");
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o600)
-        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
-        .open(&path)
+    // macOS flock needs no write access, including on the inherited descriptor.
+    let flags = OFlags::RDONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let file = open(&path, flags, Mode::RUSR | Mode::WUSR)
+        .map(File::from)
         .with_context(|| format!("opening {}", path.display()))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
