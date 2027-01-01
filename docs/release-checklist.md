@@ -65,12 +65,12 @@ echo "audit exit $?"
 6. 모든 프로세스가 응답하는지 봐.
    - **`nunchi service`:** `"$home/bin/nunchi" service status`의 종료 코드가 0이고, 데몬과 설치한 비서가 빠짐없이 나오고, 모두 `answering=true`여야 해.
    - **터미널:** `service status`는 터미널에서 띄운 프로세스를 보지 않아. 설치한 서비스가 없으면 종료 코드 0으로 끝나지만 확인해 주는 건 없어. 대신 `"$ref" agents`에 비서가 나오는지 보고, serve마다 `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/v1/ping`을 불러 봐(Duet은 `http://127.0.0.1:8788/duet/mcp`). 토큰 없이 불렀으니 `401`이면 응답하는 거야. Dots는 `"$ref" dots subscriptions`가 오류 없이 끝나야 해.
-7. 돌고 있는 파일이 `ref`와 같은지 봐. 나온 해시가 모두 같아야 해.
+7. 돌고 있는 파일이 `ref`와 같은지 봐. 나온 해시가 모두 같아야 해. Dots 브리지는 `nunchi`가 아니라 Python으로 돌아서 여기 나오지 않아. 4번에서 `ref`로 띄웠고 6번을 통과했으면 돼.
    - **`nunchi service`:** `shasum -a 256 "$ref" "$home/bin/nunchi"`
-   - **터미널:** `ref`와 이 홈의 데몬, serve마다 한 줄씩 나와야 해. MCP 클라이언트도 다시 켜.
+   - **터미널:** `ref`와 이 홈의 데몬, inbox serve마다 한 줄씩 나와야 해. MCP 클라이언트도 다시 켜.
      ```bash
      shasum -a 256 "$ref"
-     lsof -nPt -iTCP:8787,8788 -sTCP:LISTEN "$home/daemon.lock" "$home/dots/bridge.lock" 2>/dev/null | while read -r pid; do shasum -a 256 "$(ps -ww -o comm= -p "$pid")"; done
+     lsof -nPt -iTCP:8787,8788 -sTCP:LISTEN "$home/daemon.lock" 2>/dev/null | while read -r pid; do shasum -a 256 "$(ps -ww -o comm= -p "$pid")"; done
      ```
 8. `"$ref" --version`이 맞는 버전인지 보고, `"$ref" ask --wait echo "확인"`으로 왕복을 확인해. 출력에 `completed`가 있어야 해.
 
