@@ -76,6 +76,10 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - 소켓 디렉터리 소유자를 확인할 때는 기존 잠금 파일에 있던 `rustix`의 `getuid`를 써.
 
 ## 3. 사이드카 설치와 키
+- `nunchi dots serve`와 `nunchi dots revoke`는 키를 읽기 전에, `nunchi service install dots`는 설치를 바꾸기 전에 샌드박스 안에서 설치 정보를 확인해.
+  `dots-bridge`의 `direct_url.json`에 기록된 Git 커밋은 CI가 설치하는 커밋과, `uvicorn`과 `h11`의 버전은 이 빌드의 의존성 목록과 같아야 해.
+  하나라도 다르거나 확인할 수 없으면 아래 절차대로 가상환경을 다시 만들어. `installed.txt`를 고쳐도 달라지지 않아.
+  브리지 저장소와 연결 제한이 내부 구현에 의존하는 이 세 패키지만 비교해. 다른 기종에서 따로 만드는 목록도 이 셋은 같아야 하지만 나머지 의존성은 달라도 돼. 설치 정보 비교로 파일 변조까지 알아낼 수는 없어.
 - 설치(사람이 1회): Python 3.11 가상환경을 `$NUNCHI_HOME/dots/venv`에 만들어. 설치한 nunchi 버전의 목록(`.github/dots-bridge-requirements.txt`)을 가상환경 안에 받아 그 버전과 해시로만 의존성을 설치하고, 브리지를 커밋으로 고정해 설치해. CI의 `dots-bridge` job과 같은 두 `pip install`이야. `nunchi`가 PATH에 없으면 전체 경로를 써.
   ```bash
   home="${NUNCHI_HOME:-$HOME/.nunchi}"

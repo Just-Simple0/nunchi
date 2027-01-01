@@ -15,6 +15,7 @@ use crate::launchd::{Instance, Job};
 
 mod launcher;
 mod rotate;
+pub(super) mod versions;
 use launcher::{Action, launcher, prepare};
 
 const AGENT: &str = "dots";
@@ -290,4 +291,5 @@ mod tests {
     mod public;
     mod revoke;
     mod sandbox;
+    mod versions;
 }

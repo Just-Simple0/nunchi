@@ -10,10 +10,7 @@ const BRIDGE: &str = "[agents.dots]\ntransport='official'\npublic_base_url='http
 fn rig() -> Rig {
     let rig = Rig::new();
     configure(&rig, BRIDGE);
-    let python = python(&rig);
-    std::fs::create_dir_all(python.parent().unwrap()).unwrap();
-    std::fs::write(&python, "").unwrap();
-    std::fs::set_permissions(&python, Permissions::from_mode(0o700)).unwrap();
+    crate::dots::versions::test_python(&rig.fake.home);
     rig
 }
 
@@ -82,7 +79,10 @@ fn bridge_that_could_not_start_changes_nothing() {
     rig.fake.taken = Some(18765);
     rig.refuses(&["pickle", "dots"]);
     rig.fake.taken = None;
-    std::fs::set_permissions(python(&rig), Permissions::from_mode(0o600)).unwrap();
+    let file = python(&rig);
+    std::fs::rename(&file, file.with_extension("old")).unwrap();
+    std::fs::write(&file, "").unwrap();
+    std::fs::set_permissions(file, Permissions::from_mode(0o600)).unwrap();
     rig.refuses(&["pickle", "dots"]);
 }
 

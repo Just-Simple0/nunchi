@@ -14,8 +14,10 @@ const PROFILE: &str = r##"
 (deny file-read* (subpath (param "ROOT")))
 (define (exact key) (literal (param key)))
 (allow file-read-metadata (exact "ROOT") (exact "DOTS"))
-(allow file-read* (subpath (param "BRIDGE")) (subpath (param "VENV")))
-(allow file-write* (require-all (subpath (param "DATA")) (require-not (exact "DATA"))))
+(allow file-read* (subpath (param "VENV")))
+(if (param "BRIDGE") (begin
+  (allow file-read* (subpath (param "BRIDGE")))
+  (allow file-write* (require-all (subpath (param "DATA")) (require-not (exact "DATA"))))))
 (if (param "SOCKET") (begin
   (allow file-read-metadata (exact "PARENT") (exact "LOCK") (exact "SOCKET"))
   (allow file-write-create file-write-unlink file-write-mode
@@ -109,8 +111,7 @@ pub(super) fn require_runtime(home: &Path, settings: &Settings) -> anyhow::Resul
         "starting dots-bridge: {} is not an executable file; install dots-bridge first (docs/providers/dots.md section 3)",
         python.display()
     );
-    Python::resolve(home, settings)?;
-    Ok(())
+    super::versions::check(sandbox(home, settings, None)?)
 }
 
 pub(super) fn isolated_command(
@@ -121,8 +122,7 @@ pub(super) fn isolated_command(
     let home = match action {
         Action::Serve(home) | Action::Launchd(home) | Action::Revoke(home) => home,
     };
-    let python = Python::resolve(home, settings)?;
-    let home = home.canonicalize()?;
+    let mut bridge = sandbox(home, settings, Some(action))?;
     let dir = settings.directory.canonicalize()?;
     let data = dir.join("data");
     match mkdir(&data, Mode::RWXU) {
@@ -134,6 +134,17 @@ pub(super) fn isolated_command(
     let directory =
         open(&data, flags, Mode::empty()).context("opening dots-bridge data directory")?;
     fchmod(&directory, Mode::RWXU).context("securing dots-bridge data directory")?;
+    keys.configure(&mut bridge);
+    Ok(bridge)
+}
+
+fn sandbox(
+    home: &Path,
+    settings: &Settings,
+    action: Option<&Action<'_>>,
+) -> anyhow::Result<Command> {
+    let python = Python::resolve(home, settings)?;
+    let home = home.canonicalize()?;
     let dots = home.join("dots");
     let mut bridge = Command::new(SANDBOX);
     let mut param = |name: &str, path: &Path| {
@@ -142,15 +153,18 @@ pub(super) fn isolated_command(
         bridge.arg("-D").arg(parameter);
     };
     param("ROOT=", &home);
-    param("BRIDGE=", &dir);
-    param("DATA=", &data);
+    if action.is_some() {
+        let dir = settings.directory.canonicalize()?;
+        param("BRIDGE=", &dir);
+        param("DATA=", &dir.join("data"));
+    }
     param("DOTS=", &dots);
     param("VENV=", &dots.join("venv"));
     param("PY=", &python.configured);
     param("REAL=", &python.resolved);
     param("APP=", &python.application);
     param("DAEMON=", &nunchi_core::socket_path(&home));
-    if matches!(action, Action::Serve(_) | Action::Launchd(_)) {
+    if matches!(action, Some(Action::Serve(_) | Action::Launchd(_))) {
         // Resolve the parent, never follow the final component of a stale socket.
         let parent = settings
             .socket
@@ -162,7 +176,7 @@ pub(super) fn isolated_command(
         param("LOCK=", &parent.join("bridge.lock"));
         param("SOCKET=", &socket);
     }
-    if matches!(action, Action::Launchd(_)) {
+    if matches!(action, Some(Action::Launchd(_))) {
         let log = super::job().log_path(&home);
         param("LOG=", &log);
         param("ROTATED=", &log.with_extension("log.1"));
@@ -174,7 +188,6 @@ pub(super) fn isolated_command(
         .env("PATH", "/usr/bin:/bin")
         .env("LANG", "en_US.UTF-8")
         .env("HOME", &settings.directory);
-    keys.configure(&mut bridge);
     Ok(bridge)
 }
 
