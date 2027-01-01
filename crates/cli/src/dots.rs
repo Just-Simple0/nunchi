@@ -291,5 +291,6 @@ mod tests {
     mod public;
     mod revoke;
     mod sandbox;
+    mod storage;
     mod versions;
 }

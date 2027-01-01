@@ -125,7 +125,10 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - **남는 공급망 위험:** dots-bridge는 비공식 프로젝트이고 해시 목록이 아니라 커밋으로만 고정돼. 해시는 받은 파일이 목록을 만들 때와 같은지만 확인해. 목록 속 버전의 취약점은 `scripts/audit-dots-bridge.sh`가 OSV에 알려진 것만 찾고, dots-bridge 자체와 가상환경에 딸려 오는 pip는 검사하지 않아. 설치한 가상환경은 저절로 바뀌지 않으니 nunchi를 업데이트하면 목록이 바뀌었는지 봐.
   주간 검사는 `main`의 목록을 보니, 예전 버전을 설치했으면 최신 버전의 `scripts/audit-dots-bridge.sh`에 그 예전 목록(`"$home/dots/venv/requirements.txt"`)을 넣어 실행해.
 - 디렉터리 `$NUNCHI_HOME/dots/`(0700): `bridge.toml`(0600), `data/bridge.sqlite3`.
-  브리지가 실행 중일 때는 SQLite 잠금이 풀린 틈에 WAL 정리가 겹쳐 DB가 손상될 수 있으니, 읽기 전용이라도 `sqlite3` 같은 다른 프로그램으로 이 DB를 열지 마.
+  0.3.2까지는 브리지가 실행 중일 때 다른 프로그램이 읽기만 해도 SQLite 잠금이 풀린 틈에 WAL 정리가 겹쳐 DB가 손상될 수 있어.
+  0.3.3부터 `serve.py`는 OAuth 초기화 때 만든 DB(0600)를 그대로 쓰고, 작업마다 SQLite 밖에서 파일을 열고 닫지 않아.
+  이 앱의 `Store._execute`만 바꾸고 설치한 패키지는 건드리지 않아. 원래 메서드의 소스가 검증한 것과 다르면 시작하지 않아.
+  이미 손상된 DB는 복구되지 않아. 아래 "DB가 손상됐을 때"를 봐. DB를 직접 점검하거나 바꿀 때는 여전히 브리지를 먼저 멈춰.
 - **키 3개는 Keychain에만 둬:** service `nunchi`, account `dots-owner-key`·`dots-api-key`·`dots-storage-key`.
   기본 홈이 아니면 다른 Keychain 항목처럼 홈별로 account를 나눠.
   `nunchi dots serve`가 없으면 만들고(owner·api는 `token_urlsafe(32)` 상당, storage는 Fernet 키), `DOTS_BRIDGE_*` 환경 변수로만 넘겨.
