@@ -2,19 +2,20 @@ use std::io::{IsTerminal, Write};
 use std::net::TcpListener;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, ensure};
 use nunchi_core::config::Config;
 use nunchi_providers::dots::{Dots, Keys, Settings};
 use nunchi_providers::keychain::{Keychain, SecretStore};
-use rustix::fs::{Access, access};
 use rustix::io::{FdFlags, fcntl_setfd};
 
 use crate::launchd::{Instance, Job};
 
+mod launcher;
 mod rotate;
+use launcher::{Action, launcher, prepare};
 
 const AGENT: &str = "dots";
 
@@ -61,12 +62,7 @@ fn settings(agent: &str, config: &Config, home: &Path) -> anyhow::Result<Setting
 /// Missing keys are fine: `serve` creates them.
 pub(super) fn ready_port(agent: &str, config: &Config, home: &Path) -> anyhow::Result<u16> {
     let settings = settings(agent, config, home)?;
-    let python = &settings.python;
-    ensure!(
-        python.is_file() && access(python, Access::EXEC_OK).is_ok(),
-        "{} is not an executable file; install dots-bridge first (docs/providers/dots.md section 3)",
-        python.display()
-    );
+    launcher::require_runtime(home, &settings)?;
     Ok(settings.port)
 }
 
@@ -118,8 +114,9 @@ fn dispatch(command: Command, home: &Path, store: Arc<dyn SecretStore>) -> anyho
         Command::Revoke => {
             prepare(home, &settings)?;
             rotate::refuse_damaged(&settings)?;
+            launcher::require_runtime(home, &settings)?;
             let keys = Keys::load_or_create(&*store, home, &settings)?;
-            execute(launcher(&settings, &keys, Action::Revoke)?)
+            execute(launcher(&settings, &keys, Action::Revoke(home))?)
         }
     }
 }
@@ -142,8 +139,13 @@ fn serve(
         settings,
         "dots-bridge is already running for this home, or a key rotation is in progress",
     )?;
+    launcher::require_runtime(home, settings)?;
     let keys = Keys::load_or_create(store, home, settings)?;
-    let mut bridge = launcher(settings, &keys, Action::Serve)?;
+    let action = match adopted {
+        Some(_) => Action::Launchd(home),
+        None => Action::Serve(home),
+    };
+    let mut bridge = launcher(settings, &keys, action)?;
     bridge.arg("--lock").arg(lock.as_raw_fd().to_string());
     if let Some(socket) = &adopted {
         let job = job();
@@ -162,80 +164,9 @@ fn serve(
     execute(bridge)
 }
 
-fn prepare(home: &Path, settings: &Settings) -> anyhow::Result<()> {
-    nunchi_core::prepare_home(home)?;
-    let root = home.join("dots");
-    ensure!(!root.is_symlink(), "dots directory must not be a symlink");
-    nunchi_core::prepare_home(&root)?;
-    if settings.directory != root {
-        ensure!(
-            !settings.directory.is_symlink(),
-            "test directory must not be a symlink"
-        );
-        nunchi_core::prepare_home(&settings.directory)?;
-    }
-    ensure!(
-        !settings.directory.join("data").is_symlink()
-            && !settings.directory.join("data/bridge.sqlite3").is_symlink(),
-        "dots database and its directory must not be symlinks"
-    );
-    Ok(())
-}
-
-fn isolated_command(settings: &Settings, keys: &Keys) -> std::process::Command {
-    let mut bridge = std::process::Command::new(&settings.python);
-    bridge
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("LANG", "en_US.UTF-8")
-        .env("HOME", &settings.directory);
-    keys.configure(&mut bridge);
-    bridge
-}
-
-enum Action {
-    Serve,
-    Revoke,
-}
-
 fn execute(mut bridge: std::process::Command) -> anyhow::Result<()> {
     // Keep the bridge's stdout, signals and exit status intact.
-    Err(bridge.exec()).context("starting dots-bridge")
-}
-
-fn launcher(
-    settings: &Settings,
-    keys: &Keys,
-    action: Action,
-) -> anyhow::Result<std::process::Command> {
-    let dir = &settings.directory;
-    let config = write_private(dir, "bridge.toml", &settings.bridge_config())?;
-    let mut bridge = isolated_command(settings, keys);
-    bridge.arg("-I");
-    match action {
-        Action::Revoke => {
-            bridge
-                .args(["-m", "dots_bridge", "--config"])
-                .arg(config)
-                .arg("revoke");
-        }
-        Action::Serve => {
-            let script = write_private(dir, "serve.py", include_str!("dots/serve.py"))?;
-            bridge
-                .arg(script)
-                .arg("--config")
-                .arg(config)
-                .arg("--socket")
-                .arg(&settings.socket);
-        }
-    }
-    Ok(bridge)
-}
-
-fn write_private(dir: &Path, name: &str, contents: &str) -> anyhow::Result<PathBuf> {
-    let path = dir.join(name);
-    super::write_private(&path, contents)?;
-    Ok(path)
+    Err(bridge.exec()).context("starting dots-bridge through /usr/bin/sandbox-exec")
 }
 
 #[cfg(test)]
@@ -243,6 +174,7 @@ mod tests {
     use super::*;
     use nunchi_providers::keychain::MemoryStore;
     use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
 
     /// Names the python of a dots-bridge@46010a7 venv; tests that need it are skipped without.
     /// CI looks for their "skipped: set" to fail instead.
@@ -278,12 +210,18 @@ mod tests {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
         }
         let keys = Keys::load_or_create(&MemoryStore::default(), home.path(), &s).unwrap();
-        let cmd = launcher(&s, &keys, Action::Serve).unwrap();
-        assert_eq!(cmd.get_program(), dir.join("venv/bin/python").as_os_str());
+        std::fs::create_dir_all(s.python.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/true", &s.python).unwrap();
+        let cmd = launcher(&s, &keys, Action::Serve(home.path())).unwrap();
+        assert_eq!(cmd.get_program(), "/usr/bin/sandbox-exec");
         assert_eq!(
-            cmd.get_args().collect::<Vec<_>>(),
+            cmd.get_args()
+                .skip_while(|a| *a != s.python)
+                .collect::<Vec<_>>(),
             [
+                dir.join("venv/bin/python").as_os_str(),
                 std::ffi::OsStr::new("-I"),
+                std::ffi::OsStr::new("-B"),
                 script.as_os_str(),
                 std::ffi::OsStr::new("--config"),
                 config.as_os_str(),
@@ -318,13 +256,19 @@ mod tests {
         let s = settings(home.path());
         prepare(home.path(), &s).unwrap();
         let keys = Keys::load_or_create(&MemoryStore::default(), home.path(), &s).unwrap();
-        let cmd = launcher(&s, &keys, Action::Revoke).unwrap();
+        std::fs::create_dir_all(s.python.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("/usr/bin/true", &s.python).unwrap();
+        let cmd = launcher(&s, &keys, Action::Revoke(home.path())).unwrap();
         let config = s.directory.join("bridge.toml");
-        assert_eq!(cmd.get_program(), s.python.as_os_str());
+        assert_eq!(cmd.get_program(), "/usr/bin/sandbox-exec");
         assert_eq!(
-            cmd.get_args().collect::<Vec<_>>(),
+            cmd.get_args()
+                .skip_while(|a| *a != s.python)
+                .collect::<Vec<_>>(),
             [
+                s.python.as_os_str(),
                 OsStr::new("-I"),
+                OsStr::new("-B"),
                 OsStr::new("-m"),
                 OsStr::new("dots_bridge"),
                 OsStr::new("--config"),
@@ -340,7 +284,9 @@ mod tests {
     }
 
     mod environment;
-    mod launchd;
+    pub(super) mod launchd;
     mod owner_key;
+    mod public;
     mod revoke;
+    mod sandbox;
 }
