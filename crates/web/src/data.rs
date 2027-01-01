@@ -58,16 +58,7 @@ pub(crate) async fn history(
             Err(Error::Remote(message)) if message == too_large && query.limit > 1 => {
                 query.limit /= 2;
             }
-            // Chat and search omit approval rows; the task timeline requests their text.
-            result => {
-                return result?
-                    .into_iter()
-                    .map(|mut event| {
-                        let text = event.text.take().ok_or(Unavailable::Outdated)?;
-                        Ok(event.map_text(|_| text))
-                    })
-                    .collect();
-            }
+            result => return Ok(result?),
         }
     }
 }

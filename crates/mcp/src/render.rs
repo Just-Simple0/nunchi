@@ -5,8 +5,8 @@
 
 use std::fmt::Write;
 
-use nunchi_core::ipc::{ApprovalPage, HistoryEvent};
-use nunchi_core::model::{AgentInfo, Delivery, Task, TaskState};
+use nunchi_core::ipc::ApprovalPage;
+use nunchi_core::model::{AgentInfo, Delivery, Event, Task, TaskState};
 
 use crate::fence::Fence;
 
@@ -110,7 +110,7 @@ fn unfinished_note(state: TaskState) -> Option<&'static str> {
 /// Shorter than a task's own fields, because one call can return a hundred events.
 const MAX_EVENT_CHARS: usize = 2_000;
 
-pub(crate) fn events(events: &[HistoryEvent], fence: &Fence) -> String {
+pub(crate) fn events(events: &[Event], fence: &Fence) -> String {
     if events.is_empty() {
         return "no events".into();
     }
@@ -127,6 +127,8 @@ pub(crate) fn events(events: &[HistoryEvent], fence: &Fence) -> String {
         );
         if let Some(text) = &event.text {
             let _ = writeln!(out, "{}", fence.wrap_up_to(MAX_EVENT_CHARS, text.raw()));
+        } else {
+            out.push_str("(see the agent's app for details)\n");
         }
     }
     out

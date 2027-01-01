@@ -119,15 +119,31 @@ const TASK_COLUMNS: &str = "id, agent, prompt, state, result, error, created_ms,
 
 /// The search for an earlier reply can read all events of a task, so it is made only for the
 /// few rows whose answer depends on it.
-const SELECT_EVENTS: &str = "
-SELECT e.seq, e.task_id, t.agent, e.kind, e.text, e.ts_ms, r.id, r.name, s.id, s.agent,
+fn select_events(query: &HistoryQuery) -> String {
+    let hidden = EventKind::hidden_kinds()
+        .into_iter()
+        .map(|kind| format!("'{}'", kind.as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let visible = format!("{} OR e.kind NOT IN ({hidden})", query.include_details);
+    let rows = if query.search.is_some() {
+        &visible
+    } else {
+        "1"
+    };
+    format!(
+        "
+SELECT e.seq, e.task_id, t.agent, e.kind, CASE WHEN {visible} THEN e.text END,
+    e.ts_ms, r.id, r.name, s.id, s.agent,
     CASE WHEN e.kind = 'reply' AND t.state = 'completed' THEN NOT EXISTS (
         SELECT 1 FROM events WHERE task_id = e.task_id AND kind = 'reply' AND seq < e.seq)
     ELSE 0 END,
     coalesce(t.run_step, 0) > 0, r.archived_ms IS NOT NULL
 FROM events e JOIN tasks t ON t.id = e.task_id
 LEFT JOIN rooms r ON r.id = t.room_id
-LEFT JOIN tasks s ON s.id = t.source_task_id WHERE 1 = 1";
+LEFT JOIN tasks s ON s.id = t.source_task_id WHERE ({rows})"
+    )
+}
 
 /// The trigram tokenizer cannot match queries shorter than three characters.
 const MIN_FTS_CHARS: usize = 3;
@@ -352,7 +368,7 @@ impl Ledger {
 
     /// The newest matching events, oldest first.
     pub fn history(&self, query: &HistoryQuery) -> Result<Vec<Event>> {
-        let mut sql = String::from(SELECT_EVENTS);
+        let mut sql = select_events(query);
         let mut args: Vec<Value> = Vec::new();
         if let Some(agent) = &query.agent {
             sql.push_str(" AND t.agent = ?");
@@ -366,11 +382,7 @@ impl Ledger {
             sql.push_str(" AND t.room_id = ?");
             args.push(room_id.clone().into());
         }
-        let mut excluded = query.exclude_kinds.clone();
-        if query.search.is_some() && !query.include_details {
-            excluded.extend(EventKind::hidden_kinds());
-        }
-        for kind in excluded {
+        for kind in &query.exclude_kinds {
             sql.push_str(" AND e.kind <> ?");
             args.push(kind.as_str().to_owned().into());
         }
@@ -403,7 +415,7 @@ impl Ledger {
         for row in stmt.query_map(params_from_iter(args.iter()), event_from_row)? {
             let event = row?;
             remaining = remaining
-                .checked_sub(event.text.raw().len())
+                .checked_sub(event.text.as_ref().map_or(0, |text| text.raw().len()))
                 .ok_or(Error::HistoryTooLarge)?;
             events.push(event);
         }
@@ -844,7 +856,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0].text, "during-stop");
+        assert_eq!(events[0].text, Some("during-stop".into()));
         assert_eq!(events[1].kind, EventKind::Failed);
         let id = &events[0].task_id;
         match timeout(bound, request).await.unwrap().unwrap() {
@@ -1007,7 +1019,7 @@ mod tests {
         for (needle, expected) in [("%", "50%"), ("_", "a_b")] {
             let matches = search(&ledger, needle);
             assert_eq!(matches.len(), 1);
-            assert_eq!(matches[0].text, expected);
+            assert_eq!(matches[0].text.as_ref().unwrap().raw(), expected);
         }
     }
 
@@ -1055,6 +1067,34 @@ mod tests {
     }
 
     #[test]
+    fn hidden_history_text_neither_loads_nor_spends_the_reply_budget() {
+        let (ledger, _dir) = ledger();
+        let id = ledger.create_task("echo", "x").unwrap().id;
+        write_event(&ledger.lock(), &id, EventKind::Approval, "private", 1).unwrap();
+        let public = HistoryQuery {
+            limit: 2,
+            ..Default::default()
+        };
+        let full = HistoryQuery {
+            include_details: true,
+            ..public.clone()
+        };
+        let before = ledger.history(&public).unwrap();
+        assert_eq!(before.len(), 2);
+        // Hold all metadata fixed. The submission spends one byte.
+        let sql = "UPDATE events SET text = CAST(zeroblob(?) AS TEXT) WHERE kind = 'approval'";
+        let max = i64::try_from(crate::MAX_REPLY_BYTES).unwrap();
+        let resize = |bytes: i64| ledger.lock().execute(sql, [bytes]).unwrap();
+        resize(max);
+        assert_eq!(ledger.history(&public).unwrap(), before);
+        assert!(matches!(ledger.history(&full), Err(Error::HistoryTooLarge)));
+        resize(max - 1);
+        assert_eq!(ledger.history(&public).unwrap(), before);
+        assert_eq!(ledger.history(&full).unwrap().len(), 2);
+        assert!(!serde_json::to_string(&before).unwrap().contains("private"));
+    }
+
+    #[test]
     fn excluded_kinds_never_match_a_search_or_fill_the_limit() {
         let (ledger, _dir) = ledger();
         let task = ledger.create_task("echo", "start").unwrap();
@@ -1085,7 +1125,7 @@ mod tests {
                 "{term}"
             );
             let kept = ledger.history(&query(false)).unwrap();
-            let texts: Vec<&str> = kept.iter().map(|e| e.text.raw()).collect();
+            let texts: Vec<_> = kept.into_iter().map(|e| e.text.unwrap()).collect();
             assert_eq!(
                 texts,
                 ["code 987654 step 0", "code 987654 step 1"],
@@ -1110,7 +1150,7 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
-        let texts: Vec<_> = events.iter().map(|e| e.text.raw()).collect();
+        let texts: Vec<_> = events.into_iter().map(|e| e.text.unwrap()).collect();
         assert_eq!(texts, ["first", "second"]);
     }
 

@@ -55,11 +55,12 @@ async fn results(lang: Lang, app: &App, search: &str) -> Result<Html, Unavailabl
                         (time(event.ts_ms))
                         a id={ "result-task-" (event.seq) } href={ (base) "/task?id=" (query_value(&event.task_id)) } { (lang.t("작업 보기", "View task")) }
                     }
-                    @match event.kind {
-                        EventKind::Failed => (failure(lang, &excerpt(event.text.raw(), search))),
+                    @match (event.kind, &event.text) {
+                        (EventKind::Failed, Some(text)) => (failure(lang, &excerpt(text.raw(), search))),
                         // The recorded text of a lost lease is the hub's own note.
-                        EventKind::LeaseExpired => div class="text" { (lang.t("답이 없어서 다시 대기했어.", "No response. The task was queued again.")) },
-                        _ => div class="text" { (excerpt(event.text.raw(), search).shown()) },
+                        (EventKind::LeaseExpired, _) => div class="text" { (lang.t("답이 없어서 다시 대기했어.", "No response. The task was queued again.")) },
+                        (_, Some(text)) => div class="text" { (excerpt(text.raw(), search).shown()) },
+                        (_, None) => {},
                     }
                 }
             }

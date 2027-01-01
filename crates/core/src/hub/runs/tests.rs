@@ -670,7 +670,8 @@ async fn omitted_progress_advances_the_cursor_and_the_run_passes_the_reply() {
         .await
         .unwrap();
     assert_eq!(events[0].kind, crate::model::EventKind::Progress);
-    assert!(events[0].text.raw().starts_with("[생략한 진행 기록]"));
+    let notice = events[0].text.as_ref().unwrap();
+    assert!(notice.raw().starts_with("[생략한 진행 기록]"));
     answer(&sink, "kept answer");
     let (agent, task, _) = daemon.arrival().await;
     assert_eq!(agent, "b");
@@ -890,7 +891,7 @@ async fn an_event_dropped_when_all_others_are_recorded_ends_the_run_at_once() {
         .unwrap();
     assert_eq!(
         daemon.hub.history(&newest).await.unwrap()[0].text,
-        QUEUE.to_string()
+        Some(QUEUE.to_string().into())
     );
     drop(asked);
     assert_eq!(daemon.ended("r").await, RunStop::Unknown);

@@ -1,8 +1,8 @@
+use super::version::reply_error;
 use super::*;
 use nunchi_core::model::{ApprovalKind, ApprovalOutcome};
 use nunchi_core::provider::ApprovalRequest;
 use serde_json::{Value, json};
-use tokio::net::UnixListener;
 
 async fn recorded(request: &str) -> Value {
     let dir = tempfile::tempdir().unwrap();
@@ -59,8 +59,9 @@ async fn details_old_history_request_keeps_events_without_their_text() {
     assert_eq!(events[0]["text"], "visible shared");
     for (i, kind) in [(1, "approval"), (2, "approval_resolved")] {
         assert_eq!(events[i]["kind"], kind);
-        assert!(events[i]["text"].is_null());
-        assert!(serde_json::from_value::<nunchi_core::model::Event>(events[i].clone()).is_err());
+        assert!(events[i].get("text").is_none());
+        // The 0.3.2 reader requires a string here.
+        assert!(serde_json::from_value::<String>(events[i]["text"].clone()).is_err());
     }
 }
 
@@ -76,40 +77,15 @@ async fn details_search_skips_hidden_matches_before_limit() {
 
 #[tokio::test]
 async fn summaries_reject_full_replies_from_older_builds() {
-    let dir = tempfile::tempdir().unwrap();
-    let socket = nunchi_core::socket_path(dir.path());
-    let listener = UnixListener::bind(&socket).unwrap();
-    let client = Client::new(socket);
-    let daemon = async {
-        for reply in [
-            r#"{"v":3,"body":{"type":"approvals","data":[{"id":"a","task_id":"t","agent":"responder","key":"private-key","kind":"card","question":"private-question","options":["private-option"],"state":"pending","created_ms":1,"updated_ms":1}]}}"#,
-            r#"{"v":3,"body":{"type":"history","data":[{"seq":1,"task_id":"t","agent":"responder","kind":"approval","text":"private-question","ts_ms":1}]}}"#,
-        ] {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut line = String::new();
-            BufReader::new(&mut stream)
-                .read_line(&mut line)
-                .await
-                .unwrap();
-            stream
-                .write_all(format!("{reply}\n").as_bytes())
-                .await
-                .unwrap();
-        }
-    };
-    let queries = async {
-        assert!(matches!(
-            client.approvals(true).await,
-            Err(Error::DaemonOutdated)
-        ));
-        assert!(matches!(
-            client.history(HistoryQuery::default()).await,
-            Err(Error::DaemonOutdated)
-        ));
-    };
-    timeout(LIMIT, async { tokio::join!(queries, daemon) })
-        .await
-        .unwrap();
+    let approvals = r#"{"v":3,"body":{"type":"approvals","data":[{"id":"a","task_id":"t","agent":"responder","key":"private-key","kind":"card","question":"private-question","options":["private-option"],"state":"pending","created_ms":1,"updated_ms":1}]}}"#;
+    let history = r#"{"v":3,"body":{"type":"history","data":[{"seq":1,"task_id":"t","agent":"responder","kind":"approval","text":"private-question","ts_ms":1}]}}"#;
+    let error = reply_error(approvals, async |client| client.approvals(true).await).await;
+    assert!(matches!(error, Error::DaemonOutdated));
+    let error = reply_error(history, async |client| {
+        client.history(HistoryQuery::default()).await
+    })
+    .await;
+    assert!(matches!(error, Error::DaemonOutdated));
 }
 
 #[tokio::test]

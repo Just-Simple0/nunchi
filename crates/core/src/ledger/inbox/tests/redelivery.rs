@@ -270,6 +270,6 @@ fn claim_count_and_cap_survive_reopen_and_last_expiry_fails_once() {
                 .count(),
             1
         );
-        assert_eq!(events.last().unwrap().text, reason);
+        assert_eq!(events.last().unwrap().text, Some(reason.into()));
     }
 }

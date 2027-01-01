@@ -117,7 +117,7 @@ fn approvals_hold_the_task_until_every_one_closes() {
         })
         .unwrap()
         .into_iter()
-        .map(|e| (e.kind, e.text.raw().to_owned()))
+        .map(|e| (e.kind, e.text.unwrap().raw().to_owned()))
         .collect();
     assert_eq!(
         history,

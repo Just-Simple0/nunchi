@@ -85,7 +85,7 @@ async fn a_task_over_the_cap_is_refused_before_it_is_recorded() {
                 ..Default::default()
             };
             let events = hub.history(&query).await.unwrap();
-            let recorded: Vec<_> = events.into_iter().map(|event| event.text).collect();
+            let recorded: Vec<_> = events.into_iter().map(|e| e.text.unwrap()).collect();
             assert_eq!(recorded, accepted);
 
             Ledger::open(&nunchi_core::ledger_path(dir.path()))

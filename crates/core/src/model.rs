@@ -306,12 +306,14 @@ pub enum BlockSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Event<T = ExternalText> {
+pub struct Event {
     pub seq: i64,
     pub task_id: String,
     pub agent: String,
     pub kind: EventKind,
-    pub text: T,
+    /// Absent for approval events unless the caller requested details.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<ExternalText>,
     pub ts_ms: i64,
     /// The room its task was sent from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,23 +327,6 @@ pub struct Event<T = ExternalText> {
     /// Its task was made by the daemon to pass on a reply.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub automatic: bool,
-}
-
-impl<T> Event<T> {
-    pub fn map_text<U>(self, map: impl FnOnce(T) -> U) -> Event<U> {
-        Event {
-            seq: self.seq,
-            task_id: self.task_id,
-            agent: self.agent,
-            kind: self.kind,
-            text: map(self.text),
-            ts_ms: self.ts_ms,
-            room: self.room,
-            source: self.source,
-            is_result: self.is_result,
-            automatic: self.automatic,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

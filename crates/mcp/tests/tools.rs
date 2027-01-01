@@ -308,6 +308,8 @@ async fn six_tools_delegate_to_echo_through_the_daemon() {
                 && history.contains("kind approval ")
                 && history.contains("kind approval_resolved ")
         );
+        let notice = "\n(see the agent's app for details)\n";
+        assert_eq!(history.matches(notice).count(), 2);
         for text in [&approvals, &history] {
             assert!(
                 SECRETS.iter().all(|secret| !text.contains(secret)),

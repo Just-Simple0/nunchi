@@ -2,7 +2,7 @@ use std::path::Path;
 
 use rusqlite::StatementStatus;
 
-use super::super::{Ledger, SELECT_EVENTS};
+use super::super::{Ledger, select_events};
 use super::*;
 use crate::model::{AskOptions, HistoryQuery, Transport};
 use crate::provider::ProviderEvent;
@@ -162,7 +162,8 @@ fn reading_progress_does_not_look_for_earlier_replies() {
         ledger.record(&task.id, &progress).unwrap();
     }
     let conn = ledger.lock();
-    let sql = format!("{SELECT_EVENTS} ORDER BY e.seq DESC LIMIT 100");
+    let mut sql = select_events(&HistoryQuery::default());
+    sql.push_str(" ORDER BY e.seq DESC LIMIT 100");
     let mut stmt = conn.prepare(&sql).unwrap();
     let read = stmt.query_map([], |_| Ok(())).unwrap().count();
     assert_eq!(read, 100);
@@ -189,7 +190,7 @@ fn history_marks_the_stored_reply_and_the_source_of_a_task() {
     let results: Vec<&str> = events
         .iter()
         .filter(|event| event.is_result)
-        .map(|event| event.text.raw())
+        .map(|event| event.text.as_ref().unwrap().raw())
         .collect();
     assert_eq!(results, ["found it"]);
     for event in &events {

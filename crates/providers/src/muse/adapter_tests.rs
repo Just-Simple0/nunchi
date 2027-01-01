@@ -240,12 +240,13 @@ impl Rig {
         self.hub
             .history(&HistoryQuery {
                 limit: 100,
+                include_details: true,
                 ..Default::default()
             })
             .await
             .unwrap()
             .into_iter()
-            .map(|e| (e.kind, e.text.raw().to_owned()))
+            .map(|e| (e.kind, e.text.unwrap().raw().to_owned()))
             .collect()
     }
 }

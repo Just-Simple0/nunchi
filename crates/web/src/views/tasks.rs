@@ -286,8 +286,8 @@ async fn detail(lang: Lang, app: &App, id: &str) -> Result<Option<Html>, Unavail
                         span class="who" { (event_label(lang, event.kind)) }
                         (time(event.ts_ms))
                     }
-                    @if matches!(event.kind, EventKind::Progress | EventKind::Approval) {
-                        div class="text" { (event.text.shown()) }
+                    @if let (EventKind::Progress | EventKind::Approval, Some(text)) = (event.kind, &event.text) {
+                        div class="text" { (text.shown()) }
                     }
                 }
             }

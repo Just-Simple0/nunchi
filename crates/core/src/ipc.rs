@@ -127,7 +127,7 @@ pub enum Reply {
     Task(Task),
     /// The task an `Ask` with an already used idempotency key returns; that request sent nothing.
     Existing(Task),
-    History(Vec<HistoryEvent>),
+    History(Vec<Event>),
     Tasks(TaskPage),
     TaskOverview(TaskOverview),
     AgentRequests(AgentRequests),
@@ -166,9 +166,6 @@ impl Reply {
         }
     }
 }
-
-/// Hidden events have no text unless the request explicitly included details.
-pub type HistoryEvent = Event<Option<ExternalText>>;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -394,17 +391,7 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             let timeout = Duration::from_millis(timeout_ms).min(MAX_WAIT);
             hub.wait(&task_id, timeout).await.map(Reply::Task)
         }
-        Request::History(query) => hub.history(&query).await.map(|events| {
-            Reply::History(
-                events
-                    .into_iter()
-                    .map(|event| {
-                        let show = query.include_details || !event.kind.hides_text();
-                        event.map_text(|text| show.then_some(text))
-                    })
-                    .collect(),
-            )
-        }),
+        Request::History(query) => hub.history(&query).await.map(Reply::History),
         Request::Tasks(query) => hub.tasks(query).await.map(Reply::Tasks),
         Request::TaskOverview {} => hub.task_overview().await.map(Reply::TaskOverview),
         Request::AgentRequests(query) => hub.agent_requests(query).await.map(Reply::AgentRequests),
@@ -572,9 +559,10 @@ impl Client {
         }
     }
 
-    pub async fn history(&self, query: HistoryQuery) -> Result<Vec<HistoryEvent>> {
+    pub async fn history(&self, query: HistoryQuery) -> Result<Vec<Event>> {
         let details = query.include_details;
         match self.call(&Request::History(query)).await? {
+            // A legacy reply with an unexpected body must not reach a renderer.
             Reply::History(events)
                 if events
                     .iter()

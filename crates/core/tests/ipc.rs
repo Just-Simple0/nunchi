@@ -238,10 +238,7 @@ async fn client_round_trip_and_exclusive_socket_lifetime() {
                     limit: 10,
                     ..Default::default()
                 })
-                .unwrap()
-                .into_iter()
-                .map(|event| event.map_text(Some))
-                .collect::<Vec<_>>(),
+                .unwrap(),
             events
         );
     })
