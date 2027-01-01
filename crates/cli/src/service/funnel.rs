@@ -1,12 +1,11 @@
-//! Reads `tailscale funnel status --json`: Tailscale's `ipn.ServeConfig`. A field this does not
-//! know makes the whole answer unreadable rather than risking a wrong "nothing is public".
+//! Reads `tailscale funnel status --json`: Tailscale's `ipn.ServeConfig`. It is read piece by piece, so
+//! that what is not understood is reported and does not hide a public path that is.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use anyhow::{Context, ensure};
-use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde_json::Value;
 
 use super::{Service, plist};
 use crate::launchd::Job;
@@ -43,17 +42,9 @@ impl Service<'_> {
                          paths first, then run this again: {}",
                         terminal_text(&join(&paths.here))
                     );
-                    for (what, paths) in [
-                        ("these paths may lead to this Mac", paths.elsewhere),
-                        (
-                            "the targets of these paths could not be read",
-                            paths.unreadable,
-                        ),
-                    ] {
-                        if !paths.is_empty() {
-                            unchecked.push(format!("{what}: {}", join(&paths)));
-                        }
-                    }
+                    let doubts = paths.doubts.iter();
+                    unchecked
+                        .extend(doubts.map(|(what, found)| format!("{what}: {}", join(found))));
                 }
                 Err(err) => unchecked.push(format!("{err:#}")),
             }
@@ -75,120 +66,128 @@ fn join(paths: &BTreeSet<String>) -> String {
         .join(", ")
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    #[serde(default, rename = "TCP")]
-    tcp: BTreeMap<u16, Option<Tcp>>,
-    #[serde(default, rename = "Web")]
-    web: BTreeMap<String, Option<Web>>,
-    /// Funnel cannot publish a service, so its contents do not matter here.
-    #[serde(default, rename = "Services")]
-    _services: Option<IgnoredAny>,
-    #[serde(default, rename = "AllowFunnel")]
-    allow_funnel: BTreeMap<String, bool>,
-    /// What `tailscale funnel` without `--bg` serves, per session.
-    #[serde(default, rename = "Foreground")]
-    foreground: BTreeMap<String, Option<Config>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "PascalCase")]
-struct Tcp {
-    #[serde(default, rename = "HTTPS")]
-    _https: bool,
-    #[serde(default, rename = "HTTP")]
-    _http: bool,
-    #[serde(default, rename = "TCPForward")]
-    forward: String,
-    #[serde(default, rename = "TerminateTLS")]
-    _terminate_tls: String,
-    #[serde(default, rename = "ProxyProtocol")]
-    _proxy_protocol: IgnoredAny,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "PascalCase")]
-struct Web {
-    handlers: Option<BTreeMap<String, Option<Handler>>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "PascalCase")]
-struct Handler {
-    #[serde(default)]
-    proxy: String,
-    #[serde(default, rename = "Path")]
-    _path: IgnoredAny,
-    #[serde(default, rename = "Text")]
-    _text: IgnoredAny,
-    #[serde(default, rename = "AcceptAppCaps")]
-    _accept_app_caps: IgnoredAny,
-    #[serde(default, rename = "Redirect")]
-    _redirect: IgnoredAny,
-}
-
-/// The public paths that lead, or may lead, to one of the jobs' ports.
+/// The public paths that lead to one of the jobs' ports, and what leaves that in doubt.
 #[derive(Default)]
 struct Paths {
     here: BTreeSet<String>,
-    /// To another host, which may still be an address of this Mac.
-    elsewhere: BTreeSet<String>,
-    unreadable: BTreeSet<String>,
+    doubts: BTreeMap<&'static str, BTreeSet<String>>,
 }
 
 impl Paths {
-    fn add(&mut self, target: &Target, ports: &BTreeSet<u16>, path: impl FnOnce() -> String) {
-        let (paths, port) = match *target {
-            Target::Here(port) => (&mut self.here, Some(port)),
-            Target::Elsewhere(port) => (&mut self.elsewhere, Some(port)),
-            Target::Unreadable => (&mut self.unreadable, None),
-            Target::Portless => return,
-        };
-        if port.is_none_or(|port| ports.contains(&port)) {
-            paths.insert(path());
+    fn doubt(&mut self, what: &'static str, found: String) {
+        self.doubts.entry(what).or_default().insert(found);
+    }
+}
+
+/// What could be recognised in the answer, and where something could not.
+#[derive(Default)]
+struct Answer<'a> {
+    public: BTreeSet<&'a str>,
+    /// Hosts whose `AllowFunnel` value is not a boolean.
+    unsaid: BTreeSet<&'a str>,
+    /// Host, mount and target.
+    web: Vec<(&'a str, &'a str, &'a str)>,
+    /// Listening port and target.
+    tcp: Vec<(&'a str, &'a str)>,
+    unknown: BTreeSet<String>,
+}
+
+impl<'a> Answer<'a> {
+    /// Reads the value found at the field names `at`.
+    fn read(&mut self, at: &mut Vec<&'a str>, value: &'a Value) {
+        if let Value::Object(fields) = value
+            && !fields.is_empty()
+        {
+            for (name, value) in fields {
+                at.push(name);
+                self.read(at, value);
+                at.pop();
+            }
+            return;
         }
+        // Each session of `tailscale funnel` without `--bg` holds a configuration of its own.
+        let mut field = at.as_slice();
+        while let ["Foreground", _, rest @ ..] = field {
+            field = rest;
+        }
+        match (field, value) {
+            (["Web", host, "Handlers", mount, "Proxy"], Value::String(to)) => {
+                self.web.push((host, mount, to));
+            }
+            (["TCP", listen, "TCPForward"], Value::String(to)) if listen.parse::<u16>().is_ok() => {
+                self.tcp.push((listen, to));
+            }
+            (["AllowFunnel", host], Value::Bool(allowed)) => {
+                if *allowed {
+                    self.public.insert(host);
+                }
+            }
+            (["Web", _, "Handlers", _, "Path" | "Text" | "Redirect"], Value::String(_))
+            | (["Web", _, "Handlers", _, "AcceptAppCaps"], Value::Array(_))
+            | (["TCP", _, "HTTPS" | "HTTP"], Value::Bool(_))
+            | (["TCP", _, "TerminateTLS"], Value::String(_))
+            | (["TCP", _, "ProxyProtocol"], Value::Number(_))
+            // Funnel cannot publish a service.
+            | (["Services", ..], _)
+            // Empty where an object belongs.
+            | (
+                []
+                | ["TCP" | "Web" | "AllowFunnel" | "Foreground"]
+                | ["TCP" | "Web", _]
+                | ["Web", _, "Handlers"]
+                | ["Web", _, "Handlers", _],
+                Value::Object(_),
+            ) => {}
+            _ => {
+                if let ["AllowFunnel", host, ..] = field {
+                    self.unsaid.insert(host);
+                }
+                self.unknown.insert(at.join("."));
+            }
+        }
+    }
+
+    /// Records the path to `to` if it is, or may be, public and may reach one of `ports`.
+    fn judge(&self, paths: &mut Paths, host: &str, to: &str, path: String, ports: &BTreeSet<u16>) {
+        let public = self.public.contains(host);
+        if !public && !self.unsaid.contains(host) {
+            return;
+        }
+        let what = match target(to) {
+            Target::Portless => return,
+            Target::Here(port) | Target::Elsewhere(port) if !ports.contains(&port) => return,
+            _ if !public => "Tailscale did not say whether these paths are public",
+            Target::Here(_) => {
+                paths.here.insert(path);
+                return;
+            }
+            Target::Elsewhere(_) => "these paths may lead to this Mac",
+            Target::Unreadable => "the targets of these paths could not be read",
+        };
+        paths.doubt(what, path);
     }
 }
 
 /// The public paths that Funnel forwards to one of `ports`.
 fn public_paths(json: &[u8], ports: &BTreeSet<u16>) -> anyhow::Result<Paths> {
-    let config: Config = serde_json::from_slice(json).context("unknown answer")?;
-    let mut configs = vec![&config];
-    let mut next = 0;
-    while let Some(&config) = configs.get(next) {
-        configs.extend(config.foreground.values().flatten());
-        next += 1;
-    }
-    let public: BTreeSet<&str> = configs
-        .iter()
-        .flat_map(|config| &config.allow_funnel)
-        .filter(|(_, allowed)| **allowed)
-        .map(|(host, _)| host.as_str())
-        .collect();
+    let root: Value = serde_json::from_slice(json).context("unknown answer")?;
+    ensure!(root.is_object(), "unknown answer");
+    let mut answer = Answer::default();
+    answer.read(&mut Vec::new(), &root);
     let mut paths = Paths::default();
-    for config in &configs {
-        for (host, web) in &config.web {
-            let handlers = web.iter().filter_map(|web| web.handlers.as_ref()).flatten();
-            for (mount, handler) in handlers {
-                let Some(handler) = handler else { continue };
-                if public.contains(host.as_str()) {
-                    paths.add(&target(&handler.proxy), ports, || {
-                        format!("https://{host}{mount} -> {}", handler.proxy)
-                    });
-                }
-            }
+    for &(host, mount, to) in &answer.web {
+        let path = format!("https://{host}{mount} -> {to}");
+        answer.judge(&mut paths, host, to, path, ports);
+    }
+    for &(listen, to) in &answer.tcp {
+        let suffix = format!(":{listen}");
+        let hosts = answer.public.union(&answer.unsaid);
+        for host in hosts.filter(|host| host.ends_with(&suffix)) {
+            answer.judge(&mut paths, host, to, format!("tcp://{host} -> {to}"), ports);
         }
-        for (listen, tcp) in &config.tcp {
-            let Some(tcp) = tcp else { continue };
-            let target = target(&tcp.forward);
-            let suffix = format!(":{listen}");
-            for host in public.iter().filter(|host| host.ends_with(&suffix)) {
-                paths.add(&target, ports, || {
-                    format!("tcp://{host} -> {}", tcp.forward)
-                });
-            }
-        }
+    }
+    for at in answer.unknown {
+        paths.doubt("these parts of the answer were not understood", at);
     }
     Ok(paths)
 }

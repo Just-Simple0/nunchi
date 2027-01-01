@@ -1,6 +1,10 @@
 //! Uninstalling while Funnel may still forward to a job's port.
 
 use super::*;
+use serde_json::{Value, json};
+
+/// Claims nothing: Tailscale may not have been asked, or not understood.
+const QUESTION: &str = "Have you closed the Funnel paths of these services? Uninstall?";
 
 /// Installs pickle (port 18787), lets Tailscale answer `json` and tries to uninstall. Returns
 /// the refusal, having checked that it came before the question and removed nothing.
@@ -67,20 +71,13 @@ fn uninstall_asks_when_nothing_public_reaches_a_job_or_tailscale_cannot_tell() {
         let mut rig = Rig::new();
         rig.install(&["pickle"]).unwrap();
         rig.fake.funnel = Some(answer);
-        let unchecked = rig.service().funnel_check().unwrap().is_some();
         let mut asked = String::new();
         confirm_uninstall(&rig.service(), |question| {
             asked = question.to_owned();
             Ok(true)
         })
         .unwrap();
-        // It must not state as fact what could not be checked.
-        let expected = if unchecked {
-            "Have you checked that Funnel is closed? Uninstall?"
-        } else {
-            "Funnel is closed; uninstall?"
-        };
-        assert_eq!(asked, expected, "{answer:?}");
+        assert_eq!(asked, QUESTION, "{answer:?}");
         assert_eq!(rig.plists(), 0, "{answer:?}");
     }
 }
@@ -263,4 +260,89 @@ fn local_url_without_a_port_means_the_default_of_its_scheme() {
         rig.fake.funnel = Some(Ok(public_proxy(proxy)));
         assert!(rig.service().funnel_check().is_err(), "{proxy}");
     }
+}
+
+#[test]
+fn only_the_daemon_is_asked_about_without_claiming_anything() {
+    let rig = Rig::new();
+    rig.install(&[]).unwrap();
+    let mut asked = String::new();
+    confirm_uninstall(&rig.service(), |question| {
+        asked = question.to_owned();
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(asked, QUESTION);
+}
+
+/// A public path to `port` among other entries, with `key` of the object at `parent` replaced.
+fn with_odd(port: u16, parent: &str, key: &str, value: Value) -> &'static str {
+    let mut answer = json!({
+        "TCP": {"443": {"HTTPS": true}},
+        "Web": {
+            "a.ts.net:443": {"Handlers": {
+                "/v1": {"Proxy": format!("http://127.0.0.1:{port}")},
+                "/x": {"Text": "hi"},
+            }},
+            "b.ts.net:443": {"Handlers": {}},
+        },
+        "Foreground": {"one": {}},
+        "AllowFunnel": {"a.ts.net:443": true},
+    });
+    let parent = answer.pointer_mut(parent).unwrap();
+    parent.as_object_mut().unwrap().insert(key.into(), value);
+    answer.to_string().leak()
+}
+
+#[test]
+fn what_is_not_understood_neither_hides_a_known_path_nor_passes_in_silence() {
+    let handler = "/Web/a.ts.net:443/Handlers/~1x";
+    let host = "/Web/b.ts.net:443";
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    for (parent, key, value) in [
+        (handler, "NewField", json!(1)),
+        (handler, "Proxy", Value::Null),
+        (handler, "Proxy", json!(5)),
+        (host, "NewField", json!(1)),
+        (host, "Handlers", Value::Null),
+        (host, "Handlers", json!([])),
+        ("/TCP/443", "NewField", json!(1)),
+        ("/TCP/443", "TCPForward", Value::Null),
+        ("/TCP/443", "HTTPS", json!("yes")),
+        ("/TCP", "x", json!({"TCPForward": "127.0.0.1:9"})),
+        ("/Foreground/one", "NewField", json!(1)),
+        ("/Foreground/one", "Web", Value::Null),
+        ("/Foreground/one", "AllowFunnel", json!([])),
+        ("", "NewField", json!(1)),
+        ("", "TCP", Value::Null),
+        ("", "Foreground", json!("x")),
+    ] {
+        let case = format!("{parent} {key} {value}");
+        let said = note(&mut rig, with_odd(9, parent, key, value.clone()));
+        assert!(said.contains("could not check"), "{case}: {said}");
+        assert!(said.contains(key), "{case}: {said}");
+        rig.fake.funnel = Some(Ok(with_odd(18787, parent, key, value)));
+        let refused = rig.service().funnel_check().map_err(|err| err.to_string());
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|err| err.contains("a.ts.net:443/v1")),
+            "{case}: {refused:?}"
+        );
+    }
+}
+
+#[test]
+fn path_of_a_host_without_a_plain_funnel_answer_is_named() {
+    let mut rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    for value in [json!("yes"), Value::Null] {
+        let said = note(
+            &mut rig,
+            with_odd(18787, "/AllowFunnel", "a.ts.net:443", value),
+        );
+        assert!(said.contains("https://a.ts.net:443/v1 -> "), "{said}");
+    }
+    assert!(note(&mut rig, "[]").contains("unknown answer"));
 }

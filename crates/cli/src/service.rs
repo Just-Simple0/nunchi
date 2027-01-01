@@ -94,14 +94,13 @@ fn confirm_uninstall(
          (check with `tailscale funnel status`).",
         terminal_text(&service.home.display().to_string())
     );
-    if let Some(unchecked) = &unchecked {
+    if let Some(unchecked) = unchecked {
         println!("{unchecked}");
     }
-    let question = match unchecked {
-        Some(_) => "Have you checked that Funnel is closed? Uninstall?",
-        None => "Funnel is closed; uninstall?",
-    };
-    ensure!(confirm(question)?, "not confirmed; nothing was removed");
+    ensure!(
+        confirm("Have you closed the Funnel paths of these services? Uninstall?")?,
+        "not confirmed; nothing was removed"
+    );
     service.uninstall()?;
     println!("uninstalled; config, ledger, logs and Keychain items were kept");
     Ok(())
