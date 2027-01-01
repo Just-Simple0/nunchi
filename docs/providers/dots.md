@@ -18,7 +18,7 @@ OpenAI MCP Events 문서(https://developers.openai.com/plugins/build/mcp-events)
    - 처음 정한 `:8443`은 스파이크에서 안 됐어. ChatGPT 등록 탐색이 "OAuth 설정을 찾지 못했습니다"로 끝나고 브리지에 요청이 한 건도 오지 않았어. 443으로 옮기자 바로 탐색됐어.
    - Tailscale 기기의 공개 이름은 하나(`<기기>.<tailnet>.ts.net`)라서 두 서비스가 443을 나눠 써야 해.
      경로가 겹치지 않아: inbox는 `/v1/*`, 브리지는 `/.well-known/*`·`/authorize`·`/token`·`/consent`·`/revoke`·`/mcp`·`/health`·`/api/*`야.
-   - `/v1`은 inbox(`127.0.0.1:8787/v1`)로 보내고, 브리지는 ChatGPT가 쓰는 경로만 공개해(5번). 루트 `/`는 어디에도 연결하지 않아.
+   - Pickle inbox를 쓰면 `/v1`은 inbox(`127.0.0.1:8787/v1`)로 보내고, 브리지는 ChatGPT가 쓰는 경로만 공개해(5번). 루트 `/`는 어디에도 연결하지 않아.
      443을 브리지에 통째로 주면 피클 `check.sh`의 `/v1/inbox/count` 요청과 그 Bearer 토큰이 브리지로 가(스파이크에서 실제로 봤어).
 3. **dot이 먼저 보내는 메시지(`send_to_app`, push):** 이번 범위에서 빼.
    원장에는 작업 없이 들어오는 메시지를 담을 자리가 없어. 후속 이슈로 남겨.
@@ -51,7 +51,7 @@ nunchi daemon ─(HTTP over Unix 소켓 $NUNCHI_HOME/dots/bridge.sock, Bearer ap
                         MCP Events 웹훅(HTTPS, 서명) ──────┘  │ MCP 도구 호출(OAuth)
                                                           ▼  │
                                                        OpenAI dot
-ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬─ /v1 ─▶ 127.0.0.1:8787/v1 (Pickle inbox)
+ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬─ /v1 ─▶ 127.0.0.1:8787/v1 (Pickle inbox를 쓸 때만)
                                                            └─ /.well-known, /authorize, /token, /revoke, /consent, /mcp
                                                                 ─▶ 127.0.0.1:8765 (dots-bridge TCP)
 ```
@@ -185,16 +185,17 @@ nunchi service status                # 브리지는 인증 없이 열려 있는 
 1. Funnel(사람이 직접): 스파이크 때 만든 루트 `/` 같은 예전 규칙이 있으면 먼저 `tailscale funnel reset`을 실행해.
    `public_base_url = "https://<기기>.<tailnet>.ts.net"`(포트 없음)으로 설정하고 브리지를 띄운 뒤(`nunchi service install …` 또는 `nunchi dots serve`) 별도 터미널에서 공개해.
    ```sh
-   tailscale funnel --bg --set-path=/v1 http://127.0.0.1:8787/v1
    for p in /.well-known /authorize /token /revoke /consent /mcp; do
      tailscale funnel --bg --set-path=$p http://127.0.0.1:8765$p
    done
-   tailscale funnel status   # /v1과 브리지 6줄. 루트 /는 없어야 해
+   tailscale funnel status   # Dots만 쓰면 이 6줄뿐이야. /v1과 루트 /는 없어야 해
    ```
-   끝낼 때는 `tailscale funnel reset`. `--set-path=/v1`은 앞부분 `/v1`을 떼고 넘겨서 대상에 `/v1`을 다시 붙여.
+   끝낼 때는 `tailscale funnel reset`.
+   **여기서는 브리지 경로만 열어.** 다른 서버의 경로는 그 서버를 실행하는 사람만 열어. 아무도 잡지 않은 포트를 공개하면 이 Mac의 아무 프로그램이나 그 포트를 잡을 수 있어.
+   `reset`은 모든 경로를 닫으니, 쓰고 있는 다른 서버의 경로(Pickle `/v1`은 [pickle-inbox.md](pickle-inbox.md) 1절, Duet `/duet`은 [duet.md](duet.md) 5절)도 각 문서대로 다시 열어.
    2026-12-22 tailnet 전용 `tailscale serve`에서 **루트 `/`를 브리지에 연결했던 예전 설정**으로는
    `/v1/ping`·`/v1/inbox/count`가 inbox에 경로 그대로, `/mcp`·`/.well-known/*`·`/v10`이 브리지로 갔어.
-2. 지금은 `tailscale funnel status`에서 `/v1`과 브리지 여섯 경로만 확인해. `/v10`·`/api`·`/health`는 공개 대상이 아니야.
+2. `tailscale funnel status`에서 브리지 여섯 경로와, 지금 실행 중인 다른 서버의 경로만 있는지 확인해. `/v10`·`/api`·`/health`는 공개 대상이 아니야.
 3. chatgpt.com/plugins에서 커스텀 MCP 서버를 등록해. URL은 `https://<기기>.<tailnet>.ts.net/mcp`야.
    - 인증 OAuth, 등록 방식 "사용자 정의 OAuth 클라이언트", 클라이언트 ID `dots-bridge`, 시크릿 비움, 토큰 엔드포인트 인증 `none`.
    - 필수 권한 범위는 한 줄에 하나씩 `events:read`, `messages:reply`. PKCE(S256) 체크를 켜.
