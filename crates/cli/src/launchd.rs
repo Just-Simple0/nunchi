@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use nunchi_providers::Server;
 
-pub(crate) use log::Log;
+pub(crate) use log::{Log, refusal as log_refusal};
 pub(crate) use socket::listener;
 
 /// Name of the socket entry in the plist, as `launch_activate_socket` looks it up.

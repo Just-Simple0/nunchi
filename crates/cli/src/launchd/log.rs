@@ -129,6 +129,17 @@ impl Rotating {
     }
 }
 
+/// Why a job would refuse the log at `path`. Only looks; a log not written yet is fine.
+pub(crate) fn refusal(path: &Path) -> std::io::Result<Option<&'static str>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_symlink() => Ok(Some("is a symbolic link")),
+        Ok(meta) if !meta.is_file() => Ok(Some("is not a regular file")),
+        Ok(_) => Ok(None),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 fn not_a_file() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, "not a regular file")
 }

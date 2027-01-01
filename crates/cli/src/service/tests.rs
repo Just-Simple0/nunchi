@@ -218,6 +218,22 @@ fn answer_on_the_port_of_a_job_without_a_record_is_not_healthy() {
 }
 
 #[test]
+fn status_reports_a_log_file_its_job_would_refuse() {
+    let rig = Rig::new();
+    rig.install(&["pickle"]).unwrap();
+    let log = Job::Inbox("pickle".into()).log_path(&rig.fake.home);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "").unwrap();
+    assert!(rig.service().status().unwrap());
+    std::fs::remove_file(&log).unwrap();
+    std::os::unix::fs::symlink(rig.dir.path().join("build"), &log).unwrap();
+    assert!(!rig.service().status().unwrap());
+    std::fs::remove_file(&log).unwrap();
+    std::fs::create_dir(&log).unwrap();
+    assert!(!rig.service().status().unwrap());
+}
+
+#[test]
 fn locked_home_refuses_install_and_uninstall() {
     let rig = Rig::new();
     rig.install(&["pickle"]).unwrap();

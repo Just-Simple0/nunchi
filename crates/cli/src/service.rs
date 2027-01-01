@@ -22,7 +22,7 @@ use anyhow::{Context, ensure};
 use nunchi_core::config::Config;
 use nunchi_providers::keychain::{Keychain, SecretStore, account_home};
 
-use crate::launchd::{Instance, Job};
+use crate::launchd::{Instance, Job, log_refusal};
 use crate::{remove_if_present, terminal_text};
 use host::{Host, Mac, Probe};
 
@@ -281,16 +281,22 @@ impl<'a> Service<'a> {
         let mut healthy = true;
         for job in jobs {
             let state = self.job_state(&job)?;
+            let log = job.log_path(&self.home);
+            let refused =
+                log_refusal(&log).with_context(|| format!("reading {}", log.display()))?;
             println!(
-                "{}\tinstalled={} loaded={} answering={}{}\t{}",
+                "{}\tinstalled={} loaded={} answering={}{}\t{}{}",
                 terminal_text(&self.label(&job)),
                 state.installed,
                 state.loaded,
                 state.answering,
                 if state.disabled { " disabled=true" } else { "" },
-                terminal_text(&job.log_path(&self.home).display().to_string())
+                terminal_text(&log.display().to_string()),
+                refused.map_or_else(String::new, |why| format!(
+                    "\tproblem: the log file {why}, so the job cannot write to it"
+                ))
             );
-            healthy &= state.installed && state.loaded && state.answering;
+            healthy &= state.installed && state.loaded && state.answering && refused.is_none();
         }
         Ok(healthy)
     }
