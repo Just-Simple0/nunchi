@@ -49,7 +49,6 @@ impl Service<'_> {
     /// Checks everything an install depends on without changing anything.
     fn plan(&self, agents: &[String]) -> anyhow::Result<Vec<Planned>> {
         let config = Config::load(&self.home)?;
-        nunchi_providers::build(&config, &self.home)?;
         let mut jobs = BTreeSet::from([Job::Daemon]);
         for agent in agents {
             jobs.insert(Job::serving(agent).with_context(|| {
@@ -59,7 +58,11 @@ impl Service<'_> {
         let mut ports = BTreeSet::new();
         let mut wanted = Vec::new();
         for job in jobs {
-            let port = self.ready_port(&job, &config)?;
+            let port = match &job {
+                Job::Daemon => None,
+                Job::Inbox(agent) => Some(crate::inbox::configured_port(agent, &config)?),
+                Job::Bridge(agent) => Some(crate::dots::ready_port(agent, &config, &self.home)?),
+            };
             if let Some(port) = port {
                 ensure!(
                     ports.insert(port),
@@ -69,6 +72,7 @@ impl Service<'_> {
             }
             wanted.push((job, port));
         }
+        nunchi_providers::build(&config, &self.home)?;
         for job in self.present()? {
             ensure!(
                 wanted.iter().any(|(named, _)| *named == job),
@@ -76,21 +80,17 @@ impl Service<'_> {
                 self.label(&job)
             );
         }
-        wanted
+        let planned = wanted
             .into_iter()
             .map(|(job, port)| self.plan_job(job, port))
-            .collect()
-    }
-
-    /// The port launchd must hold for the job, once the job has everything it needs to start.
-    fn ready_port(&self, job: &Job, config: &Config) -> anyhow::Result<Option<u16>> {
-        match job {
-            Job::Daemon => Ok(None),
-            Job::Inbox(agent) => {
-                crate::inbox::ready_port(agent, config, &self.home, self.store.clone()).map(Some)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        // Only consult the Keychain after every job has passed its read-only checks.
+        for plan in &planned {
+            if let Job::Inbox(agent) = &plan.job {
+                crate::inbox::require_token(agent, &self.home, self.store.clone())?;
             }
-            Job::Bridge(agent) => crate::dots::ready_port(agent, config, &self.home).map(Some),
         }
+        Ok(planned)
     }
 
     fn plan_job(&self, job: Job, port: Option<u16>) -> anyhow::Result<Planned> {

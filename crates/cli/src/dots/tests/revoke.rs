@@ -20,9 +20,14 @@ fn revoke_owns_the_lock_across_exec_until_python_exits() {
         launchd::printed(&mut out, "revoking="),
         child.id().to_string()
     );
-    // No Python in the default location: even a broken lock cannot replace the test runner.
+    // Use the child's valid runtime, but never reach the keys or replace the test runner.
     let s = settings(home.path());
-    let err = serve(home.path(), &s, &MemoryStore::default(), None).unwrap_err();
+    let err = dispatch(
+        Command::Serve { launchd: false },
+        home.path(),
+        Arc::new(crate::testing::Untouchable),
+    )
+    .unwrap_err();
     assert!(err.to_string().contains("revoke is in progress"), "{err}");
     assert_eq!(child.wait().unwrap().code(), Some(17));
     let _released = rotate::bridge_lock(&s, "still locked after exit").unwrap();
@@ -36,6 +41,7 @@ fn revoke_refuses_a_busy_bridge_before_inspecting_the_database() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
     let s = settings(home);
+    crate::dots::versions::test_python(home);
     prepare(home, &s).unwrap();
     std::fs::write(home.join("config.toml"), CONFIG).unwrap();
     let data = s.directory.join("data");

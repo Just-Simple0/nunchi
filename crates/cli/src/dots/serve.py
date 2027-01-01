@@ -4,24 +4,29 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
+import inspect
 import logging
 import os
 import signal
 import socket
+import sqlite3
 import stat
 import sys
 import time
 import traceback
-from contextlib import suppress
+from collections.abc import Callable
+from contextlib import closing, suppress
 from datetime import UTC, datetime
 from io import TextIOWrapper
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from types import FrameType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, TypeVar
 
 if TYPE_CHECKING:
     from asyncio import TimerHandle, Transport
+    from dots_bridge.store import Store
     from starlette.types import Receive, Scope, Send
     from uvicorn.protocols.http.h11_impl import H11Protocol
 
@@ -246,6 +251,37 @@ def protocol() -> type[H11Protocol]:
     return BridgeProtocol
 
 
+T = TypeVar("T")
+STORE_EXECUTE_SHA256: Final = "705e6ed6312b252fffbf95cfa8bcb03ef77113538b8a5a3aed96298af566bd78"
+
+
+def protect_store(store: Store) -> None:
+    """Keep SQLite's process locks intact. Only adapt the tested Store on this app."""
+    from dots_bridge.errors import BridgeError
+
+    refusal = "unexpected dots-bridge Store._execute; rebuild the venv (docs/providers/dots.md section 3)"
+    try:
+        source = inspect.getsource(store._execute)
+    except (AttributeError, OSError, TypeError):
+        raise Refusal(refusal) from None
+    if hashlib.sha256(source.encode()).hexdigest() != STORE_EXECUTE_SHA256:
+        raise Refusal(refusal)
+
+    # PersonalOAuth creates the private file synchronously in create_app, before workers.
+    # Never recreate a missing database or close a second descriptor under SQLite.
+    def execute(operation: Callable[[sqlite3.Connection], T]) -> T:
+        if store.path.is_symlink():
+            raise BridgeError("storage_error", "Database must not be a symbolic link.", 500)
+        uri = store.path.as_uri() + "?mode=rw"
+        with closing(sqlite3.connect(uri, uri=True, timeout=10)) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA busy_timeout=10000")
+            with connection:
+                return operation(connection)
+
+    store._execute = execute
+
+
 def serve(config: Path, path: Path, lock_fd: int, launchd_fd: int | None) -> None:
     # Before the imports: no process a dependency starts may inherit these.
     os.set_inheritable(lock_fd, False)
@@ -260,6 +296,7 @@ def serve(config: Path, path: Path, lock_fd: int, launchd_fd: int | None) -> Non
 
     settings = Settings.from_file(config)
     app = create_app(settings)
+    protect_store(app.state.bridge.store)
 
     async def prune() -> None:
         """Uvicorn calls this on its first tick after startup, then once a day."""

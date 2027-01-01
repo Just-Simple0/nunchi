@@ -1,5 +1,25 @@
 //! What tests of several modules need to not depend on the machine or on each other.
 
+use nunchi_providers::keychain::{SecretStore, StoreError};
+
+/// A Keychain that must not be used.
+pub(crate) struct Untouchable;
+
+impl SecretStore for Untouchable {
+    fn get(&self, account: &str) -> Result<Option<String>, StoreError> {
+        panic!("read {account}");
+    }
+    fn create(&self, account: &str, _: &str) -> Result<(), StoreError> {
+        panic!("created {account}");
+    }
+    fn set(&self, account: &str, _: &str) -> Result<(), StoreError> {
+        panic!("replaced {account}");
+    }
+    fn delete(&self, account: &str) -> Result<bool, StoreError> {
+        panic!("deleted {account}");
+    }
+}
+
 /// Re-runs the calling test alone in a child and returns true in the parent.
 /// macOS posix_spawn copies every descriptor, close-on-exec ones included, into the new child
 /// until it execs, so a sibling test spawning a process can keep a just-dropped lock file

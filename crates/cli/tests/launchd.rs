@@ -1,5 +1,8 @@
 //! Runs the real binary with `--launchd` outside launchd: it must fail, and say why in its log.
 
+#[path = "../src/dots/versions/pins.rs"]
+mod pins;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -51,7 +54,7 @@ fn job_that_gets_no_socket_removes_the_record_of_its_last_run() {
 }
 
 #[test]
-fn bridge_does_not_start_when_launchd_hands_over_no_socket() {
+fn bridge_without_runtime_says_why_and_touches_no_bridge_state() {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
         home.path().join("config.toml"),
@@ -59,7 +62,27 @@ fn bridge_does_not_start_when_launchd_hands_over_no_socket() {
     )
     .unwrap();
     failed_run(home.path(), &["dots", "serve", "--launchd"]);
-    assert_eq!(log(home.path(), "bridge-dots.log").lines().count(), 1);
+    // launchd discards stderr, so this line is all a person gets to see.
+    let failure = log(home.path(), "bridge-dots.log");
+    assert_eq!(failure.lines().count(), 1);
+    assert!(failure.contains("install dots-bridge first"), "{failure}");
+    assert!(!home.path().join("dots").exists());
+}
+
+#[test]
+fn bridge_does_not_start_when_launchd_hands_over_no_socket() {
+    let home = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let python = pins::test_python(external.path());
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!("[agents.dots]\ntransport='official'\npublic_base_url='https://x.example'\nredirect_uri=''\nbridge_python='{}'", python.display()),
+    )
+    .unwrap();
+    failed_run(home.path(), &["dots", "serve", "--launchd"]);
+    let failure = log(home.path(), "bridge-dots.log");
+    assert_eq!(failure.lines().count(), 1);
+    assert!(failure.contains("launchd did not hand over"), "{failure}");
     assert!(!home.path().join("run").exists());
     // Refused before the keys were read or created, which prepares this directory first.
     assert!(!home.path().join("dots").exists());
