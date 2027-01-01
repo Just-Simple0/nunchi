@@ -3,6 +3,15 @@
 
 use std::borrow::Cow;
 
+use crate::room::SYMBOLS;
+
+/// The tags after U+1F3F4 in the flags of England, Scotland and Wales.
+const FLAG_TAGS: [&str; 3] = [
+    "\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+    "\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+    "\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}",
+];
+
 /// Drops control characters except line feed and tab, plus bidi controls, invisible and
 /// tag characters that can hide or reorder text in the reader's view. Unicode line
 /// separators become line feeds and hyphen look-alikes become '-', so a check for a marker
@@ -21,24 +30,67 @@ pub fn sanitize(text: &str) -> String {
 
 /// `text` as it is shown to a person: invisible characters, which can also turn the reading
 /// direction, and Unicode's line and paragraph separators are written out as `\u{..}`.
-/// U+200C and U+200D stay: emoji and some scripts need them, and they do not reorder.
+/// What ordinary text has stays: U+200C and U+200D, which emoji and some scripts need; a
+/// selector directly after a character it can change (see [`selects`]); and the tags of the
+/// three flags. None of these reorder text.
 pub fn reveal(text: &str) -> Cow<'_, str> {
     let hidden = |ch: char| {
         matches!(ch, '\u{2028}' | '\u{2029}')
             || (is_invisible(ch) && !matches!(ch, '\u{200C}' | '\u{200D}'))
     };
-    if !text.contains(hidden) {
-        return Cow::Borrowed(text);
-    }
-    let mut output = String::with_capacity(text.len());
-    for ch in text.chars() {
-        if hidden(ch) {
+    let mut output = String::new();
+    // How much of `text` is in `output`; nothing until something is written out.
+    let mut copied = 0;
+    let mut before = None;
+    let mut chars = text.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        if hidden(ch) && !before.is_some_and(|base| selects(base, ch)) {
+            output.push_str(&text[copied..at]);
             output.extend(ch.escape_unicode());
-        } else {
-            output.push(ch);
+            copied = at + ch.len_utf8();
+        }
+        before = Some(ch);
+        let rest = chars.as_str();
+        if ch == '\u{1F3F4}'
+            && let Some(tags) = FLAG_TAGS.iter().find(|tags| rest.starts_with(*tags))
+        {
+            before = tags.chars().next_back();
+            chars.nth(tags.chars().count() - 1);
         }
     }
+    if copied == 0 {
+        return Cow::Borrowed(text);
+    }
+    output.push_str(&text[copied..]);
     Cow::Owned(output)
+}
+
+/// Whether `selector` right after `base` is part of ordinary text: the text style after a digit,
+/// `#`, `*` or an emoji below U+10000, which all have one (above it, which do is not listed here,
+/// so it is written out); a variation selector after a Han ideograph; a Mongolian selector after
+/// a Mongolian letter.
+fn selects(base: char, selector: char) -> bool {
+    match selector {
+        '\u{FE0E}' => matches!(base, '0'..='9' | '#' | '*') || SYMBOLS.contains(base),
+        '\u{FE00}'..='\u{FE02}' | '\u{E0100}'..='\u{E01EF}' => matches!(
+            base,
+            '\u{3400}'..='\u{4DBF}'
+                | '\u{4E00}'..='\u{9FFF}'
+                | '\u{F900}'..='\u{FAD9}'
+                | '\u{20000}'..='\u{2A6DF}'
+                | '\u{2A700}'..='\u{2EE5D}'
+                | '\u{2F800}'..='\u{2FA1D}'
+                | '\u{30000}'..='\u{33479}'
+        ),
+        '\u{180B}'..='\u{180D}' | '\u{180F}' => matches!(
+            base,
+            '\u{1820}'..='\u{1878}'
+                | '\u{1880}'..='\u{1884}'
+                | '\u{1887}'..='\u{18A8}'
+                | '\u{18AA}'
+        ),
+        _ => false,
+    }
 }
 
 /// Whether a name may not have this character. Differs from what [`sanitize`] drops in two
@@ -109,6 +161,63 @@ mod tests {
         );
         let kept = "한글\n\t👩\u{200D}❤\u{FE0F}\u{200C} שלום";
         assert_eq!(reveal(kept), kept);
+    }
+
+    #[test]
+    fn reveal_keeps_a_selector_or_tags_only_where_ordinary_text_has_them() {
+        let kept = [
+            "\u{2764}\u{FE0E}",
+            "\u{2705}\u{FE0E}",
+            "1\u{FE0E}",
+            "漢\u{FE00}",
+            "葛\u{E0100}",
+            "\u{F900}\u{FE02}",
+            "𠮷\u{E01EF}",
+            "ᠠ\u{180B}",
+            "ᠠ\u{180F}",
+            "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+            "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}",
+            "🏴\u{E0067}\u{E0062}\u{E0077}\u{E006C}\u{E0073}\u{E007F}!",
+        ];
+        for text in kept {
+            assert!(
+                matches!(reveal(text), Cow::Borrowed(same) if same == text),
+                "{text:?}"
+            );
+        }
+        let written = [
+            ("\u{FE0E}", r"\u{fe0e}"),
+            (" \u{FE0E}", r" \u{fe0e}"),
+            ("a\u{FE0E}", r"a\u{fe0e}"),
+            ("가\u{FE00}", r"가\u{fe00}"),
+            ("😀\u{FE0E}", r"😀\u{fe0e}"),
+            ("\u{2764}\u{FE00}", "\u{2764}\\u{fe00}"),
+            ("\u{2764}\u{FE0F}\u{FE0E}", "\u{2764}\u{FE0F}\\u{fe0e}"),
+            ("\u{2764}\u{FE0E}\u{FE0E}", "\u{2764}\u{FE0E}\\u{fe0e}"),
+            ("漢\u{FE03}", r"漢\u{fe03}"),
+            ("漢\u{FE0E}", r"漢\u{fe0e}"),
+            ("漢\u{180B}", r"漢\u{180b}"),
+            ("ᠠ\u{180E}", r"ᠠ\u{180e}"),
+            ("ᠠ\u{FE00}", r"ᠠ\u{fe00}"),
+            (
+                "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}",
+                r"🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}",
+            ),
+            (
+                "🏴\u{E0075}\u{E0073}\u{E007F}",
+                r"🏴\u{e0075}\u{e0073}\u{e007f}",
+            ),
+            (
+                "a\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+                r"a\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+            ),
+        ];
+        for (text, shown) in written {
+            assert_eq!(reveal(text), shown, "{text:?}");
+        }
+        let run = format!("漢{}", "\u{E0100}".repeat(1000));
+        let shown = format!("漢\u{E0100}{}", r"\u{e0100}".repeat(999));
+        assert_eq!(reveal(&run), shown);
     }
 
     #[test]

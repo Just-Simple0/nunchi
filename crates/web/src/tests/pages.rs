@@ -30,6 +30,11 @@ async fn agent_and_user_text_is_only_ever_text() {
 /// Appended to a word of its own for each place, so that no place passes on another's text.
 const HIDDEN: &str = "\u{202e}\u{2066}\u{200b}\u{2028}end";
 
+/// A selector or tags where ordinary text has them, and the same ones where it does not.
+const SELECTED: &str =
+    "❤\u{fe0e} 漢\u{e0100} ᠠ\u{180b} 🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+const ASTRAY: &str = "a\u{fe0e}가\u{e0100}b\u{180b}c\u{e0067}";
+
 async fn only_ever_text(lang: Lang) {
     let (daemon, web) = logged_in_with(lang).await;
     let answered = daemon.ask("helper", HOSTILE).await;
@@ -53,6 +58,9 @@ async fn only_ever_text(lang: Lang) {
     daemon.record(&lost.id, ProviderEvent::Failed(hidden("failure")));
     let asking = daemon.ask("helper", &hidden("asking")).await;
     daemon.approval(&asking, "hidden", &hidden("question"), &hidden("option"));
+    let selected = daemon.ask("helper", "selectors").await;
+    let reply = format!("{SELECTED} {ASTRAY}");
+    daemon.record(&selected.id, ProviderEvent::Reply(reply));
     // The daemon refuses a hostile id here, but keeps any reason text.
     let reason = format!(
         r#"<script>alert(1)</script>"'><img src=x>{}"#,
@@ -130,6 +138,9 @@ async fn only_ever_text(lang: Lang) {
             assert!(body.contains(&shown), "{path} lacks {word}");
         }
     }
+    let shown = format!(r"{SELECTED} a\u{{fe0e}}가\u{{e0100}}b\u{{180b}}c\u{{e0067}}");
+    let body = web.page(&detail(&selected)).await;
+    assert!(body.contains(&shown), "{body}");
     // The text is there, escaped, so the checks above are not passing on empty pages.
     for path in [
         "/part/chat",

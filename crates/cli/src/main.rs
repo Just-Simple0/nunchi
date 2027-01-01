@@ -903,5 +903,11 @@ mod tests {
         );
         let kept = "한글 👩\u{200d}❤\u{fe0f}\u{200c} שלום مرحبا";
         assert_eq!(terminal_text(kept), kept);
+        let selected = "❤\u{fe0e} 漢\u{e0100} ᠠ\u{180b} 🏴\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+        assert_eq!(terminal_text(selected), selected);
+        assert_eq!(
+            terminal_text("a\u{fe0e}가\u{e0100}b\u{180b}c\u{e0067}"),
+            "a\\u{fe0e}가\\u{e0100}b\\u{180b}c\\u{e0067}"
+        );
     }
 }
