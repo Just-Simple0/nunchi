@@ -10,6 +10,7 @@ import signal
 import socket
 import stat
 import sys
+import time
 import traceback
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -17,6 +18,17 @@ from io import TextIOWrapper
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from types import FrameType
+from typing import TYPE_CHECKING, Final
+
+if TYPE_CHECKING:
+    from asyncio import TimerHandle, Transport
+    from starlette.types import Receive, Scope, Send
+    from uvicorn.protocols.http.h11_impl import H11Protocol
+
+TCP_LIMIT: Final = 64
+REQUEST_SECONDS: Final = 15
+DAY: Final = 86400
+PUBLIC: Final = frozenset({".well-known", "authorize", "token", "revoke", "consent", "mcp"})
 
 MAX_LOG_BYTES = 5 << 20
 MAX_LINE = 16 << 10
@@ -165,6 +177,58 @@ def main() -> None:
         raise
 
 
+def protocol() -> type[H11Protocol]:
+    """One TCP budget per server. Unix connections never acquire a slot."""
+    import h11
+    from starlette.responses import Response
+    from uvicorn.protocols.http.h11_impl import H11Protocol
+
+    admitted: set[H11Protocol] = set()
+
+    class BridgeProtocol(H11Protocol):
+        timer: TimerHandle | None = None
+
+        def connection_made(self, transport: Transport) -> None:
+            super().connection_made(transport)
+            if transport.get_extra_info("socket").family == socket.AF_UNIX:
+                return
+            if len(admitted) >= TCP_LIMIT:
+                transport.abort()
+                return
+            admitted.add(self)
+            self.app = self.public
+            self.timer = self.loop.call_later(REQUEST_SECONDS, transport.abort)
+
+        async def public(self, scope: Scope, receive: Receive, send: Send) -> None:
+            path = scope["path"]
+            if path != "/health" and (
+                not path.startswith("/") or path.split("/", 2)[1] not in PUBLIC
+            ):
+                await Response(status_code=404)(scope, receive, send)
+                return
+            await self.config.loaded_app(scope, receive, send)
+
+        def handle_events(self) -> None:
+            super().handle_events()
+            if self not in admitted:
+                return
+            # The parser also enters IDLE for the next keep-alive or pipelined request.
+            if self.conn.their_state in (h11.IDLE, h11.SEND_BODY):
+                if self.timer is None:
+                    self.timer = self.loop.call_later(REQUEST_SECONDS, self.transport.abort)
+            elif self.timer is not None:
+                self.timer.cancel()
+                self.timer = None
+
+        def connection_lost(self, exc: Exception | None) -> None:
+            admitted.discard(self)
+            if self.timer is not None:
+                self.timer.cancel()
+            super().connection_lost(exc)
+
+    return BridgeProtocol
+
+
 def serve(config: Path, path: Path, lock_fd: int, launchd_fd: int | None) -> None:
     # Before the imports: no process a dependency starts may inherit these.
     os.set_inheritable(lock_fd, False)
@@ -179,6 +243,16 @@ def serve(config: Path, path: Path, lock_fd: int, launchd_fd: int | None) -> Non
 
     settings = Settings.from_file(config)
     app = create_app(settings)
+
+    async def prune() -> None:
+        """Uvicorn calls this on its first tick after startup, then once a day."""
+        from dots_bridge.errors import BridgeError
+
+        try:
+            await app.state.bridge.store.prune(time.time() - 30 * DAY)
+        except BridgeError:
+            logger.warning("could not prune old bridge messages", exc_info=True)
+
     options = {}
     if launchd_fd is not None:
         # fastmcp keeps its records from the root logger.
@@ -187,13 +261,16 @@ def serve(config: Path, path: Path, lock_fd: int, launchd_fd: int | None) -> Non
         fastmcp.setLevel(logging.WARNING)
         options = {
             "log_config": None,
-            # The bridge has no WebSocket route, and uvicorn logs their URLs with the query.
-            "ws": "none",
             # An open MCP stream must not outlast launchd's ExitTimeOut of 40 seconds.
             "timeout_graceful_shutdown": 30,
         }
     server = uvicorn.Server(
-        uvicorn.Config(app, workers=1, access_log=False, log_level="info", **options)
+        # Bound the event loop's accept batch before connection_made runs.
+        uvicorn.Config(
+            app, http=protocol(), ws="none", backlog=TCP_LIMIT,
+            callback_notify=prune, timeout_notify=DAY,
+            workers=1, access_log=False, log_level="info", **options,
+        )
     )
     signal.signal(signal.SIGTERM, terminate)
     with (

@@ -29,6 +29,9 @@ OpenAI MCP Events 문서(https://developers.openai.com/plugins/build/mcp-events)
      데몬은 Unix 소켓으로만 `api_key`를 보내. 소켓 파일은 같은 사용자만 만들 수 있어서 포트 선점으로 키가 새지 않아.
      uvicorn 0.58(고정 커밋의 의존성)의 `Server.run(sockets=[tcp, unix])`로 둘을 함께 서빙하는 것을 확인했어.
    - Funnel은 브리지의 `/.well-known`·`/authorize`·`/token`·`/revoke`·`/consent`·`/mcp`만 공개해. `/api/*`와 `/health`는 바깥에서 안 보여.
+   - 터미널과 launchd 모두 TCP에서는 위 여섯 경로와 그 하위 경로, 상태 확인용 `/health`만 받아. 나머지는 앱에 넘기지 않고 404로 답해.
+     TCP 연결은 64개까지야. 한도를 넘거나 요청 헤더와 본문을 합쳐 15초 안에 다 받지 못하면 연결을 닫아. 요청을 다 받은 뒤에는 긴 응답도 기다려.
+     TCP가 가득 차면 `service status`의 상태 확인도 실패할 수 있어. 데몬의 Unix 소켓에는 이 제한이 없고 `/api/*`를 포함한 모든 경로를 쓸 수 있어.
    - **남는 위험:** Funnel은 로컬 TCP 포트를 열고 있는 프로세스를 인증하지 않아. 다른 프로세스가 포트를 잡으면 동의 요청을 받을 수 있어.
      단일 사용자 Mac에서만 이 위험을 감수해. 의심되면 3절의 `owner_key` 유출 절차를 따라.
      - `nunchi service`로 띄우면 launchd가 포트를 계속 잡고 있어서 브리지가 죽거나 다시 시작하는 동안에는 뺏기지 않아.
@@ -102,6 +105,16 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
   OAuth 권한과 구독은 이 DB에만 있으니 옮기면 예전 연결은 모두 끊겨. 옮긴 파일을 되돌려 놓으면 그 권한도 되살아나니 다시 넣지 마. 브리지에만 있던 답도 새 DB에는 없어.
 - 테스트용 소켓(`bridge_socket`)을 쓰면 키와 함께 브리지 DB·설정·소켓도 운영과 다른 경로를 써(같은 홈에서 운영 DB를 열지 않음).
 - DB의 메시지 본문·답은 암호화되지 않아. nunchi 원장과 같은 수준(소유자만 읽기)으로 다뤄.
+- 브리지를 시작할 때와 그 뒤 하루마다 브리지의 `prune`을 실행해. 만료된 지 30일이 지난 `messages` 행만 지우고 전송 대기·전송 중인 행은 남겨.
+  답을 기다리는 메시지, `received_messages`의 수신 기록, OAuth 정보와 구독, nunchi 원장은 지우지 않아. 정리에 실패하면 경고를 남기고 계속 요청을 받아.
+- macOS의 `/usr/bin/sandbox-exec`로 `serve`와 `revoke`를 실행해. 이 프로그램이 없으면 격리 없이 실행하는 대신 오류로 멈춰.
+  파일은 브리지 폴더와 launchd가 넘긴 로그 및 회전본에만 쓸 수 있어. 그 안에서도 `venv/`, `serve.py`, `bridge.toml`, Python 실행 파일은 바꿀 수 없어.
+  `$NUNCHI_HOME` 안의 다른 파일은 읽지도 못해. SQLite에 필요한 홈 디렉터리 자체의 메타데이터 조회는 허용해.
+  실행할 수 있는 프로그램은 설정한 Python뿐이야. 가상환경 경로와 실제 실행 파일, macOS 프레임워크가 다시 실행하는 `Python.app` 경로만 허용하고 `-B`로 바이트코드 캐시를 쓰지 않게 해.
+  `bridge_python`이 `$NUNCHI_HOME` 안이면서 브리지 폴더 밖이면 시작 전에 거절해. 기본 `dots/venv/bin/python`이나 홈 밖의 신뢰하는 Python을 써.
+  데몬의 `nunchi.sock` 연결, Keychain 서비스 조회, launchd 작업 생성, Launch Services로 앱 열기, Apple 이벤트 전송과 관련 서비스 조회도 막아.
+  **별도 사용자로 실행하는 건 아니야.** 같은 macOS 사용자 권한으로 실행하고, 웹훅을 포함한 네트워크와 `$NUNCHI_HOME` 밖의 다른 파일 읽기는 제한하지 않아.
+  브리지 자체는 전달받은 키와 DB를 읽을 수 있으니 신뢰하는 Python과 패키지만 써.
 - `nunchi dots owner-key`는 표준 출력이 TTY일 때만 `owner_key`를 보여 줘. OAuth 동의 페이지에만 입력하고 기록하지 마.
 
 ## 4. 연결 절차 (사람이 1회)
@@ -151,6 +164,7 @@ nunchi service status                # 브리지는 인증 없이 열려 있는 
 6. `nunchi dots subscriptions`로 활성 구독을 확인해. Unix 소켓으로만 조회하고 한 줄에 ID, 채널, 만료 시각을 보여 줘.
 - 구독 기본 수명은 24시간이야(`subscription_ttl_seconds`). ChatGPT가 `refreshBefore` 전에 갱신해. 만료되면 dot에게 다시 구독을 부탁해야 해.
 - OAuth access 1시간, refresh 30일. 30일 넘게 안 쓰면 다시 연결해야 할 수 있어(미확인).
+- 동의를 끝내지 않은 로그인이 256건 쌓이면 새 로그인이 최대 5분 동안 막힐 수 있어. 이 한도와 만료 시간은 dots-bridge 자체에서만 바꿀 수 있어.
 
 ## 5. 보내기와 응답 polling
 - `send`:
