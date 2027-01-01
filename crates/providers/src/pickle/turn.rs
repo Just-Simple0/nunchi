@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use nunchi_core::model::ApprovalOutcome;
-use nunchi_core::provider::{EventSink, ProviderError, ProviderEvent};
+use nunchi_core::provider::{ProviderError, ProviderEvent};
 use regex::Regex;
 use tokio::time::Instant;
 
@@ -18,15 +18,16 @@ use super::room::{Delta, Entry, Room};
 use super::session::Session;
 use super::settings::Settings;
 use super::text::clean;
+use crate::task_events::TaskEvents;
 
 pub(crate) async fn run(
     session: &Session,
     latch: &Latch,
     settings: &Settings,
     prompt: &str,
-    sink: &EventSink,
+    sink: &mut TaskEvents<'_>,
 ) -> Result<(), ProviderError> {
-    let room = Room::open(session, sink.state(), latch).await?;
+    let room = Room::open(session, sink.hub.state(), latch).await?;
     // Pickle pairs replies with prompts only by order, so what arrived since the last task
     // may be its late answer or a conversation the person had in the app. Only the count
     // is recorded. A suspension notice stops the task after its delta is handled.
@@ -104,7 +105,7 @@ pub(crate) async fn run(
 pub(crate) fn unstored(count: usize, missed: bool) -> Option<ProviderEvent> {
     let at_least = if missed { "적어도 " } else { "" };
     (count > 0).then(|| {
-        ProviderEvent::Progress(format!(
+        ProviderEvent::Note(format!(
             "[저장하지 않은 메시지] 이 작업을 보내기 전에 시작된 비서 메시지 {at_least}{count}건을 새로 확인했어. \
              이전 작업의 늦은 답인지 앱에서 나눈 대화인지 구분할 수 없어서 내용은 저장하지 않았어. \
              비서 앱에서 볼 수 있어."

@@ -70,6 +70,46 @@ async fn provider_state_survives_restart_and_is_scoped_per_agent() {
     assert_eq!(reply(&reopened, "b", "y").await, "x");
 }
 
+struct Talkative;
+
+#[async_trait]
+impl Provider for Talkative {
+    fn id(&self) -> &str {
+        "talkative"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        capabilities()
+    }
+
+    async fn send(&self, _: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
+        for n in 1..=2050 {
+            sink.emit(ProviderEvent::Progress(n.to_string()))?;
+        }
+        sink.emit(ProviderEvent::Reply("finished".into()))
+    }
+}
+
+#[tokio::test]
+async fn progress_limit_keeps_the_reply_and_one_notice() {
+    let ledger = Ledger::open(Path::new(":memory:")).unwrap();
+    let hub = Hub::new(ledger, vec![Arc::new(Talkative)]).unwrap();
+    let task = hub.submit("talkative", "hello").await.unwrap();
+    let done = hub.wait(&task.id, Duration::from_secs(30)).await.unwrap();
+    assert_eq!(done.result.as_deref(), Some("finished"));
+    let tail = hub
+        .history(&HistoryQuery {
+            limit: 3,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(tail[0].text, "2048");
+    assert_eq!(tail[1].kind, EventKind::Progress);
+    assert!(tail[1].text.starts_with("[생략한 진행 기록]"));
+    assert_eq!(tail[2].kind, EventKind::Reply);
+}
+
 struct Deferred(mpsc::Sender<EventSink>);
 
 #[async_trait]

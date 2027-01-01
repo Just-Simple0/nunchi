@@ -131,6 +131,23 @@ async fn card_approval_is_recorded_then_resolved_before_the_reply() {
 }
 
 #[tokio::test]
+async fn replacing_cards_cannot_extend_one_task_indefinitely() {
+    let cards = (0..1025)
+        .map(|_| json!({"role":"agent_request","request":{"kind":"card","question":"OK?"}}))
+        .collect();
+    let closed = Step {
+        items: vec![assistant("done")],
+        card_states: (1..=1025)
+            .map(|n| json!({"seq":HEAD_SEQ+n,"state":"answered"}))
+            .collect(),
+        ..Step::default()
+    };
+    let rig = rig(scripted(vec![items(cards), closed]), "").await;
+    let done = run(&rig.hub, "cards").await;
+    assert_eq!(done.error.as_deref(), Some("Pickle event budget exceeded"));
+}
+
+#[tokio::test]
 async fn unanswered_card_expires_and_fails_the_task() {
     let card =
         json!({"role": "agent_request", "request": {"kind": "otp", "question": "인증번호?"}});

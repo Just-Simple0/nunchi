@@ -23,6 +23,9 @@ impl Ledger {
 }
 
 pub(super) fn put(conn: &Connection, agent: &str, key: &str, value: &str) -> Result<()> {
+    if agent == super::progress::OWNER {
+        return Err(crate::Error::Config("reserved ledger namespace".into()));
+    }
     conn.execute(
         "INSERT INTO provider_state (agent, key, value, updated_ms) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (agent, key) DO UPDATE SET

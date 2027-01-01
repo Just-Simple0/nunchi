@@ -111,7 +111,7 @@ impl Approvals {
     ) -> Result<Self, ProviderError> {
         let pending = fetch(rpc).await?.pending;
         if !pending.is_empty() {
-            sink.emit(ProviderEvent::Progress(format!(
+            sink.emit(ProviderEvent::Note(format!(
                 "열린 승인 {}건: 앱에서 확인",
                 pending.len()
             )))?;

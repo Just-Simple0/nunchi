@@ -6,7 +6,7 @@
 use std::fmt::Write;
 
 use nunchi_core::ipc::ApprovalPage;
-use nunchi_core::model::{AgentInfo, Delivery, Event, EventKind, HIDDEN_KINDS, Task, TaskState};
+use nunchi_core::model::{AgentInfo, Delivery, Event, Task, TaskState};
 
 use crate::fence::Fence;
 
@@ -112,10 +112,6 @@ const APPROVAL_DETAILS_HIDDEN: &str = "(approval details are shown only in the a
 /// Shorter than a task's own fields, because one call can return a hundred events.
 const MAX_EVENT_CHARS: usize = 2_000;
 
-fn hides_text(kind: EventKind) -> bool {
-    HIDDEN_KINDS.contains(&kind)
-}
-
 pub(crate) fn events(events: &[Event], fence: &Fence) -> String {
     if events.is_empty() {
         return "no events".into();
@@ -130,7 +126,7 @@ pub(crate) fn events(events: &[Event], fence: &Fence) -> String {
             event.agent,
             event.kind.as_str(),
             event.ts_ms,
-            if hides_text(event.kind) {
+            if event.kind.hides_text() {
                 APPROVAL_DETAILS_HIDDEN.to_owned()
             } else {
                 fence.wrap_up_to(MAX_EVENT_CHARS, &event.text)

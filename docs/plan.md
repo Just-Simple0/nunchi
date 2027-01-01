@@ -59,6 +59,16 @@ Pickle(약관 제8조)은 약관상 비공개 접근을 금지해. 위험은 본
 - 전송(`delivered`)과 응답(`responded`)은 따로 기록해. Duet처럼 응답 시점을 보장할 수 없는 비서가 있기 때문이야.
 - 프로바이더 capability: `delivery`(sync/poll/push/inbound), `wakeable`, `files`, `approvals`, `transport_kind`(private/slack/official)
 
+### 진행 기록 한도
+
+원장은 작업 하나에 비서가 보낸 진행 글을 최대 2,048건, 본문 합계 UTF-8 8 MiB까지 저장해. 다시 수령하거나 승인을 기다려도 이어서 세.
+한도를 넘긴 글만 생략해. 작업 상태와 갱신 시각, 비서가 읽은 위치는 그대로 갱신하고 최종 답도 자동으로 넘겨.
+메일함은 예외야. 진행 답변을 거절하고 안내를 남기거나 리스를 연장하지 않아.
+
+최종 답, 실패, 승인 요청·해제와 nunchi가 직접 쓴 안내는 진행 글 한도 때문에 생략하지 않아.
+앞 작업 대기, 미저장 메시지 수, 키 회전, 작업당 한 번 남기는 생략 안내도 이력에는 `progress`로 보여서 한도보다 더 많을 수 있어.
+비공개 Muse와 Pickle은 승인 요청·해제와 어댑터 자체 안내를 별도로 합산해. 한 작업에서 2,048건이나 8 MiB를 넘기면 해당 기록을 건너뛰고 계속하는 대신 작업을 실패로 끝내.
+
 ## 기술 스택
 `tokio` · `axum` · `reqwest` · `rmcp`(공식 MCP SDK) · `rusqlite`(bundled, FTS5) · `keyring` · `tracing`
 - IPC: Unix 도메인 소켓 + 버전 붙은 JSON
