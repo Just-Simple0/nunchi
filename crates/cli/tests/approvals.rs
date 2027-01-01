@@ -7,7 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use nunchi_core::ledger::Ledger;
-use nunchi_core::model::ApprovalKind;
+use nunchi_core::model::{ApprovalKind, ApprovalOutcome};
 use nunchi_core::provider::{ApprovalRequest, ProviderEvent};
 
 /// How long the daemon may take to log that it is listening.
@@ -68,15 +68,22 @@ fn approval_details_never_reach_the_terminal_commands() {
     // The built-in assistant asks for nothing, so the request is written beside the daemon.
     let ledger = Ledger::open(&nunchi_core::ledger_path(home)).unwrap();
     let task = ledger.create_task("echo", "book a table").unwrap();
+    let progress = ProviderEvent::Progress("table 482913 found".into());
+    ledger.record(&task.id, &progress).unwrap();
+    // Both hidden events match the search and are newer than the one that may be shown.
+    let key = "K-SECRET 482913";
     let approval = ProviderEvent::Approval(ApprovalRequest {
-        key: "K-SECRET".into(),
+        key: key.into(),
         kind: ApprovalKind::Card,
         question: "Q-SECRET 482913".into(),
         options: vec!["O-SECRET".into()],
     });
     ledger.record(&task.id, &approval).unwrap();
-    let progress = ProviderEvent::Progress("table 482913 found".into());
-    ledger.record(&task.id, &progress).unwrap();
+    let resolved = ProviderEvent::ApprovalResolved {
+        key: key.into(),
+        outcome: ApprovalOutcome::Answered,
+    };
+    ledger.record(&task.id, &resolved).unwrap();
 
     let approvals = output(home, &["approvals", "--all"]);
     let history = output(home, &["history"]);
@@ -88,11 +95,16 @@ fn approval_details_never_reach_the_terminal_commands() {
         }
     }
     let fields: Vec<&str> = approvals.trim_end().split('\t').collect();
-    assert_eq!(fields[1..], ["echo", &task.id, "card", "pending", "1"]);
-    assert!(
-        history.contains("\tapproval\t(approval details: see the agent's app or nunchi web)\n")
-    );
+    assert_eq!(fields[1..], ["echo", &task.id, "card", "answered", "1"]);
+    for kind in ["approval", "approval_resolved"] {
+        let row = format!("\t{kind}\t(approval details: see the agent's app or nunchi web)\n");
+        assert!(history.contains(&row), "{kind} in {history}");
+    }
     assert!(history.contains("\tprogress\ttable 482913 found\n"));
+    assert!(
+        newest_match.ends_with("\tprogress\ttable 482913 found\n"),
+        "{newest_match}"
+    );
     assert_eq!(found, newest_match);
     assert!(found.ends_with("\tprogress\ttable 482913 found\n"));
     assert_eq!(found.lines().count(), 1);
