@@ -74,9 +74,9 @@ curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh
 
 ### Instalar la versión nueva
 
-Ejecuta de nuevo el comando de instalación. Reiniciar el daemon hace fallar las tareas en curso, excepto las que están en los inboxes oficiales de Pickle y Duet, así que deja que terminen antes. Si tu versión instalada es más reciente que la última publicación, el script no la reemplaza y te avisa. Para bajar de versión de todos modos, define `NUNCHI_VERSION`. Ten en cuenta que una versión anterior puede no abrir el historial escrito por una más nueva. Tras actualizar, reinicia cualquier demonio, servidor o cliente MCP iniciado en terminal. Si usas inicio automático con launchd, vuelve a ejecutar `nunchi service install <asistentes>` con todos los asistentes que usan una ruta oficial para cambiar al nuevo binario.
-
 **Si usas la ruta oficial de Dots y vienes de 0.3.1 o anterior,** vuelve a crear una vez el entorno de Python del puente. Después de ejecutar el comando de instalación, y antes de `nunchi service install` o de volver a iniciar el puente, sigue «이미 있는 가상환경 다시 만들기» en la [sección 3 de dots.md](providers/dots.md) (en coreano). Si las versiones no están probadas, nunchi no inicia el puente y te dice por qué.
+
+Ejecuta de nuevo el comando de instalación. Reiniciar el daemon hace fallar las tareas en curso, excepto las que están en los inboxes oficiales de Pickle y Duet, así que deja que terminen antes. Si tu versión instalada es más reciente que la última publicación, el script no la reemplaza y te avisa. Para bajar de versión de todos modos, define `NUNCHI_VERSION`. Ten en cuenta que una versión anterior puede no abrir el historial escrito por una más nueva. Tras actualizar, reinicia cualquier demonio, servidor o cliente MCP iniciado en terminal. Si usas inicio automático con launchd, vuelve a ejecutar `nunchi service install <asistentes>` con todos los asistentes que usan una ruta oficial para cambiar al nuevo binario.
 
 ## Desinstalar
 
