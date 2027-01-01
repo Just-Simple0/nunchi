@@ -31,4 +31,4 @@ These are documented design limits, not vulnerabilities:
 - The Dots bridge runs restricted, but it can still read your files outside the nunchi home and use the network.
 - Release binaries are not signed or notarized by Apple.
 
-The results of the 0.3.2 security review are in [docs/security-review-0.3.2.md](docs/security-review-0.3.2.md) (Korean). See the [README](README.md#before-you-start) for details. For problems in an assistant itself, contact its maker.
+The results of the January 2027 security review, whose fixes are in 0.3.3, are in [docs/security-review-0.3.2.md](docs/security-review-0.3.2.md) (Korean). See the [README](README.md#before-you-start) for details. For problems in an assistant itself, contact its maker.
