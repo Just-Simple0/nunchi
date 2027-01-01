@@ -2,6 +2,31 @@ use super::*;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixListener;
 
+#[test]
+fn data_is_private_before_exec_and_never_follows_a_link() {
+    let home = tempfile::tempdir().unwrap();
+    let mut s = settings(home.path());
+    s.python = "/usr/bin/true".into();
+    prepare(home.path(), &s).unwrap();
+    let keys = Keys::load_or_create(&MemoryStore::default(), home.path(), &s).unwrap();
+    let data = s.directory.join("data");
+    let launch = || launcher(&s, &keys, Action::Serve(home.path()));
+    launch().unwrap();
+    assert_eq!(data.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    launcher(&s, &keys, Action::Revoke(home.path())).unwrap();
+    assert_eq!(data.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+    let other = s.directory.join("other");
+    std::fs::rename(&data, &other).unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&other, &data).unwrap();
+    assert!(launch().is_err());
+    assert_eq!(
+        other.metadata().unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+}
+
 pub(super) fn install_venv(s: &Settings, python: &Path) {
     let installed = python.parent().unwrap().parent().unwrap();
     let venv = s.directory.join("venv");
@@ -28,7 +53,17 @@ fn serve_and_revoke_can_write_only_bridge_state_and_run_only_python() {
     std::fs::write(outside.path(), "readable").unwrap();
     // Exercise the normal in-home venv layout without modifying the pinned installation.
     install_venv(&s, Path::new(&python));
-    for file in ["bridge.toml", "serve.py", "venv/installed"] {
+    for name in ["venv.new", "venv.old"] {
+        std::fs::create_dir(s.directory.join(name)).unwrap();
+    }
+    for file in [
+        "bridge.toml",
+        "serve.py",
+        "venv/installed",
+        "venv.new/installed",
+        "venv.old/installed",
+        "unknown",
+    ] {
         std::fs::write(s.directory.join(file), "test").unwrap();
     }
     crate::launchd::Log::open(&job().log_path(home.path())).unwrap();
@@ -36,9 +71,10 @@ fn serve_and_revoke_can_write_only_bridge_state_and_run_only_python() {
     std::fs::write(
         s.directory.join("check.py"),
         r#"
-import ctypes, os, socket, ssl, subprocess, sys, shutil, sqlite3
+import ctypes, errno, fcntl, os, socket, ssl, subprocess, sys, shutil, sqlite3
 from pathlib import Path
 bridge = Path.home()
+data = bridge / "data"
 home = bridge.parent
 ledger = home / "ledger.db"
 def denied(action):
@@ -47,6 +83,21 @@ def denied(action):
     except PermissionError:
         return
     raise AssertionError("operation was permitted")
+denied(lambda: (bridge / "venv.new/installed").write_text("changed"))
+for path in ["venv.old/installed", "unknown", "new-file", "bridge.lock"]:
+    denied(lambda: (bridge / path).write_text("changed"))
+denied(lambda: (bridge / "new-folder").mkdir())
+denied(lambda: data.rename(bridge / "moved-data"))
+denied(lambda: data.chmod(0o755))
+if sys.argv[3] != "revoke":
+    assert os.path.samestat(os.fstat(0), (bridge / "bridge.lock").stat())
+    fcntl.flock(0, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    try:
+        os.write(0, b"x")
+    except OSError as error:
+        assert error.errno == errno.EBADF
+    else:
+        raise AssertionError("writable inherited lock")
 denied(ledger.read_bytes)
 denied(lambda: ledger.write_bytes(b"changed"))
 outside = Path(sys.argv[1])
@@ -57,7 +108,7 @@ def connect(path):
     with socket.socket(socket.AF_UNIX) as sock:
         sock.connect(str(path))
 for original in [ledger, daemon]:
-    alias = bridge / (original.name + ".sym")
+    alias = data / (original.name + ".sym")
     alias.symlink_to(original)
     if original == ledger:
         denied(alias.read_bytes)
@@ -65,9 +116,9 @@ for original in [ledger, daemon]:
     else:
         denied(lambda: connect(alias))
     alias.unlink()
-    denied(lambda: original.rename(bridge / original.name))
+    denied(lambda: original.rename(data / original.name))
 for original in [ledger, daemon, outside, bridge / "serve.py", bridge / "venv/installed"]:
-    alias = bridge / "hard"
+    alias = data / "hard"
     def use_link():
         alias.hardlink_to(original)
         if original == daemon:
@@ -76,7 +127,7 @@ for original in [ledger, daemon, outside, bridge / "serve.py", bridge / "venv/in
             alias.write_text("changed")
     denied(use_link)
     alias.unlink(missing_ok=True)
-replacement = bridge / "replacement"
+replacement = data / "replacement"
 replacement.write_text("test")
 denied(lambda: replacement.replace(bridge / "serve.py"))
 denied(lambda: (bridge / "venv").rename(bridge / "other-venv"))
@@ -87,7 +138,7 @@ denied(lambda: (bridge / "venv/bin/python").unlink())
 denied(lambda: subprocess.run(["/usr/bin/security", "help"], check=True))
 denied(lambda: subprocess.run(["/bin/launchctl", "help"], check=True))
 denied(lambda: subprocess.run(["/bin/sh", "-c", "exit 0"], check=True))
-copy = shutil.copy("/usr/bin/true", bridge / "copy")
+copy = shutil.copy("/usr/bin/true", data / "copy")
 denied(lambda: subprocess.run([copy], check=True))
 subprocess.run([sys.executable, "-IB", "-c", "pass"], check=True)
 with socket.socket(socket.AF_UNIX) as sock:
@@ -105,13 +156,27 @@ for name in (b"com.apple.SecurityServer", b"com.apple.securityd", b"com.apple.se
 for op in (b"job-creation", b"lsopen", b"appleevent-send"):
     assert check(os.getpid(), op, 0) == 1, op
 assert (bridge / "bridge.toml").read_bytes()
-with sqlite3.connect(bridge / "test.db") as db:
+with sqlite3.connect(data / "test.db") as db:
+    db.execute("PRAGMA journal_mode=DELETE")
     db.execute("CREATE TABLE IF NOT EXISTS probe (id INTEGER)")
     db.execute("INSERT INTO probe VALUES (1)")
+    assert (data / "test.db-journal").exists()
+    db.commit()
+    assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+    db.execute("INSERT INTO probe VALUES (2)")
+    assert all((data / name).exists() for name in ["test.db-wal","test.db-shm"])
 with socket.socket(socket.AF_UNIX) as sock:
-    path = bridge / "test.sock"
-    sock.bind(str(path))
-    path.unlink()
+    denied(lambda: sock.bind(str(bridge / "test.sock")))
+    path = bridge / "bridge.sock"
+    if sys.argv[3] == "revoke":
+        denied(lambda: sock.bind(str(path)))
+    else:
+        with socket.socket(socket.AF_UNIX) as stale:
+            stale.bind(str(path))
+        path.unlink()
+        sock.bind(str(path))
+        path.chmod(0o600)
+        path.unlink()
 for suffix in ["", ".1"]:
     log = Path(sys.argv[2] + suffix)
     if sys.argv[3] == "launchd":
@@ -132,17 +197,21 @@ anyio.run(client.aclose)
         Action::Revoke(home.path()),
         Action::Launchd(home.path()),
     ] {
-        let result = launcher::isolated_command(&s, &keys, &action)
-            .unwrap()
+        let mut command = launcher::isolated_command(&s, &keys, &action).unwrap();
+        let mode = match action {
+            Action::Serve(_) => "serve",
+            Action::Launchd(_) => "launchd",
+            Action::Revoke(_) => "revoke",
+        };
+        if !matches!(action, Action::Revoke(_)) {
+            command.stdin(rotate::bridge_lock(&s, "busy").unwrap());
+        }
+        let result = command
             .args(["-I", "-B"])
             .arg(s.directory.join("check.py"))
             .arg(outside.path())
             .arg(job().log_path(home.path()))
-            .arg(if matches!(action, Action::Launchd(_)) {
-                "launchd"
-            } else {
-                "other"
-            })
+            .arg(mode)
             .output()
             .unwrap();
         assert!(
