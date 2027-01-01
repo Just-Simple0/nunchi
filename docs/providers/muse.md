@@ -67,6 +67,7 @@ oheasy `skills/oheasy/references/protocol.md`에는 Pickle만 나와. Muse 프�
   - 바뀐 키는 새 키로 다시 고정하고, history에 `Progress("서버 키 회전 <옛 지문 16자>→<새 지문 16자>")`를 남겨.
     기록과 새 핀은 한 원장 트랜잭션으로 저장해(#33). 둘 중 하나라도 저장하지 못하면 옛 핀을 그대로 두고 작업을 실패로 끝내. 다음 작업에서 다시 기록해.
   - 설정 `strict_pin = true`면 바뀐 키에서 멈추고 작업을 실패로 끝내(기본 false).
+    기본으로 켜면 VM이 잠들었다 깰 때마다 작업이 실패해서 켜지 않았어. 서버가 진짜인지는 먼저 TLS 인증서로 확인해. 그래서 기본값에서는 키가 바뀐 기록만 남고 막지는 않아.
   - nunchi는 승인 결정을 보내지 않아서(5절) oheasy의 "회전 뒤 10분 확인 강화"는 필요 없어.
 - 내부 RPC: `ServiceRequest{service, ServiceFrame{stream_id, ApplicationRequest}}`. 응답 본문은 `/chat/history`와 `/approvals`에서 4 MiB, 나머지는 32 MiB, WS 메시지 하나는 65535+1024바이트까지야.
   502/503이면 GET에만 wake를 한 번 보내고 40초까지 3초 간격으로 다시 시도해.
