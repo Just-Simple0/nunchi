@@ -4,11 +4,36 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::runs::tests::logs::Logs;
 use super::*;
 use crate::inbox::Policy;
 use crate::model::{Capabilities, Delivery, TaskState};
 
 mod requests;
+
+#[tokio::test]
+async fn a_route_block_is_logged_with_its_hidden_characters_written_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = crate::ledger_path(dir.path());
+    let hub = Hub::new(Ledger::open(&path).unwrap(), vec![]).unwrap();
+    let logs = Logs::start();
+    let reason = "sus\u{202e}pen\u{200b}ded\u{2028}now";
+    let route = hub
+        .disable_route("agent".into(), reason.into())
+        .await
+        .unwrap();
+    assert_eq!(route.disabled.unwrap().reason, reason);
+    let lines = logs.with("kill switch disabled the route");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains(r"sus\u{202e}pen\u{200b}ded\u{2028}now"),
+        "{lines:?}"
+    );
+    assert!(
+        !lines[0].contains(['\u{202e}', '\u{200b}', '\u{2028}']),
+        "{lines:?}"
+    );
+}
 
 /// Longer than any wait here lasts unless nothing wakes it.
 const LONG: Duration = Duration::from_secs(600);
