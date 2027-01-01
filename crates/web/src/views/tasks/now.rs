@@ -2,6 +2,7 @@
 use maud::{Html, html};
 use nunchi_core::ledger::overview::{ActiveTask, TaskGroup, TaskOverview};
 use nunchi_core::model::TaskState;
+use nunchi_core::text::reveal;
 
 use super::{WAITING, no_tasks, rows};
 use crate::data::Unavailable;
@@ -74,9 +75,9 @@ fn news(lang: Lang, task: &ActiveTask) -> Html {
             span class="who" { (task.agent) }
             time data-elapsed=(task.last_event_ms) {}
         }
-        span class="preview" { (task.preview) }
+        span class="preview" { (reveal(&task.preview)) }
         @if let Some(progress) = &task.progress {
-            q dir="auto" { (progress.text) }
+            q dir="auto" { (reveal(&progress.text)) }
         } @else if !WAITING.contains(&task.state) {
             span class="hint" {
                 @if task.state == TaskState::Submitted {

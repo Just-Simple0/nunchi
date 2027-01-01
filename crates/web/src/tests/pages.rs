@@ -27,6 +27,8 @@ async fn agent_and_user_text_is_only_ever_text() {
     }
 }
 
+const HIDDEN: &str = "marked\u{202e}\u{2066}\u{200b}\u{2028}end";
+
 async fn only_ever_text(lang: Lang) {
     let (daemon, web) = logged_in_with(lang).await;
     let answered = daemon.ask("helper", HOSTILE).await;
@@ -40,10 +42,20 @@ async fn only_ever_text(lang: Lang) {
     );
     let waiting = daemon.ask(HOSTILE, HOSTILE).await;
     daemon.approval(&waiting, HOSTILE, HOSTILE, HOSTILE);
+    // One of each place an assistant's text can be shown, with characters that cannot be seen.
+    let working = daemon.ask("helper", HIDDEN).await;
+    daemon.record(&working.id, ProviderEvent::Progress(HIDDEN.into()));
+    let replied = daemon.ask("helper", HIDDEN).await;
+    daemon.record(&replied.id, ProviderEvent::Reply(HIDDEN.into()));
+    let lost = daemon.ask("helper", HIDDEN).await;
+    daemon.record(&lost.id, ProviderEvent::Failed(HIDDEN.into()));
+    let asking = daemon.ask("helper", HIDDEN).await;
+    daemon.approval(&asking, "hidden", HIDDEN, HIDDEN);
     // The daemon refuses a hostile id here, but keeps any reason text.
+    let reason = format!(r#"<script>alert(1)</script>"'><img src=x>{HIDDEN}"#);
     daemon
         .client()
-        .disable_route("helper", r#"<script>alert(1)</script>"'><img src=x>"#)
+        .disable_route("helper", &reason)
         .await
         .unwrap();
 
@@ -64,6 +76,18 @@ async fn only_ever_text(lang: Lang) {
         format!("/task?id={hostile}"),
     ];
     let failed_detail = format!("/part/task?id={}", failed.id);
+    let mut shows_hidden = vec![
+        "/part/chat".to_owned(),
+        "/part/tasks".to_owned(),
+        "/part/tasks?filter=now".to_owned(),
+        "/part/approvals?all=true".to_owned(),
+        "/part/search?q=marked".to_owned(),
+    ];
+    paths.extend(["/part/tasks?filter=now", "/part/search?q=marked"].map(str::to_owned));
+    for task in [&working, &replied, &lost, &asking] {
+        shows_hidden.push(format!("/part/task?id={}", task.id));
+        paths.push(format!("/part/task?id={}", task.id));
+    }
     for task in [&answered, &failed, &waiting] {
         paths.push(format!("/task?id={}", task.id));
         paths.push(format!("/part/task?id={}", task.id));
@@ -84,6 +108,17 @@ async fn only_ever_text(lang: Lang) {
         ] {
             assert!(!body.contains(raw), "{path} has {raw}");
         }
+        assert!(
+            !body.contains(['\u{202e}', '\u{2066}', '\u{200b}', '\u{2028}']),
+            "{path} has a hidden character"
+        );
+    }
+    for path in &shows_hidden {
+        let body = &bodies.iter().find(|(p, _)| p == path).unwrap().1;
+        assert!(
+            body.contains(r"marked\u{202e}\u{2066}\u{200b}\u{2028}end"),
+            "{path}"
+        );
     }
     // The text is there, escaped, so the checks above are not passing on empty pages.
     for path in [

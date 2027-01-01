@@ -1,5 +1,7 @@
-//! Characters a reader cannot see. Text an agent wrote loses them before anyone else reads it;
-//! a room name that has one is refused.
+//! Characters a reader cannot see. Text an agent wrote loses them before anyone else reads it
+//! or, where it is only shown, has them written out; a room name that has one is refused.
+
+use std::borrow::Cow;
 
 /// Drops control characters except line feed and tab, plus bidi controls, invisible and
 /// tag characters that can hide or reorder text in the reader's view. Unicode line
@@ -15,6 +17,28 @@ pub fn sanitize(text: &str) -> String {
             _ => Some(ch),
         })
         .collect()
+}
+
+/// `text` as it is shown to a person: invisible characters, which can also turn the reading
+/// direction, and Unicode's line and paragraph separators are written out as `\u{..}`.
+/// U+200C and U+200D stay: emoji and some scripts need them, and they do not reorder.
+pub fn reveal(text: &str) -> Cow<'_, str> {
+    let hidden = |ch: char| {
+        matches!(ch, '\u{2028}' | '\u{2029}')
+            || (is_invisible(ch) && !matches!(ch, '\u{200C}' | '\u{200D}'))
+    };
+    if !text.contains(hidden) {
+        return Cow::Borrowed(text);
+    }
+    let mut output = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if hidden(ch) {
+            output.extend(ch.escape_unicode());
+        } else {
+            output.push(ch);
+        }
+    }
+    Cow::Owned(output)
 }
 
 /// Whether a name may not have this character. Differs from what [`sanitize`] drops in two
@@ -75,6 +99,16 @@ mod tests {
             sanitize("a\u{2010}b\u{2011}c\u{2012}d\u{2013}e\u{2212}f\u{FE63}g\u{FF0D}h"),
             "a-b-c-d-e-f-g-h"
         );
+    }
+
+    #[test]
+    fn reveal_writes_out_what_cannot_be_seen_and_keeps_the_rest() {
+        assert_eq!(
+            reveal("a\u{202E}b\u{2066}\u{200B}\u{2028}\u{2029}\u{E0041}"),
+            r"a\u{202e}b\u{2066}\u{200b}\u{2028}\u{2029}\u{e0041}"
+        );
+        let kept = "한글\n\t👩\u{200D}❤\u{FE0F}\u{200C} שלום";
+        assert_eq!(reveal(kept), kept);
     }
 
     #[test]

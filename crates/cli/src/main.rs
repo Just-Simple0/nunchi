@@ -21,7 +21,7 @@ use nunchi_core::hub::Hub;
 use nunchi_core::ipc::{Client, MAX_WAIT, STOP_LIMIT, Server};
 use nunchi_core::ledger::Ledger;
 use nunchi_core::model::{HistoryQuery, Task, TaskState};
-use nunchi_core::text::is_invisible;
+use nunchi_core::text::reveal;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::Instant;
 
@@ -587,23 +587,13 @@ fn task_text(task: &Task, terminal: bool) -> String {
     output
 }
 
-/// Each line of `text`, escaped and indented. Also shown as escapes: Unicode's line and
-/// paragraph separators, where a terminal may break a line, and invisible characters, whose
-/// direction marks can move the indent or reorder the line.
+/// Each line of `text`, escaped and indented.
 fn indented(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     for line in text.lines() {
         let start = output.len();
         output.push_str("  ");
-        for ch in terminal_text(line).chars() {
-            // U+200C and U+200D stay: emoji and some scripts need them, and they do not reorder.
-            let hidden = is_invisible(ch) && !matches!(ch, '\u{200c}' | '\u{200d}');
-            if hidden || matches!(ch, '\u{2028}' | '\u{2029}') {
-                output.extend(ch.escape_unicode());
-            } else {
-                output.push(ch);
-            }
-        }
+        output.push_str(&terminal_text(line));
         // A terminal that takes the direction from the first strong character would move the
         // indent of a right-to-left line to the right; a leading left-to-right mark prevents it.
         if output[start..].chars().any(is_right_to_left) {
@@ -647,10 +637,11 @@ fn next_step(task: &Task) -> Option<String> {
 }
 
 /// Escapes control characters, line breaks and tabs included: agent text is untrusted and
-/// must not forge table rows or columns in the tab-separated output.
+/// must not forge table rows or columns in the tab-separated output. What [`reveal`] writes out
+/// is escaped too.
 fn terminal_text(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
-    for ch in text.chars() {
+    for ch in reveal(text).chars() {
         if ch.is_control() {
             output.extend(ch.escape_default());
         } else {
@@ -905,5 +896,12 @@ mod tests {
             "테스트\\u{1b}[34m파랑\\u{1b}[0m\\r\\u{7}\\u{7f}\\u{9b}\\n\\t🌊"
         );
         assert!(!terminal_text("답\nt-1\tpickle\tcompleted").contains(['\n', '\t']));
+        // What cannot be seen or turns the text around is shown; letters and emoji stay.
+        assert_eq!(
+            terminal_text("a\u{202e}b\u{2066}\u{200b}\u{feff}\u{2028}\u{2029}c"),
+            "a\\u{202e}b\\u{2066}\\u{200b}\\u{feff}\\u{2028}\\u{2029}c"
+        );
+        let kept = "한글 👩\u{200d}❤\u{fe0f}\u{200c} שלום مرحبا";
+        assert_eq!(terminal_text(kept), kept);
     }
 }

@@ -8,6 +8,7 @@ use maud::{Html, html};
 use nunchi_core::model::{
     EventKind, HistoryQuery, MAX_PASSED_TO, TaskQuery, TaskRef, TaskState, TaskSummary,
 };
+use nunchi_core::text::reveal;
 use serde::Deserialize;
 
 use super::approvals::{card, partial_approvals};
@@ -112,7 +113,7 @@ fn rows(lang: Lang, base: &str, tasks: &[TaskSummary]) -> Html {
                     a id={ "task-" (task.id) } href={ (base) "/task?id=" (query_value(&task.id)) } {
                         (state_badge(lang, task.state))
                         span class="name" { (task.agent) }
-                        span class="preview" { (task.preview) }
+                        span class="preview" { (reveal(&task.preview)) }
                         @if task.maybe_handled { span class="hint warn" { (lang.t("처리 여부 확인", "Check what was done")) } }
                         (time(task.updated_ms))
                     }
@@ -257,10 +258,10 @@ async fn detail(lang: Lang, app: &App, id: &str) -> Result<Option<Html>, Unavail
         }
         @if task.maybe_handled { (maybe_handled_warning(lang)) }
         h2 { (lang.t("맡긴 일", "Task")) }
-        div class="text block" { (task.prompt) }
+        div class="text block" { (reveal(&task.prompt)) }
         @if let Some(result) = &task.result {
             h2 { (lang.t("답", "Reply")) }
-            div class="text block" { (result) }
+            div class="text block" { (reveal(result)) }
             @if task.state == TaskState::Completed && !task.room.as_ref().is_some_and(|room| room.archived) {
                 (pass::link(lang, base, "pass-on", &task.id))
             }
@@ -286,7 +287,7 @@ async fn detail(lang: Lang, app: &App, id: &str) -> Result<Option<Html>, Unavail
                         (time(event.ts_ms))
                     }
                     @if matches!(event.kind, EventKind::Progress | EventKind::Approval) {
-                        div class="text" { (event.text) }
+                        div class="text" { (reveal(&event.text)) }
                     }
                 }
             }

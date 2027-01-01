@@ -12,6 +12,7 @@ use nunchi_core::model::{
     AgentInfo, Delivery, Event, EventKind, HistoryQuery, Route, TaskQuery, TaskSummary,
 };
 use nunchi_core::room::{Room, RoomRef};
+use nunchi_core::text::reveal;
 use serde::Deserialize;
 
 use super::composer::{self, To};
@@ -264,7 +265,7 @@ async fn log(lang: Lang, app: &App, scope: Scope<'_>) -> Result<Html, Unavailabl
                         li {
                             (state_badge(lang, task.state))
                             a id={ "open-" (task.id) } href={ (base) "/task?id=" (query_value(&task.id)) } {
-                                (task.agent) ": " (task.preview)
+                                (task.agent) ": " (reveal(&task.preview))
                             }
                             @if chat.agents.list.iter().any(|a| a.id == task.agent && slow(a)) {
                                 span class="hint" { (lang.bound("답이 늦을 수 있어", "Replies may take a while")) }
@@ -350,7 +351,7 @@ fn message(
             } @else {
                 (meta(lang, base, event, &who, room, text.is_some()))
                 @if let Some(text) = text {
-                    div class="text" { (text) }
+                    div class="text" { (reveal(text)) }
                 }
                 @if event.is_result && !archived {
                     div class="meta" { (pass::link(lang, base, &format!("event-pass-{}", event.seq), &event.task_id)) }
