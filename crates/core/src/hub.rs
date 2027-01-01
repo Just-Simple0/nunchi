@@ -26,6 +26,7 @@ use crate::provider::{
     EventSink, OutboundTask, Provider, ProviderError, ProviderEvent, QUEUE, Queued, StateStore,
     StateWrite,
 };
+use crate::text::ExternalText;
 use crate::{Error, Result};
 
 pub struct Hub {
@@ -265,7 +266,7 @@ impl Hub {
                 ProviderError::Blocked { reason } | ProviderError::BlockedWithNote { reason, .. },
             ) = &outcome
             {
-                state.block_found(reason);
+                state.block_found(reason.raw());
             }
             outcome
         });
@@ -583,7 +584,7 @@ fn stored_block(ledger: &Ledger, agent: &str, transport: Transport) -> Option<Ro
     ledger.route_block(agent, transport).unwrap_or_else(|err| {
         tracing::error!(agent, %transport, %err, "could not read the route state");
         Some(RouteBlock {
-            reason: format!("route state could not be read: {err}"),
+            reason: format!("route state could not be read: {err}").into(),
             changed_ms: now_ms(),
             confirm: None,
             source: BlockSource::Unreadable,
@@ -648,20 +649,24 @@ impl Recorder {
     async fn record_outcome(&self, outcome: SendOutcome) {
         let reason = match outcome {
             Ok(Ok(())) => return,
-            Ok(Err(mut err)) => {
-                if let ProviderError::Blocked { reason }
-                | ProviderError::BlockedWithNote { reason, .. } = &mut err
-                {
-                    let display = crate::ledger::display_text(reason);
-                    let raw = std::mem::replace(reason, display);
-                    self.state.disable_route(raw).await;
-                }
-                err.to_string()
+            Ok(Err(ProviderError::Failed(text))) => text,
+            Ok(Err(ProviderError::Blocked { reason })) => self.block(reason, None).await,
+            Ok(Err(ProviderError::BlockedWithNote { reason, note })) => {
+                self.block(reason, Some(note)).await
             }
-            Err(err) if err.is_panic() => "agent adapter panicked".to_owned(),
-            Err(_) => "agent adapter was cancelled".to_owned(),
+            Ok(Err(ProviderError::State(err))) => {
+                format!("provider state: {}", err.for_delivery().raw()).into()
+            }
+            Ok(Err(err @ ProviderError::SinkClosed)) => err.to_string().into(),
+            Err(err) if err.is_panic() => "agent adapter panicked".into(),
+            Err(_) => "agent adapter was cancelled".into(),
         };
         self.record(ProviderEvent::Failed(reason).into()).await;
+    }
+
+    async fn block(&self, reason: ExternalText, note: Option<&str>) -> ExternalText {
+        let display = self.state.disable_route(reason).await;
+        crate::provider::blocked(display.raw(), note).into()
     }
 
     /// Records what was queued before the channel closed; later emits get `SinkClosed`.

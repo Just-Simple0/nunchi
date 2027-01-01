@@ -276,7 +276,7 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                 let unknown = nunchi_core::Error::UnknownProvider(agent.clone()).to_string();
                 match &err {
                     nunchi_core::Error::Remote(text) if terminal && *text == unknown => {
-                        anyhow::anyhow!("{text}; `nunchi agents` lists the names")
+                        anyhow::anyhow!("{}; `nunchi agents` lists the names", text.shown())
                     }
                     _ => ask_failed(err, key.is_some()),
                 }
@@ -356,7 +356,7 @@ async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {
                 let text = if event.kind.hides_text() {
                     "(approval details: see the agent's app or nunchi web)".into()
                 } else {
-                    terminal_text(&event.text)
+                    terminal_text(event.text.raw())
                 };
                 println!(
                     "{}\t{}\t{}\t{}\t{}",
@@ -585,18 +585,18 @@ fn task_text(task: &Task, terminal: bool) -> String {
     );
     if let Some(result) = &task.result {
         if terminal {
-            output.push_str(&indented(result));
+            output.push_str(&indented(result.raw()));
         } else {
-            output.push_str(&terminal_text(result));
+            output.push_str(&terminal_text(result.raw()));
             output.push('\n');
         }
     }
     if let Some(error) = &task.error {
         if terminal {
             output.push_str("error:\n");
-            output.push_str(&indented(error));
+            output.push_str(&indented(error.raw()));
         } else {
-            output.push_str(&format!("error: {}\n", terminal_text(error)));
+            output.push_str(&format!("error: {}\n", terminal_text(error.raw())));
         }
     }
     output
@@ -875,7 +875,7 @@ mod tests {
         );
         // A right-to-left line gets a left-to-right mark first, so its indent stays on the left.
         let lines = ["\u{70f}x", "שלום", "مرحبا", "\u{661}\u{662}", "\u{f883}"];
-        task.result = Some(lines.join("\n"));
+        task.result = Some(lines.join("\n").into());
         let marked: String = lines.map(|line| format!("\u{200e}  {line}\n")).concat();
         assert_eq!(task_text(&task, true), format!("{row}{marked}"));
         assert_eq!(

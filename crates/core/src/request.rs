@@ -1,5 +1,6 @@
 //! Requests are not tasks. Only the owner's view carries the framing nonce.
 
+use crate::text::ExternalText;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_PENDING: u32 = 3;
@@ -62,7 +63,7 @@ pub struct AgentRequest {
     pub id: String,
     pub requester: String,
     pub recipient: String,
-    pub text: String,
+    pub text: ExternalText,
     /// The first filing changed beyond line-ending normalization.
     pub cleaned: bool,
     pub nonce: String,
@@ -93,7 +94,7 @@ pub struct RequestView {
     pub created_ms: i64,
     pub expires_ms: i64,
     pub state: RequestStatus,
-    pub answer: Option<String>,
+    pub answer: Option<ExternalText>,
     pub truncated: bool,
     pub next: Option<String>,
 }
@@ -131,7 +132,7 @@ pub enum RequestOutcome {
 pub enum RequestAction {
     File {
         to: String,
-        text: String,
+        text: ExternalText,
         idempotency_key: String,
     },
     List,

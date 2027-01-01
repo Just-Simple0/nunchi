@@ -12,7 +12,12 @@ async fn unreadable_baseline_never_posts() {
                 _ => panic!("sent without baseline"),
             })
             .await;
-        assert!(done.error.unwrap().contains("unreadable chat history"));
+        assert!(
+            done.error
+                .unwrap()
+                .raw()
+                .contains("unreadable chat history")
+        );
         assert_eq!(rig.hub.routes().await.unwrap()[0].disabled, None);
     }
 }
@@ -49,7 +54,7 @@ async fn echo_and_push_are_not_answers_and_streaming_seq_is_reread() {
         _=>normal(path,b),
     }).await;
     assert_eq!(
-        done.result.as_deref(),
+        done.result.as_ref().map(|text| text.raw()),
         Some(
             "정리해서 드릴게요!\n\nresult [masked] [masked] [masked]\n\nsandbox://workspace/file.mp4"
         ),
@@ -89,7 +94,7 @@ async fn pending_approval_is_recorded_without_posting() {
     assert_eq!(posts, 0);
     assert_eq!(done.state, TaskState::Failed);
     assert_eq!(
-        done.error.as_deref(),
+        done.error.as_ref().map(|text| text.raw()),
         Some("pending approval: answer it in the Muse app")
     );
     let rows = rig.hub.approvals(false).await.unwrap();
@@ -137,7 +142,12 @@ async fn expired_approval_allows_send_and_new_cards_resolve_once() {
                 (200, json!({"pending_approvals":items}))
             })
             .await;
-        assert_eq!(done.result.as_deref(), Some("answer"), "{:?}", done.error);
+        assert_eq!(
+            done.result.as_ref().map(|text| text.raw()),
+            Some("answer"),
+            "{:?}",
+            done.error
+        );
         let approvals = rig.hub.approvals(false).await.unwrap();
         assert_eq!(approvals.len(), 1);
         let row = &approvals[0];
@@ -182,7 +192,10 @@ async fn open_card_pauses_max_wait_until_local_ttl() {
             normal(path, b)
         })
         .await;
-    assert_eq!(done.error.as_deref(), Some("approval expired"));
+    assert_eq!(
+        done.error.as_ref().map(|text| text.raw()),
+        Some("approval expired")
+    );
     assert_eq!(looks, 3);
     assert_eq!(
         rig.hub.approvals(false).await.unwrap()[0].state,
@@ -207,7 +220,7 @@ async fn timeout_leaves_the_late_answer_out_of_the_next_turn() {
             _ => normal(path, b),
         })
         .await;
-    assert_eq!(first.error.as_deref(), Some("timeout"));
+    assert_eq!(first.error.as_ref().map(|text| text.raw()), Some("timeout"));
     let next = rig.run(|path,b|match path {
         "/chat/history?limit=1"=>normal("/chat/history?limit=30",b),
         "/chat/history?limit=30"=>(200,history(json!([{"seq":2,"event_name":"message.assistant","status":"done","display_text":"new"}]))),
@@ -217,7 +230,7 @@ async fn timeout_leaves_the_late_answer_out_of_the_next_turn() {
         }
         _=>normal(path,b)
     }).await;
-    assert_eq!(next.result.as_deref(), Some("new"));
+    assert_eq!(next.result.as_ref().map(|text| text.raw()), Some("new"));
     let events = rig.events().await;
     let notes = unstored(&events);
     assert!(

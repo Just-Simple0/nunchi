@@ -111,7 +111,7 @@ async fn progress_is_escaped_and_approval_content_never_reaches_now() {
     daemon.record(&task.id, ProviderEvent::Progress("earlier".into()));
     daemon.record(
         &task.id,
-        ProviderEvent::Progress(format!("안 했어 {HOSTILE}")),
+        ProviderEvent::Progress(format!("안 했어 {HOSTILE}").into()),
     );
     daemon.approval(&task, "private-key", "private-question", "private-option");
     for lang in [Lang::Ko, Lang::En] {

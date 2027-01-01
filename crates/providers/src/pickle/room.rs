@@ -41,7 +41,7 @@ impl Delta {
     /// The block a suspension notice in this delta calls for.
     pub(crate) fn block(&self) -> Option<ProviderError> {
         self.suspended.as_ref().map(|word| ProviderError::Blocked {
-            reason: block_reason(word),
+            reason: block_reason(word).into(),
         })
     }
 }

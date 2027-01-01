@@ -46,7 +46,7 @@ fn only_the_overview_excerpts_the_latest_progress() {
     let conn = ledger.lock();
     let progress = ProviderEvent::Progress("first".into());
     let task = Ledger::append(&conn, task, &progress, 10).unwrap();
-    let progress = ProviderEvent::Progress("가".repeat(300));
+    let progress = ProviderEvent::Progress("가".repeat(300).into());
     let task = Ledger::append(&conn, task, &progress, 20).unwrap();
     Ledger::append(&conn, task, &ProviderEvent::Delivered, 30).unwrap();
     drop(conn);
@@ -161,7 +161,7 @@ fn rows_are_small_and_the_page_is_bounded() {
     assert_eq!(page.tasks.len(), MAX_PAGE as usize);
     assert!(page.next.is_some());
     assert_eq!(
-        page.tasks[0].preview.chars().count(),
+        page.tasks[0].preview.raw().chars().count(),
         PREVIEW_CHARS as usize
     );
     assert!(serde_json::to_vec(&page).unwrap().len() < crate::MAX_REPLY_BYTES / 16);

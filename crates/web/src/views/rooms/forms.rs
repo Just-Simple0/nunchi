@@ -28,14 +28,14 @@ pub(super) fn not_saved(lang: Lang, err: Error) -> Html {
         return html! {
             div class="notice error" role="alert" {
                 p { (lang.bound("저장했는지 확인하지 못했어. 다시 눌러도 방이 두 개가 되지는 않아.", "Could not confirm whether the change was saved. Pressing the button again won't make a second room.")) }
-                (recorded(original, &err.to_string()))
+                (recorded(original, &err.to_string().into()))
             }
         };
     }
     if let Error::Remote(message) = &err {
         return html! {
             div class="notice error" role="alert" {
-                @match refusal(lang, message) {
+                @match refusal(lang, message.raw()) {
                     Some(why) => p { (why) },
                     None => {
                         p { (lang.bound("데몬이 받지 않아서 저장하지 못했어.", "Not saved. The daemon refused the change.")) }

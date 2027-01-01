@@ -7,6 +7,7 @@ use nunchi_core::model::{
     AgentInfo, Event, HistoryQuery, Task, TaskPage, TaskQuery, TaskState, Transport,
 };
 use nunchi_core::room::{Room, RoomPage, RoomQuery};
+use nunchi_core::text::ExternalText;
 
 /// Only a known local route for every recipient warrants the local-only notice.
 pub(crate) fn all_local<'a>(
@@ -27,8 +28,8 @@ pub(crate) enum Unavailable {
     /// An older build that does not know a request, or a field of one, the dashboard sends.
     Outdated,
     /// The two sides could not understand each other, as two different builds cannot.
-    Mismatch(String),
-    Other(String),
+    Mismatch(ExternalText),
+    Other(ExternalText),
 }
 
 impl From<Error> for Unavailable {
@@ -37,9 +38,10 @@ impl From<Error> for Unavailable {
             Error::DaemonUnavailable(_) => Self::NotRunning,
             Error::DaemonOutdated => Self::Outdated,
             err @ (Error::Protocol(_) | Error::VersionMismatch { .. }) => {
-                Self::Mismatch(err.to_string())
+                Self::Mismatch(err.to_string().into())
             }
-            other => Self::Other(other.to_string()),
+            Error::Remote(message) => Self::Other(message),
+            other => Self::Other(other.to_string().into()),
         }
     }
 }

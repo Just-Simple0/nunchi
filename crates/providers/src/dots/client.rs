@@ -92,13 +92,16 @@ async fn decode<T: DeserializeOwned>(
     expected: StatusCode,
 ) -> Result<T, ProviderError> {
     if response.status() != expected {
-        return Err(ProviderError::Failed(match response.status() {
-            StatusCode::CONFLICT => conflict(&bounded_body(response).await?),
-            StatusCode::UNAUTHORIZED => {
-                "dots-bridge rejected the API key: restart nunchi dots serve".into()
+        return Err(ProviderError::Failed(
+            match response.status() {
+                StatusCode::CONFLICT => conflict(&bounded_body(response).await?),
+                StatusCode::UNAUTHORIZED => {
+                    "dots-bridge rejected the API key: restart nunchi dots serve".into()
+                }
+                status => format!("dots-bridge returned HTTP {}", status.as_u16()),
             }
-            status => format!("dots-bridge returned HTTP {}", status.as_u16()),
-        }));
+            .into(),
+        ));
     }
     serde_json::from_slice(&bounded_body(response).await?)
         .map_err(|_| ProviderError::Failed("invalid dots-bridge response".into()))
@@ -183,7 +186,7 @@ impl<'a> Bridge<'a> {
         }
         if self.socket.is_symlink() {
             return Err(ProviderError::Failed(
-                super::KeyError::UnsafeSocket.to_string(),
+                super::KeyError::UnsafeSocket.to_string().into(),
             ));
         }
         Ok(())

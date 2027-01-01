@@ -16,6 +16,7 @@
 //!   submissions until a person re-enables the route with `nunchi route enable`.
 //! - [`StateStore::block_found`] tells the hub about such a signal that `send` cannot return yet.
 
+use crate::text::ExternalText;
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
@@ -32,21 +33,21 @@ use crate::model::{ApprovalKind, ApprovalOutcome, Capabilities, EventKind};
 pub struct ApprovalRequest {
     pub key: String,
     pub kind: ApprovalKind,
-    pub question: String,
-    pub options: Vec<String>,
+    pub question: ExternalText,
+    pub options: Vec<ExternalText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderEvent {
     Delivered,
     LeaseExpired,
-    Progress(String),
+    Progress(ExternalText),
     /// An adapter's own bounded diagnostic, never a message from the assistant.
     Note(String),
     /// The final answer; completes the task.
-    Reply(String),
+    Reply(ExternalText),
     /// The task cannot finish; fails it.
-    Failed(String),
+    Failed(ExternalText),
     /// Records the request as pending and moves the task to `input_required`
     /// (choice) or `awaiting_approval` (card, otp).
     Approval(ApprovalRequest),
@@ -75,10 +76,11 @@ impl ProviderEvent {
         match self {
             Self::Delivered => Cow::Borrowed(""),
             Self::LeaseExpired => Cow::Borrowed("lease expired; available for pickup"),
-            Self::Progress(text) | Self::Note(text) | Self::Reply(text) | Self::Failed(text) => {
-                Cow::Borrowed(text)
+            Self::Note(text) => Cow::Borrowed(text),
+            Self::Progress(text) | Self::Reply(text) | Self::Failed(text) => {
+                Cow::Borrowed(text.raw())
             }
-            Self::Approval(request) => Cow::Borrowed(&request.question),
+            Self::Approval(request) => Cow::Borrowed(request.question.raw()),
             Self::ApprovalResolved { key, outcome } => Cow::Owned(format!(
                 "{key} {}",
                 crate::model::ApprovalState::from(*outcome).as_str()
@@ -90,23 +92,35 @@ impl ProviderEvent {
 #[derive(Debug, Clone)]
 pub struct OutboundTask {
     pub id: String,
-    pub prompt: String,
+    pub prompt: ExternalText,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
-    #[error("{0}")]
-    Failed(String),
+    #[error("{}", .0.shown())]
+    Failed(ExternalText),
     #[error("the hub is no longer recording events for this task")]
     SinkClosed,
     /// The agent signalled a suspension, warning or login block; the hub disables the route.
-    #[error("route blocked by the agent: {reason}")]
-    Blocked { reason: String },
+    #[error("{}", blocked(&reason.shown(), None))]
+    Blocked { reason: ExternalText },
     /// Like `Blocked`, with a `note` about this one task that the route's reason must not carry.
-    #[error("route blocked by the agent: {reason}; {note}")]
-    BlockedWithNote { reason: String, note: &'static str },
+    #[error("{}", blocked(&reason.shown(), Some(note)))]
+    BlockedWithNote {
+        reason: ExternalText,
+        note: &'static str,
+    },
     #[error("provider state: {0}")]
     State(crate::Error),
+}
+
+pub(crate) fn blocked(reason: &str, note: Option<&str>) -> String {
+    let mut text = format!("route blocked by the agent: {reason}");
+    if let Some(note) = note {
+        text.push_str("; ");
+        text.push_str(note);
+    }
+    text
 }
 
 /// Events of one task that can wait to be recorded. A whole Muse task may report about 2,000,
@@ -157,7 +171,7 @@ impl EventSink {
                 self.state.ledger.lose(&self.task_id);
                 ProviderError::Failed(format!(
                     "the agent reported events faster than they could be recorded; {QUEUE} are waiting"
-                ))
+                ).into())
             }
         })
     }
@@ -223,7 +237,7 @@ pub struct StateStore {
     pub(crate) unrecorded_blocks: crate::hub::UnrecordedBlocks,
     pub(crate) block_cursor: Arc<std::sync::OnceLock<(String, String)>>,
     /// A block of this task that is not stored yet.
-    pub(crate) found_block: Arc<Mutex<Option<String>>>,
+    pub(crate) found_block: Arc<Mutex<Option<ExternalText>>>,
     /// When the hub's stop has to be over, once it has begun.
     pub(crate) stop: watch::Receiver<Option<Instant>>,
 }
@@ -236,7 +250,7 @@ impl StateStore {
         *self
             .found_block
             .lock()
-            .unwrap_or_else(|err| err.into_inner()) = Some(reason.to_owned());
+            .unwrap_or_else(|err| err.into_inner()) = Some(reason.into());
         // The hub looks for blocks one last time at the deadline.
         if self.stop.borrow().is_some_and(|at| Instant::now() >= at) {
             self.mark_found_block();

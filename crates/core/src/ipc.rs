@@ -2,6 +2,7 @@
 
 mod offline;
 
+use crate::text::ExternalText;
 use offline::{HomeLock, daemon_lock};
 pub use offline::{block_login, daemon_lock_held};
 use std::fs::Permissions;
@@ -51,7 +52,7 @@ pub enum Request {
     Agents {},
     Ask {
         agent: String,
-        prompt: String,
+        prompt: ExternalText,
         /// Added after protocol 3 shipped: an older daemon refuses a request that has it, like
         /// `Tasks` below, so a key is never ignored.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,7 +106,7 @@ pub enum Request {
     Routes {},
     DisableRoute {
         agent: String,
-        reason: String,
+        reason: ExternalText,
     },
     /// Re-enables a route the kill switch turned off. Only the CLI's interactive
     /// confirmation sends this; MCP must never expose it.
@@ -136,7 +137,7 @@ pub enum Reply {
     Approvals(Vec<Approval>),
     Routes(Vec<Route>),
     Route(Route),
-    Error(String),
+    Error(ExternalText),
 }
 
 impl Reply {
@@ -303,21 +304,24 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
     }
     let reply = if !line.ends_with(b"\n") {
         Reply::Error(if line.len() == MAX_REQUEST_BYTES {
-            format!("request exceeds {MAX_REQUEST_BYTES} bytes")
+            format!("request exceeds {MAX_REQUEST_BYTES} bytes").into()
         } else {
             "request must end with a newline".into()
         })
     } else {
         match serde_json::from_slice::<Envelope<&RawValue>>(&line) {
-            Ok(envelope) if envelope.v != PROTOCOL_VERSION => Reply::Error(format!(
-                "unsupported protocol version {} (daemon speaks {PROTOCOL_VERSION})",
-                envelope.v
-            )),
+            Ok(envelope) if envelope.v != PROTOCOL_VERSION => Reply::Error(
+                format!(
+                    "unsupported protocol version {} (daemon speaks {PROTOCOL_VERSION})",
+                    envelope.v
+                )
+                .into(),
+            ),
             Ok(envelope) => match serde_json::from_str(envelope.body.get()) {
                 Ok(request) => dispatch(hub, request).await,
-                Err(err) => Reply::Error(format!("malformed request: {err}")),
+                Err(err) => Reply::Error(format!("malformed request: {err}").into()),
             },
-            Err(err) => Reply::Error(format!("malformed request: {err}")),
+            Err(err) => Reply::Error(format!("malformed request: {err}").into()),
         }
     };
     let mut bytes = encode_line(&reply)?;
@@ -340,7 +344,7 @@ async fn handle(hub: &Hub, stream: UnixStream) -> Result<()> {
             | Reply::Route(_)
             | Reply::Error(_) => Error::ReplyTooLarge.to_string(),
         };
-        bytes = encode_line(&Reply::Error(message))?;
+        bytes = encode_line(&Reply::Error(message.into()))?;
     }
     write.write_all(&bytes).await?;
     write.shutdown().await?;
@@ -374,7 +378,7 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
                 source_task_id: source_task_id.as_deref(),
                 run: run.as_ref(),
             };
-            hub.submit_with(&agent, &prompt, options)
+            hub.submit_with(&agent, prompt.raw(), options)
                 .await
                 .map(|submission| match submission.existing {
                     true => Reply::Existing(submission.task),
@@ -422,7 +426,7 @@ async fn dispatch(hub: &Hub, request: Request) -> Reply {
             .await
             .map(Reply::Route),
     };
-    reply.unwrap_or_else(|err| Reply::Error(err.to_string()))
+    reply.unwrap_or_else(|err| Reply::Error(err.for_delivery()))
 }
 
 #[derive(Debug, Clone)]
@@ -474,7 +478,7 @@ impl Client {
     ) -> Result<Submission> {
         let request = Request::Ask {
             agent: agent.to_owned(),
-            prompt: prompt.to_owned(),
+            prompt: prompt.into(),
             idempotency_key: options.idempotency_key.map(str::to_owned),
             room_id: options.room_id.map(str::to_owned),
             source_task_id: options.source_task_id.map(str::to_owned),
@@ -650,7 +654,7 @@ impl Client {
     pub async fn disable_route(&self, agent: &str, reason: &str) -> Result<Route> {
         let request = Request::DisableRoute {
             agent: agent.to_owned(),
-            reason: reason.to_owned(),
+            reason: reason.into(),
         };
         match self.call(&request).await? {
             Reply::Route(route) => Ok(route),
@@ -732,7 +736,7 @@ impl Client {
             Reply::Error(message)
                 if UNKNOWN_PREFIXES
                     .iter()
-                    .any(|prefix| message.starts_with(prefix)) =>
+                    .any(|prefix| message.raw().starts_with(prefix)) =>
             {
                 Err(Error::DaemonOutdated)
             }

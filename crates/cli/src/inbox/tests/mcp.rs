@@ -137,7 +137,7 @@ async fn a_task_is_listed_claimed_and_answered_over_mcp() {
         assert_eq!(reply(lease, "half", false, "1").await, success("working", true));
         assert!(reply(&stale, "done", true, "2").await.is_err());
         let saved = hub.task(&task.id).await.unwrap();
-        assert_eq!(saved.result.as_deref(), Some("done"));
+        assert_eq!(saved.result.as_ref().map(|text| text.raw()), Some("done"));
     })
     .await;
 }
@@ -226,7 +226,7 @@ async fn a_final_reply_with_a_progress_key_is_an_error_not_a_lost_answer() {
         assert_eq!(reply("done", true, "2").await, success("completed", false));
         assert!(reply("half", false, "2").await.is_err());
         let saved = hub.task(&task.id).await.unwrap();
-        assert_eq!(saved.result.as_deref(), Some("done"));
+        assert_eq!(saved.result.as_ref().map(|text| text.raw()), Some("done"));
     })
     .await;
 }
@@ -280,7 +280,7 @@ async fn a_reply_too_large_for_the_daemon_socket_is_reported_as_too_large() {
             id: task.id.clone(),
             lease: Some(lease.into()),
             answer: nunchi_core::inbox::Answer {
-                text: unsendable.clone(),
+                text: unsendable.clone().into(),
                 is_final: true,
                 idempotency_key: "1".into(),
             },
@@ -564,7 +564,7 @@ async fn the_longest_request_and_answer_fit_in_one_tool_result() {
             let text = ch.repeat(20_000);
             let request = RequestAction::File {
                 to: "alpha".into(),
-                text: text.clone(),
+                text: text.clone().into(),
                 idempotency_key: ch.replace('🌊', "wave"),
             };
             client

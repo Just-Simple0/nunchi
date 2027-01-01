@@ -117,7 +117,7 @@ async fn killed_serve_leaves_the_daemon_answering_and_its_successor_finishes_the
                 .unwrap();
             assert_eq!(reply.status(), 200);
             let done = hub.task(&task.id).await.unwrap();
-            assert_eq!(done.result.as_deref(), Some("done"));
+            assert_eq!(done.result.as_ref().map(|text| text.raw()), Some("done"));
             stop.send(()).unwrap();
         }
     );

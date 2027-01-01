@@ -76,7 +76,7 @@ fn requeued_tasks_expire_once_unless_reclaimed_before_the_new_deadline() {
     let failed = ledger.task(&idle).unwrap().unwrap();
     assert_eq!(failed.state, TaskState::Failed);
     assert_eq!(
-        failed.error.as_deref(),
+        failed.error.as_ref().map(|text| text.raw()),
         Some(
             "expired: not picked up again after 1 delivery; it may have been partly handled — check before resubmitting"
         )
@@ -105,7 +105,13 @@ fn requeued_tasks_expire_once_unless_reclaimed_before_the_new_deadline() {
     );
     assert!(ledger.expire(&ledger.lock(), renewed + 7000).unwrap());
     assert_eq!(
-        ledger.task(&reclaimed).unwrap().unwrap().error.as_deref(),
+        ledger
+            .task(&reclaimed)
+            .unwrap()
+            .unwrap()
+            .error
+            .as_ref()
+            .map(|text| text.raw()),
         Some(
             "expired: not picked up again after 2 deliveries; it may have been partly handled — check before resubmitting"
         )
@@ -250,7 +256,7 @@ fn claim_count_and_cap_survive_reopen_and_last_expiry_fails_once() {
             "expired: lease expired {limit} times; it may have been partly handled — check before resubmitting"
         );
         assert_eq!(task.state, TaskState::Failed);
-        assert_eq!(task.error.as_ref(), Some(&reason));
+        assert_eq!(task.error.as_ref().map(|t| t.raw()), Some(reason.as_str()));
         let events = ledger
             .history(&HistoryQuery {
                 limit: 20,

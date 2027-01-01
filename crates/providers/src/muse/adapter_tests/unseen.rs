@@ -77,7 +77,7 @@ async fn run_on(rig: &Rig, log: &mut Vec<Value>, wide: Wide) -> (Task, usize) {
 async fn sends(rig: &Rig, log: &mut Vec<Value>, wide: Wide) {
     let (done, posts) = run_on(rig, log, wide).await;
     assert_eq!(
-        (done.result.as_deref(), posts),
+        (done.result.as_ref().map(|text| text.raw()), posts),
         (Some("ok"), 1),
         "{:?}",
         done.error
@@ -176,7 +176,7 @@ async fn unread_span_is_not_noted_again_after_a_failed_send() {
             _ => normal(path, b),
         })
         .await;
-    assert!(failed.error.unwrap().contains("vm_unavailable"));
+    assert!(failed.error.unwrap().raw().contains("vm_unavailable"));
     sends(&rig, &mut log, REFUSED).await;
     let notes = notices(&rig).await;
     let doubts = notes.iter().filter(|note| note.contains(MAY_MISS));
@@ -219,7 +219,12 @@ async fn unread_span_while_waiting_is_noted_once_and_stops_nothing() {
                 _ => normal(path, b),
             })
             .await;
-        assert_eq!(done.result.as_deref(), Some("ok"), "{:?}", done.error);
+        assert_eq!(
+            done.result.as_ref().map(|text| text.raw()),
+            Some("ok"),
+            "{:?}",
+            done.error
+        );
         sends(&rig, &mut log, wide).await;
         let notes = notices(&rig).await;
         assert!(notes.len() == 1 && notes[0].contains(MAY_MISS), "{notes:?}");
@@ -252,7 +257,12 @@ async fn messages_held_back_by_an_unfinished_one_are_noted_when_they_slide_away(
             _ => normal(path, b),
         })
         .await;
-    assert_eq!(done.result.as_deref(), Some("ok"), "{:?}", done.error);
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("ok"),
+        "{:?}",
+        done.error
+    );
     let notes = notices(&rig).await;
     assert!(notes.len() == 1 && notes[0].contains(MAY_MISS), "{notes:?}");
 }
@@ -277,7 +287,12 @@ async fn count_while_waiting_is_a_lower_bound_if_the_wider_read_is_empty() {
             _ => normal(path, b),
         })
         .await;
-    assert_eq!(done.result.as_deref(), Some("ok"), "{:?}", done.error);
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("ok"),
+        "{:?}",
+        done.error
+    );
     let notes = notices(&rig).await;
     assert!(
         notes.len() == 1 && notes[0].contains("적어도 2건"),
@@ -294,10 +309,7 @@ async fn warnings_in_the_wider_window_block_one_by_one_before_anything_is_sent()
     log[49] = push(50, "warning secret-notice");
     for (reason, seq) in [("suspend", "20"), ("warning", "50")] {
         let block = blocks(&rig, &mut log, FULL).await;
-        assert_eq!(
-            (block.reason.as_str(), cursor(&rig).as_str()),
-            (reason, seq)
-        );
+        assert_eq!((block.reason.raw(), cursor(&rig).as_str()), (reason, seq));
         enable(&rig, block).await;
     }
     sends(&rig, &mut log, FULL).await;
@@ -345,10 +357,7 @@ async fn warning_in_the_first_query_leaves_older_ones_to_be_reviewed() {
     let mut log = vec![push(2, "suspended"), typed(3), push(4, "warning")];
     for (reason, seq) in [("suspend", "2"), ("warning", "4")] {
         let block = blocks(&rig, &mut log, FULL).await;
-        assert_eq!(
-            (block.reason.as_str(), cursor(&rig).as_str()),
-            (reason, seq)
-        );
+        assert_eq!((block.reason.raw(), cursor(&rig).as_str()), (reason, seq));
         enable(&rig, block).await;
     }
     sends(&rig, &mut log, FULL).await;
@@ -418,7 +427,7 @@ async fn refused_notice_before_sending_leaves_the_span_for_the_next_task() {
     let mut log: Vec<_> = (1..=200).map(typed).collect();
     let db = refuse_notices(&rig);
     let (done, posts) = run_on(&rig, &mut log, REFUSED).await;
-    assert!(done.error.unwrap().contains("notice refused"));
+    assert!(done.error.unwrap().raw().contains("notice refused"));
     assert_eq!((posts, cursor(&rig).as_str()), (0, "1"));
     db.execute_batch("DROP TRIGGER refuse").unwrap();
     sends(&rig, &mut log, REFUSED).await;
@@ -434,7 +443,7 @@ async fn refused_notice_before_a_warning_still_blocks_once() {
     let db = refuse_notices(&rig);
     let block = blocks(&rig, &mut log, REFUSED).await;
     assert_eq!(
-        (block.reason.as_str(), cursor(&rig).as_str()),
+        (block.reason.raw(), cursor(&rig).as_str()),
         ("warning", "190")
     );
     db.execute_batch("DROP TRIGGER refuse").unwrap();
@@ -592,7 +601,7 @@ async fn refused_notice_while_waiting_leaves_the_span_for_the_next_task() {
             _ => normal(path, b),
         })
         .await;
-    assert!(done.error.unwrap().contains("notice refused"));
+    assert!(done.error.unwrap().raw().contains("notice refused"));
     assert_eq!(cursor(&rig), "0");
     db.execute_batch("DROP TRIGGER refuse").unwrap();
     sends(&rig, &mut log, REFUSED).await;
@@ -656,6 +665,11 @@ async fn reconnect_renews_a_token_the_gateway_no_longer_accepts() {
         done = run(&rig.hub) => done,
         () = server => unreachable!(),
     };
-    assert_eq!(done.result.as_deref(), Some("ok"), "{:?}", done.error);
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("ok"),
+        "{:?}",
+        done.error
+    );
     assert_eq!(rig.count("/api/hatch/token"), 2);
 }

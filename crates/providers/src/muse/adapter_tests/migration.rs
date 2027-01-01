@@ -43,7 +43,7 @@ async fn failed_pin_migration_retries_without_raw_vm_writes() {
     )
     .unwrap();
     let done = rig.run(|path, _| panic!("unexpected RPC: {path}")).await;
-    assert!(done.error.unwrap().contains("hash write failed"));
+    assert!(done.error.unwrap().raw().contains("hash write failed"));
     let legacy = || ledger.provider_state("muse", "pin:test-vm").unwrap();
     assert_eq!(legacy(), Some("00".repeat(32)));
     db.execute_batch("DROP TRIGGER fail_hash").unwrap();

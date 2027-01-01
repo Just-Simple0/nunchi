@@ -1,3 +1,5 @@
+use crate::text::ExternalText;
+
 /// A variant that prints its cause does not also expose it as `source`, so a printed error chain
 /// shows each cause once.
 #[derive(Debug, thiserror::Error)]
@@ -10,15 +12,11 @@ pub enum Error {
     ReplyTooLarge,
     #[error("unknown agent `{0}`")]
     UnknownProvider(String),
-    // Keep the leading text equal to ROUTE_DISABLED_PREFIX.
-    #[error(
-        "route disabled: agent `{agent}` transport `{transport}` was turned off: {reason} \
-         (check it, then run `nunchi route enable {agent}`)"
-    )]
+    #[error("{}", disabled(agent, transport, &reason.shown()))]
     RouteDisabled {
         agent: String,
         transport: crate::model::Transport,
-        reason: String,
+        reason: ExternalText,
     },
     #[error(
         "agent `{0}` has no disabled route matching the one confirmed; run `nunchi route list`"
@@ -122,8 +120,8 @@ pub enum Error {
          restart the daemon with the same build as this client"
     )]
     DaemonOutdated,
-    #[error("{0}")]
-    Remote(String),
+    #[error("{}", .0.shown())]
+    Remote(ExternalText),
     #[error("config: {0}")]
     Config(String),
 }
@@ -145,14 +143,34 @@ impl From<std::io::Error> for Error {
 const ROUTE_DISABLED_PREFIX: &str = "route disabled: ";
 const COMMIT_PREFIX: &str = "ledger commit outcome unknown: ";
 
+fn disabled(agent: &str, transport: &crate::model::Transport, reason: &str) -> String {
+    format!(
+        "{ROUTE_DISABLED_PREFIX}agent `{agent}` transport `{transport}` was turned off: {reason} \
+         (check it, then run `nunchi route enable {agent}`)"
+    )
+}
+
 impl Error {
+    /// IPC and fenced responses carry original text, not the human-facing Display form.
+    pub fn for_delivery(&self) -> ExternalText {
+        match self {
+            Self::RouteDisabled {
+                agent,
+                transport,
+                reason,
+            } => disabled(agent, transport, reason.raw()).into(),
+            Self::Remote(message) => message.clone(),
+            _ => self.to_string().into(),
+        }
+    }
+
     /// Whether the daemon may have stored a change despite the error.
     ///
     /// Only the errors that certainly recorded nothing are named, so a new kind of error
     /// counts as unknown until someone shows otherwise.
     pub fn is_outcome_unknown(&self) -> bool {
         if let Self::Remote(message) = self {
-            return message.starts_with(COMMIT_PREFIX);
+            return message.raw().starts_with(COMMIT_PREFIX);
         }
         !matches!(
             self,
@@ -168,7 +186,7 @@ impl Error {
     /// carries errors as messages, so a client sees [`Error::Remote`].
     pub fn is_route_disabled(&self) -> bool {
         matches!(self, Self::RouteDisabled { .. })
-            || matches!(self, Self::Remote(message) if message.starts_with(ROUTE_DISABLED_PREFIX))
+            || matches!(self, Self::Remote(message) if message.raw().starts_with(ROUTE_DISABLED_PREFIX))
     }
 }
 
@@ -191,7 +209,7 @@ mod tests {
         assert!(Error::Io(std::io::Error::other("cut")).is_outcome_unknown());
         assert!(!Error::Connect(std::io::Error::other("denied")).is_outcome_unknown());
         assert!(!Error::Remote("unknown agent `a`".into()).is_outcome_unknown());
-        assert!(!Error::Remote(format!("ledger: {COMMIT_PREFIX}x")).is_outcome_unknown());
+        assert!(!Error::Remote(format!("ledger: {COMMIT_PREFIX}x").into()).is_outcome_unknown());
     }
 
     #[test]
@@ -202,7 +220,7 @@ mod tests {
             reason: "blocked".into(),
         };
         assert!(disabled.is_route_disabled());
-        assert!(Error::Remote(disabled.to_string()).is_route_disabled());
+        assert!(Error::Remote(disabled.to_string().into()).is_route_disabled());
         assert!(!Error::Remote("unknown agent `a`".into()).is_route_disabled());
     }
 }

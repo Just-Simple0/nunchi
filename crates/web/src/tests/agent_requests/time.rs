@@ -6,7 +6,7 @@ fn waiting() -> AgentRequest {
         id: "id".into(),
         requester: "sender".into(),
         recipient: "receiver".into(),
-        text: String::new(),
+        text: "".into(),
         cleaned: false,
         nonce: String::new(),
         state: RequestState::Pending,

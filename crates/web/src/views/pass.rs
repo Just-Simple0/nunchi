@@ -42,7 +42,7 @@ fn title(lang: Lang) -> &'static str {
 /// The task whose reply is passed on, and who may get it.
 struct Source {
     task: Task,
-    reply: String,
+    reply: nunchi_core::text::ExternalText,
     agents: Vec<AgentInfo>,
 }
 
@@ -331,7 +331,7 @@ async fn preview(
     let passed = Passed {
         note: &draft.note,
         author: &source.task.agent,
-        reply: &source.reply,
+        reply: source.reply.raw(),
     };
     let nonce = || random().map(|hex| hex[..16].to_owned());
     let Ok(text) = message(language, passed, nonce) else {

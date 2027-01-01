@@ -42,10 +42,13 @@ impl Outgoing {
         let text = render(address, prompt, &marker);
         let length = text.chars().count();
         if length > MAX_CHARS {
-            return Err(ProviderError::Failed(format!(
-                "the task is too long for one Slack message: {length} characters with escaping \
+            return Err(ProviderError::Failed(
+                format!(
+                    "the task is too long for one Slack message: {length} characters with escaping \
                  and nunchi's instructions, the limit is {MAX_CHARS}; nothing was sent"
-            )));
+                )
+                .into(),
+            ));
         }
         Ok(Self { text, marker })
     }

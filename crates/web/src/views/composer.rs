@@ -295,7 +295,7 @@ fn not_taken(lang: Lang, err: &Error) -> Html {
         // The socket is there and could not be opened, so the daemon never saw the task.
         Error::Connect(_) => html! {
             span class="error-text" { (lang.bound("데몬에 연결하지 못해서 못 보냈어.", "Not sent. Could not connect to the daemon.")) }
-            (recorded(lang.t("오류 내용 (원문)", "Error (original)"), &err.to_string()))
+            (recorded(lang.t("오류 내용 (원문)", "Error (original)"), &err.to_string().into()))
         },
         Error::DaemonOutdated => html! {
             div class="error-text" data-outdated {
@@ -310,7 +310,8 @@ fn not_taken(lang: Lang, err: &Error) -> Html {
             ),
             None,
         ),
-        err => refused(lang, &err.to_string()),
+        Error::Remote(message) => refused(lang, message),
+        err => refused(lang, &err.to_string().into()),
     }
 }
 
@@ -418,8 +419,8 @@ pub(crate) fn full(lang: Lang, base: &str) -> Html {
 }
 
 /// The daemon answered and did not take the task.
-fn refused(lang: Lang, reason: &str) -> Html {
-    if let Some(why) = rooms::refusal(lang, reason) {
+fn refused(lang: Lang, reason: &nunchi_core::text::ExternalText) -> Html {
+    if let Some(why) = rooms::refusal(lang, reason.raw()) {
         return send_failed(
             html! { (lang.bound("못 보냈어. ", "Not sent. ")) (why) },
             None,

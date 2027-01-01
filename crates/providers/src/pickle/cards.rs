@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 
 use nunchi_core::model::{ApprovalKind, ApprovalOutcome};
 use nunchi_core::provider::{ApprovalRequest, ProviderError, StateStore};
+use nunchi_core::text::ExternalText;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,8 +25,8 @@ use super::text::untrusted;
 pub(crate) struct Card {
     pub(crate) key: String,
     pub(crate) kind: ApprovalKind,
-    pub(crate) question: String,
-    pub(crate) options: Vec<String>,
+    pub(crate) question: ExternalText,
+    pub(crate) options: Vec<ExternalText>,
     pub(crate) open: bool,
 }
 
@@ -54,8 +55,8 @@ struct Known {
 #[derive(Serialize, Deserialize)]
 struct Asks {
     kind: ApprovalKind,
-    question: String,
-    options: Vec<String>,
+    question: ExternalText,
+    options: Vec<ExternalText>,
 }
 
 /// The key of a card message or card state: its seq, else its id. The key reaches the
@@ -106,11 +107,12 @@ pub(crate) fn parse(item: &Value) -> Option<Card> {
         .iter()
         .map(|option| untrusted(&NUMBERING.replace(text_of(option, "label"), "")))
         .filter(|label| !label.is_empty())
+        .map(Into::into)
         .collect();
     Some(Card {
         key: key(item)?,
         kind,
-        question: untrusted(text_of(request, "question")),
+        question: untrusted(text_of(request, "question")).into(),
         options,
         open: outcome(text_of(item, "state")).is_none(),
     })

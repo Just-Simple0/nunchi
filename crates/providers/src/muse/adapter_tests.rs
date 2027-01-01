@@ -245,7 +245,7 @@ impl Rig {
             .await
             .unwrap()
             .into_iter()
-            .map(|e| (e.kind, e.text))
+            .map(|e| (e.kind, e.text.raw().to_owned()))
             .collect()
     }
 }

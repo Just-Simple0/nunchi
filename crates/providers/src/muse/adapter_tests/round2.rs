@@ -83,7 +83,10 @@ async fn concurrent_login_and_reply_use_daemon_ledger_only() {
             .wait(&task.unwrap().id, super::super::tests::LIMIT)
             .await
             .unwrap();
-        assert_eq!(task.result.as_deref(), Some("echo: other"));
+        assert_eq!(
+            task.result.as_ref().map(|text| text.raw()),
+            Some("echo: other")
+        );
         assert!(matches!(
             hub.submit("muse", "again").await,
             Err(Error::RouteDisabled { .. })
@@ -126,7 +129,7 @@ async fn issuance_change_never_upgrades_or_posts_with_old_credentials() {
         if logout {
             assert!(upgrades.is_empty());
             assert_eq!(posts, 0);
-            assert!(done.error.unwrap().contains("login_required"));
+            assert!(done.error.unwrap().raw().contains("login_required"));
         } else {
             assert_eq!(done.state, TaskState::Completed);
             assert_eq!(posts, 1);
@@ -210,17 +213,23 @@ async fn each_vm_resumes_its_own_cursor_after_switch() {
             _ => normal(path, b),
         })
         .await;
-    assert!(first.error.unwrap().contains("VM changed"));
-    assert_eq!(rig.run(normal).await.result.as_deref(), Some("answer"));
+    assert!(first.error.unwrap().raw().contains("VM changed"));
+    assert_eq!(
+        rig.run(normal).await.result.as_ref().map(|text| text.raw()),
+        Some("answer")
+    );
     rig.store.set(&rig.account, &old).unwrap();
     let backwards = rig.run(normal).await;
-    assert!(backwards.error.unwrap().contains("moved backwards"));
+    assert!(backwards.error.unwrap().raw().contains("moved backwards"));
     let returned=rig.run(|path,b|match path {
         "/chat/history?limit=1"=>(200,history(json!([{"seq":46,"event_name":"message.assistant","status":"done","display_text":"late"}]))),
         "/chat/history?limit=30"=>(200,history(json!([{"seq":47,"event_name":"message.assistant","status":"done","display_text":"back"}]))),
         _=>normal(path,b)
     }).await;
-    assert_eq!(returned.result.as_deref(), Some("back"));
+    assert_eq!(
+        returned.result.as_ref().map(|text| text.raw()),
+        Some("back")
+    );
     let events = rig.events().await;
     let notes = unstored(&events);
     assert!(
@@ -239,9 +248,9 @@ async fn non_object_rpc_success_is_scanned_for_stop_signals() {
             _ => normal(path, body),
         })
         .await;
-    assert!(done.error.unwrap().contains("checkpoint"));
+    assert!(done.error.unwrap().raw().contains("checkpoint"));
     let block = rig.hub.routes().await.unwrap()[0].disabled.clone().unwrap();
-    assert!(block.reason.contains("checkpoint"), "{block:?}");
+    assert!(block.reason.raw().contains("checkpoint"), "{block:?}");
     for body in ["[1,2]", "7", "\"hello\"", "null", "true"] {
         assert_eq!(
             refusal::response(200, body.as_bytes()).unwrap_err().kind,

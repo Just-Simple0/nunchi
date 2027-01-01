@@ -58,7 +58,7 @@ async fn a_stored_push_step_fails_as_unsent_and_ends_its_run_as_failed() {
     let task = daemon.client.status(&run.task.id).await.unwrap();
     assert_eq!((run.step, task.state), (1, TaskState::Failed));
     assert_eq!(
-        task.error.as_deref(),
+        task.error.as_ref().map(|text| text.raw()),
         Some("not sent: could not confirm the ledger commit")
     );
     // The first agent's task was consumed by uncertain_step.

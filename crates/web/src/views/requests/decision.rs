@@ -79,10 +79,11 @@ pub(super) async fn render(view: View, app: &App, row: &AgentRequest) -> Html {
             Asked {
                 requester: &row.requester,
                 recipient: &row.recipient,
-                text: &row.text,
+                text: row.text.raw(),
                 nonce: &row.nonce,
             },
         )
+        .into()
     });
     let progress = progress(lang, app, row).await;
     html! {
@@ -113,9 +114,9 @@ pub(super) async fn render(view: View, app: &App, row: &AgentRequest) -> Html {
         @if row.cleaned {
             p class="hint" { (lang.bound("보이지 않는 문자 등을 정리한 글이야.", "nunchi cleaned up the text, removing any hidden characters.")) }
         }
-        div class="block text" { (preview.as_deref().unwrap_or(&row.text)) }
+        div class="block text" { (preview.as_ref().unwrap_or(&row.text).shown()) }
         @if let Some(text) = &preview {
-            (controls(lang, app, (row, text)).await)
+            (controls(lang, app, (row, text.raw())).await)
         }
     }
 }

@@ -41,7 +41,7 @@ impl Provider for Counting {
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
         self.sends.fetch_add(1, Ordering::SeqCst);
-        match task.prompt.as_str() {
+        match task.prompt.raw() {
             "fail" => Err(ProviderError::Failed("offline".into())),
             "block" => Err(ProviderError::Blocked {
                 reason: "suspended".into(),
@@ -58,7 +58,7 @@ impl Provider for Counting {
                 self.asked.notify_one();
                 Ok(())
             }
-            text => sink.emit(ProviderEvent::Reply(format!("did {text}"))),
+            text => sink.emit(ProviderEvent::Reply(format!("did {text}").into())),
         }
     }
 }
@@ -143,7 +143,10 @@ async fn a_key_returns_the_current_task_also_failed_and_after_a_restart() {
     let again = rig.ask("a", "fail", "k").await.unwrap();
     assert!(again.existing);
     assert_eq!(again.task.id, first.task.id);
-    assert_eq!(again.task.error.as_deref(), Some("offline"));
+    assert_eq!(
+        again.task.error.as_ref().map(|text| text.raw()),
+        Some("offline")
+    );
     assert_eq!(rig.sends(), 1);
     drop(rig);
 

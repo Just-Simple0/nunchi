@@ -222,7 +222,7 @@ impl Ledger {
         let passed = Passed {
             note: &request,
             author: &last.agent,
-            reply,
+            reply: reply.raw(),
         };
         let next = || -> Result<std::result::Result<(Task, Route), RunStop>> {
             let room = rooms::load(&tx, &room_id)?;

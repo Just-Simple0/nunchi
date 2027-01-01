@@ -49,7 +49,7 @@ pub(super) fn explain(failure: Failure) -> ProviderError {
             ),
             _ => format!("Slack refused the request: {code}"),
         },
-    })
+    }.into())
 }
 
 pub(super) fn retry_after(headers: &HeaderMap) -> Duration {

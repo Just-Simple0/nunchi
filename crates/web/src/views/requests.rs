@@ -28,7 +28,7 @@ pub(super) use settings::{Reviews, apply, review};
 mod tests;
 
 fn length(lang: Lang, row: &AgentRequest) -> Html {
-    let n = row.text.chars().count();
+    let n = row.text.raw().chars().count();
     html! { (n) (lang.t("자", if n == 1 { " character" } else { " characters" })) }
 }
 

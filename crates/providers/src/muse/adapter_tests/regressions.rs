@@ -12,7 +12,7 @@ async fn logout_during_gateway_wake_prevents_upgrade_retry() {
             .await
     };
     tokio::select! {
-        done = run(&rig.hub) => assert!(done.error.unwrap().contains("login_required")),
+        done = run(&rig.hub) => assert!(done.error.unwrap().raw().contains("login_required")),
         _ = server => panic!("unexpected connection after logout"),
     }
 }
@@ -39,7 +39,7 @@ async fn auth_challenge_blocks_before_missing_token_or_vm_retry() {
             let route = rig.hub.routes().await.unwrap().remove(0);
             assert_eq!(
                 route.disabled.map(|b| b.reason),
-                Some(format!("blocked: {word}")),
+                Some(format!("blocked: {word}").into()),
                 "{done:?}"
             );
             assert!(matches!(
@@ -117,7 +117,7 @@ async fn external_block_stops_an_admitted_task_before_poll() {
         .await;
     assert!(posted);
     assert_eq!(done.state, TaskState::Failed);
-    assert!(done.error.unwrap().contains("disabled"));
+    assert!(done.error.unwrap().raw().contains("disabled"));
 }
 
 #[tokio::test]
@@ -140,7 +140,7 @@ async fn normalized_secrets_never_reach_history_or_approval_fields() {
         _=>normal(path,b)
     }).await;
     let masked = "hatch_sess=[masked] [masked] [masked] [masked]";
-    assert_eq!(done.result.as_deref(), Some(masked));
+    assert_eq!(done.result.as_ref().map(|text| text.raw()), Some(masked));
     let events = rig.events().await;
     assert!(events.contains(&(EventKind::Progress, format!("[앱에서 보낸 글] {masked}"))));
     let card = rig.hub.approvals(false).await.unwrap().remove(0);
@@ -175,13 +175,13 @@ async fn polling_observes_logout_and_relogin_without_crossing_vms() {
             .await;
         if logout || other_vm {
             assert_eq!(polls, 0);
-            assert!(done.error.unwrap().contains(if logout {
+            assert!(done.error.unwrap().raw().contains(if logout {
                 "login_required"
             } else {
                 "VM changed"
             }));
         } else {
-            assert_eq!(done.result.as_deref(), Some("answer"));
+            assert_eq!(done.result.as_ref().map(|text| text.raw()), Some("answer"));
         }
         assert_eq!(rig.count("/api/auth/check"), if logout { 1 } else { 2 });
     }
@@ -208,7 +208,7 @@ async fn previous_stream_is_counted_once_and_is_not_the_current_reply() {
         })
         .await;
     assert_eq!(polls, 2);
-    assert_eq!(first.error.as_deref(), Some("timeout"));
+    assert_eq!(first.error.as_ref().map(|text| text.raw()), Some("timeout"));
     let mut sent = false;
     let second=rig.run(|path,b|match path {
         "/chat/stream"=>{sent=true;normal(path,b)}
@@ -220,7 +220,10 @@ async fn previous_stream_is_counted_once_and_is_not_the_current_reply() {
         ]))),
         _=>normal(path,b)
     }).await;
-    assert_eq!(second.result.as_deref(), Some("current"));
+    assert_eq!(
+        second.result.as_ref().map(|text| text.raw()),
+        Some("current")
+    );
     let events = rig.events().await;
     let notes = unstored(&events);
     assert!(

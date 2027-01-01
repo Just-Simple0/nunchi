@@ -194,7 +194,7 @@ impl Requests<'_> {
                 NewRequest {
                     requester: agent,
                     recipient: &to,
-                    text: &text,
+                    text: text.raw(),
                     idempotency_key: &idempotency_key,
                 },
                 registered,
@@ -308,7 +308,7 @@ impl Requests<'_> {
             Asked {
                 requester: &row.requester,
                 recipient: &row.recipient,
-                text: &row.text,
+                text: row.text.raw(),
                 nonce: &row.nonce,
             },
         );
@@ -350,7 +350,9 @@ fn lookup(conn: &Connection, requester: &str, id: &str) -> Result<RequestOutcome
         return Ok(RequestOutcome::Refused(Refusal::Missing));
     };
     if let (RequestStatus::Completed, Some(text)) = (view.state, &mut view.answer) {
-        (*text, view.truncated) = requester_answer(conn, text)?;
+        let (answer, truncated) = requester_answer(conn, text.raw())?;
+        *text = answer.into();
+        view.truncated = truncated;
     }
     Ok(RequestOutcome::Request(view))
 }
@@ -512,7 +514,7 @@ fn answer_for(row: &rusqlite::Row<'_>) -> rusqlite::Result<RequestView> {
             TaskState::Failed => Status::Failed,
         },
     };
-    let answer: Option<String> = match state {
+    let answer = match state {
         Status::Completed => row.get(6)?,
         Status::Failed => Some("The task failed.".into()),
         Status::Pending

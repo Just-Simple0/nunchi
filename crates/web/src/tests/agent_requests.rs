@@ -218,7 +218,7 @@ async fn polling_moves_decided_requests_out_of_the_waiting_count() {
         Asked {
             requester: &row.requester,
             recipient: &row.recipient,
-            text: &row.text,
+            text: row.text.raw(),
             nonce: &row.nonce,
         },
     );

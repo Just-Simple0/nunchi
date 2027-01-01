@@ -39,7 +39,7 @@ async fn escaped_replies_reach_the_ledger_at_the_decoded_limit() {
                     assert_eq!(reply(&oversized).send().await.unwrap().status(), 413);
                     assert_eq!(reply(&text).send().await.unwrap().status(), 200);
                     let saved = hub.task(&task.id).await.unwrap();
-                    assert!(saved.result.as_deref() == Some(text.as_str()));
+                    assert!(saved.result.as_ref().map(|text| text.raw()) == Some(text.as_str()));
                 }
             })
             .await;

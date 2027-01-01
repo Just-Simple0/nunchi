@@ -22,7 +22,7 @@ async fn refusal_latches_even_for_racing_tasks_and_never_echoes_body() {
         rig.backend.lock().unwrap().fail = Some((code, body.into()));
         let first = run(&rig.hub).await;
         let block = rig.hub.routes().await.unwrap()[0].disabled.clone().unwrap();
-        assert!(block.reason.contains(reason), "{block:?}");
+        assert!(block.reason.raw().contains(reason), "{block:?}");
         let diagnostic = format!("{block:?} {first:?}");
         for marker in [
             "test-cookie",
@@ -43,6 +43,7 @@ async fn refusal_latches_even_for_racing_tasks_and_never_echoes_body() {
                 .await
                 .error
                 .unwrap()
+                .raw()
                 .contains("not sent")
         );
         assert_eq!(rig.count("/api/auth/check"), 1);
@@ -84,7 +85,10 @@ async fn warning_push_after_partial_blocks_once_and_stays_behind_cursor() {
         "/chat/history?limit=30"=>(200,history(json!([push,{"seq":3,"event_name":"message.assistant","status":"done","display_text":"경고라는 일반 답"}]))),
         _=>normal(path,b),
     }).await;
-    assert_eq!(done.result.as_deref(), Some("경고라는 일반 답"));
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("경고라는 일반 답")
+    );
 }
 
 #[test]
@@ -124,15 +128,22 @@ async fn first_pin_matches_then_rotates_once_or_blocks_in_strict_mode() {
                 normal(path, b)
             }
         };
-        assert!(rig.run(baseline).await.error.unwrap().contains("history"));
+        assert!(
+            rig.run(baseline)
+                .await
+                .error
+                .unwrap()
+                .raw()
+                .contains("history")
+        );
         rig.fake.rotate();
         let new = fingerprint(&rig.fake.public);
         let done = rig.run(baseline).await;
         if strict {
-            assert!(done.error.unwrap().contains("pin_mismatch"));
+            assert!(done.error.unwrap().raw().contains("pin_mismatch"));
             assert!(rig.hub.routes().await.unwrap()[0].disabled.is_some());
         } else {
-            assert!(done.error.unwrap().contains("history"));
+            assert!(done.error.unwrap().raw().contains("history"));
             assert_eq!(rig.run(normal).await.state, TaskState::Completed);
             let changes: Vec<_> = rig
                 .events()
@@ -156,7 +167,7 @@ async fn gateway_unauthorized_refreshes_once_then_requests_login() {
         rig.fake.unauthorized().await;
     };
     let (done, ()) = super::super::tests::paired(run(&rig.hub), server).await;
-    assert!(done.error.unwrap().contains("nunchi login muse"));
+    assert!(done.error.unwrap().raw().contains("nunchi login muse"));
     assert_eq!(rig.count("/api/hatch/token"), 2);
     assert_eq!(rig.hub.routes().await.unwrap()[0].disabled, None);
 }

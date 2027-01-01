@@ -132,7 +132,7 @@ async fn what_is_sent_is_the_preview_and_both_tasks_link_to_each_other() {
         for sent in &tasks[..2] {
             let sent = daemon.client().status(&sent.id).await.unwrap();
             assert_eq!(sent.prompt, value(&fields, "text"));
-            assert!(sent.prompt.starts_with("비교해 줘\n꼭\n\n"));
+            assert!(sent.prompt.raw().starts_with("비교해 줘\n꼭\n\n"));
             assert_eq!(sent.source.unwrap().id, source.id);
             assert_eq!(sent.room, None);
             let detail = web.page(&format!("/part/task?id={}", sent.id)).await;
@@ -169,7 +169,8 @@ async fn a_hostile_reply_stays_text_inside_its_own_block() {
     }
     let fields = form(&page);
     text(submit(&web, &path(&source), &fields).await, 200).await;
-    let sent = newest(&daemon).await.prompt;
+    let prompt = newest(&daemon).await.prompt;
+    let sent = prompt.raw();
     assert_eq!(sent, value(&fields, "text"));
     assert!(!sent.contains(['\u{202E}', '\u{200B}', '\u{2066}', '\x1b']));
     let last = sent.lines().last().unwrap();
@@ -635,7 +636,7 @@ async fn a_text_over_the_limit_is_refused_with_its_length_and_never_cut() {
     let fits = form(&preview(&web, &source, &["helper"], "").await);
     let length = value(&fits, "text").chars().count();
     text(submit(&web, &path(&source), &fits).await, 200).await;
-    assert_eq!(newest(&daemon).await.prompt.chars().count(), length);
+    assert_eq!(newest(&daemon).await.prompt.raw().chars().count(), length);
 
     let note = "n".repeat(1_000);
     let fields = [("step", "preview"), ("agent", "helper"), ("note", &*note)];

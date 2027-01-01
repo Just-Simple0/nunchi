@@ -118,7 +118,7 @@ pub(super) async fn file_request(
     };
     let action = RequestAction::File {
         to: new.to,
-        text: new.text,
+        text: new.text.into(),
         idempotency_key: new.idempotency_key,
     };
     requested(inbox.request(action).await)

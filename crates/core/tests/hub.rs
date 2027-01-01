@@ -54,7 +54,9 @@ impl Provider for Adapter {
             Self::Reply => {
                 sink.emit(ProviderEvent::Delivered)?;
                 sink.emit(ProviderEvent::Progress("processing".into()))?;
-                sink.emit(ProviderEvent::Reply(format!("answer: {}", task.prompt)))
+                sink.emit(ProviderEvent::Reply(
+                    format!("answer: {}", task.prompt.raw()).into(),
+                ))
             }
             Self::Error => Err(ProviderError::Failed("offline".into())),
             Self::Panic => panic!("adapter crashed"),
@@ -98,7 +100,10 @@ async fn reply_completes_task_and_preserves_event_order() {
     let hub = hub([Adapter::Reply]).unwrap();
     let task = run(&hub, "reply").await;
     assert_eq!(task.state, TaskState::Completed);
-    assert_eq!(task.result.as_deref(), Some("answer: hello"));
+    assert_eq!(
+        task.result.as_ref().map(|text| text.raw()),
+        Some("answer: hello")
+    );
 
     let events = hub
         .history(&HistoryQuery {
@@ -124,7 +129,7 @@ async fn check_isolation(adapter: Adapter, expected: &str) {
     let hub = hub([adapter, Adapter::Reply]).unwrap();
     let task = run(&hub, &id).await;
     assert_eq!(task.state, TaskState::Failed);
-    assert_eq!(task.error.as_deref(), Some(expected));
+    assert_eq!(task.error.as_ref().map(|text| text.raw()), Some(expected));
     assert_eq!(run(&hub, "reply").await.state, TaskState::Completed);
 }
 
@@ -150,7 +155,7 @@ async fn queued_events_precede_adapter_panic_failure() {
         })
         .await
         .unwrap();
-    let sequence: Vec<_> = events.iter().map(|e| (e.kind, e.text.as_str())).collect();
+    let sequence: Vec<_> = events.iter().map(|e| (e.kind, e.text.raw())).collect();
     assert_eq!(
         sequence,
         [
@@ -197,7 +202,7 @@ async fn cloned_sink_records_reply_after_send_returns() {
     sink.emit(ProviderEvent::Reply("later".into())).unwrap();
     let done = hub.wait(&task.id, Duration::from_secs(2)).await.unwrap();
     assert_eq!(done.state, TaskState::Completed);
-    assert_eq!(done.result.as_deref(), Some("later"));
+    assert_eq!(done.result.as_ref().map(|text| text.raw()), Some("later"));
     assert_eq!(
         hub.history(&HistoryQuery::default()).await.unwrap()[0].kind,
         EventKind::Reply
@@ -221,7 +226,10 @@ async fn gated_reply_wakes_pending_wait_before_deadline() {
     let done = timeout(duration * 2, wait).await.unwrap().unwrap();
     assert!(started.elapsed() < duration);
     assert_eq!(done.state, TaskState::Completed);
-    assert_eq!(done.result.as_deref(), Some("released"));
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("released")
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -229,7 +237,7 @@ async fn reply_wins_but_send_error_is_logged() {
     let hub = hub([Adapter::ReplyThenError]).unwrap();
     let task = run(&hub, "reply-error").await;
     assert_eq!(task.state, TaskState::Completed);
-    assert_eq!(task.result.as_deref(), Some("first"));
+    assert_eq!(task.result.as_ref().map(|text| text.raw()), Some("first"));
     let events = hub
         .history(&HistoryQuery {
             limit: 3,
@@ -277,7 +285,7 @@ async fn restart_fails_unfinished_tasks_without_resending() {
         for id in [&task.id, &submitted.id] {
             let failed = reopened.task(id).await.unwrap();
             assert_eq!(failed.state, TaskState::Failed);
-            assert_eq!(failed.error.as_deref(), Some(reason));
+            assert_eq!(failed.error.as_ref().map(|text| text.raw()), Some(reason));
             assert!(
                 history
                     .iter()

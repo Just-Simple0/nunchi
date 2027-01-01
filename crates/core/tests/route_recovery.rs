@@ -45,7 +45,7 @@ async fn recovery_unions_hidden_digests_and_retries_identical_signal() {
             .disabled
             .unwrap();
         assert_eq!(memory.source, BlockSource::Marker);
-        assert!(memory.reason.ends_with("(+4 more)"));
+        assert!(memory.reason.raw().ends_with("(+4 more)"));
         assert_eq!(
             client
                 .disable_route("private", "r34")
@@ -70,7 +70,7 @@ async fn recovery_unions_hidden_digests_and_retries_identical_signal() {
             .unwrap();
         assert_eq!(saved.source, BlockSource::Ledger);
         assert!(saved.changed_ms > before.changed_ms);
-        assert!(saved.reason.ends_with("(+5 more)"));
+        assert!(saved.reason.raw().ends_with("(+5 more)"));
         for reason in ["r34", "r35", "r36"] {
             assert_eq!(
                 client
@@ -217,8 +217,8 @@ fn long_first_reason_makes_room_for_new_signal_marker() {
         .disable_route("demo", Transport::Private, "B")
         .unwrap();
     let both = current();
-    assert!(both.reason.ends_with("(+1 more)"));
-    assert!(both.reason.len() <= 512);
+    assert!(both.reason.raw().ends_with("(+1 more)"));
+    assert!(both.reason.raw().len() <= 512);
     assert!(both.changed_ms > first.changed_ms);
 }
 

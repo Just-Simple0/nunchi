@@ -51,12 +51,15 @@ impl Budget {
         let (size, counted) = match event {
             ProviderEvent::Progress(text)
             | ProviderEvent::Reply(text)
-            | ProviderEvent::Failed(text) => (text.len(), false),
+            | ProviderEvent::Failed(text) => (text.raw().len(), false),
             ProviderEvent::Note(text) => (text.len(), true),
             ProviderEvent::Approval(card) => {
-                let bytes = card.options.iter().fold(card.question.len(), |n, option| {
-                    n.saturating_add(option.len())
-                });
+                let bytes = card
+                    .options
+                    .iter()
+                    .fold(card.question.raw().len(), |n, option| {
+                        n.saturating_add(option.raw().len())
+                    });
                 (bytes, true)
             }
             ProviderEvent::ApprovalResolved { key, outcome } => (
@@ -95,7 +98,7 @@ mod tests {
             key: "ask".into(),
             kind: ApprovalKind::Card,
             question: "?".into(),
-            options: vec!["b".repeat(bytes)],
+            options: vec!["b".repeat(bytes).into()],
         })
     }
 

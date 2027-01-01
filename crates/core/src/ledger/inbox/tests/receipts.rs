@@ -128,7 +128,10 @@ fn a_key_reused_for_the_other_kind_of_reply_records_nothing() {
         }
     ));
     let before = claimed.recorded();
-    assert_eq!(before.0.result.as_deref(), Some("done"));
+    assert_eq!(
+        before.0.result.as_ref().map(|text| text.raw()),
+        Some("done")
+    );
     assert!(matches!(
         claimed.reply(4000, "two", false, "half"),
         Outcome::KeyReused

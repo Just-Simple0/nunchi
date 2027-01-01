@@ -36,7 +36,7 @@ impl Provider for LongReasons {
     async fn send(&self, task: OutboundTask, _: EventSink) -> Result<(), ProviderError> {
         self.0[usize::from(task.prompt == "B")].notified().await;
         Err(ProviderError::Blocked {
-            reason: format!("{}{}", "x".repeat(512), task.prompt),
+            reason: format!("{}{}", "x".repeat(512), task.prompt.raw()).into(),
         })
     }
 }
@@ -52,10 +52,10 @@ async fn two_admitted_provider_tasks_with_same_prefix_require_fresh_confirmation
     for (gate, task) in provider.0.iter().zip([a, b]) {
         gate.notify_one();
         let done = hub.wait(&task.id, Duration::from_secs(3)).await.unwrap();
-        assert!(done.error.unwrap().contains("route blocked"));
+        assert!(done.error.unwrap().raw().contains("route blocked"));
         blocks.push(hub.routes().await.unwrap().remove(0).disabled.unwrap());
     }
-    assert!(blocks[1].reason.ends_with("(+1 more)"));
+    assert!(blocks[1].reason.raw().ends_with("(+1 more)"));
     assert!(matches!(
         hub.enable_route("agent", blocks[0].changed_ms, blocks[0].confirm.clone())
             .await,
@@ -161,7 +161,7 @@ fn legacy_text_is_one_signal_and_upgrades_only_on_write() {
     let combined = signal(&ledger, "B");
     assert!(combined.changed_ms > 123);
     assert_eq!(signal(&ledger, legacy), combined);
-    assert!(!combined.reason.contains("\"v\":"));
+    assert!(!combined.reason.raw().contains("\"v\":"));
 }
 
 fn signal(ledger: &Ledger, reason: &str) -> RouteBlock {
@@ -180,8 +180,8 @@ fn elided_reasons_are_counted_once_even_after_reopening() {
         signal(&ledger, &format!("r{i:02}"));
     }
     let before = block(&ledger);
-    assert!(before.reason.starts_with("r00; r01"));
-    assert!(before.reason.ends_with("r31; (+38 more)"));
+    assert!(before.reason.raw().starts_with("r00; r01"));
+    assert!(before.reason.raw().ends_with("r31; (+38 more)"));
     drop(ledger);
     let ledger = Ledger::open(&path).unwrap();
     for i in [0, 31, 32, 69] {
@@ -189,7 +189,7 @@ fn elided_reasons_are_counted_once_even_after_reopening() {
     }
     let next = signal(&ledger, "r70");
     assert!(next.changed_ms > before.changed_ms);
-    assert!(next.reason.ends_with("(+39 more)"));
+    assert!(next.reason.raw().ends_with("(+39 more)"));
     assert_eq!(signal(&ledger, "r70"), next);
 }
 
@@ -200,7 +200,7 @@ fn display_elision_does_not_change_identity_before_storage_cap() {
         signal(&ledger, &format!("blocked: 계정 경고 신호 {n:02}"));
     }
     let before = block(&ledger);
-    assert!(before.reason.ends_with(" more)"));
+    assert!(before.reason.raw().ends_with(" more)"));
     assert_eq!(signal(&ledger, "blocked: 계정 경고 신호 23"), before);
     assert!(
         ledger

@@ -187,7 +187,9 @@ impl Provider for Echo {
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
         sink.emit(ProviderEvent::Delivered)?;
-        sink.emit(ProviderEvent::Reply(format!("echo: {}", task.prompt)))
+        sink.emit(ProviderEvent::Reply(
+            format!("echo: {}", task.prompt.raw()).into(),
+        ))
     }
 }
 

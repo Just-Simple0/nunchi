@@ -105,13 +105,10 @@ async fn block_signal_racing_shutdown_still_disables_the_route() {
         .unwrap();
 
         let failed = hub.task(&task.id).await.unwrap();
-        assert_eq!(failed.error.as_deref(), Some(error));
+        assert_eq!(failed.error.as_ref().map(|text| text.raw()), Some(error));
         let routes = hub.routes().await.unwrap();
         assert_eq!(
-            routes[0]
-                .disabled
-                .as_ref()
-                .map(|block| block.reason.as_str()),
+            routes[0].disabled.as_ref().map(|block| block.reason.raw()),
             Some("account suspended")
         );
     }
@@ -147,7 +144,7 @@ async fn shutdown_drops_blocked_send_before_reconciliation() {
     let failed = hub.task(&task.id).await.unwrap();
     assert_eq!(failed.state, TaskState::Failed);
     let reason = "the daemon stopped before the agent finished; not re-sent";
-    assert_eq!(failed.error.as_deref(), Some(reason));
+    assert_eq!(failed.error.as_ref().map(|text| text.raw()), Some(reason));
     let history = hub
         .history(&HistoryQuery {
             limit: 10,
@@ -207,7 +204,7 @@ async fn block_found_by_a_cancelled_send_is_stored_or_left_in_a_marker_file() {
         let block = next.routes().await.unwrap().remove(0).disabled;
         let block = block.expect("the block was lost");
         assert_eq!(
-            (block.reason.as_str(), block.source),
+            (block.reason.raw(), block.source),
             ("account suspended", source)
         );
     }

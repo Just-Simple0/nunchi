@@ -90,16 +90,17 @@ fn request(rpc: &Rpc<'_>, item: &Value, key: String) -> Result<ApprovalRequest, 
         .map(|label| rpc.text(label))
         .filter(|label| !label.is_empty())
         .take(MAX_OPTIONS + 1)
+        .map(Into::into)
         .collect();
     if options.len() > MAX_OPTIONS {
-        return Err(ProviderError::Failed(format!(
-            "Muse approval exceeds {MAX_OPTIONS} options"
-        )));
+        return Err(ProviderError::Failed(
+            format!("Muse approval exceeds {MAX_OPTIONS} options").into(),
+        ));
     }
     Ok(ApprovalRequest {
         key,
         kind: ApprovalKind::Card,
-        question: rpc.text(&question.replace("{assistant}", "뮤즈")),
+        question: rpc.text(&question.replace("{assistant}", "뮤즈")).into(),
         options,
     })
 }

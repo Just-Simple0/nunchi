@@ -286,14 +286,13 @@ impl Chat {
                 Message::User if seq <= self.baseline => {}
                 Message::User => {
                     if self.sent.is_none() || self.sent.as_ref() != field(&event, "message_id") {
-                        sink.emit(ProviderEvent::Progress(format!(
-                            "[앱에서 보낸 글] {}",
-                            text(rpc, &event)
-                        )))?;
+                        sink.emit(ProviderEvent::Progress(
+                            format!("[앱에서 보낸 글] {}", text(rpc, &event)).into(),
+                        ))?;
                     }
                 }
                 Message::Complete | Message::Push if seq <= self.baseline => before += 1,
-                Message::Push => sink.emit(ProviderEvent::Progress(text(rpc, &event)))?,
+                Message::Push => sink.emit(ProviderEvent::Progress(text(rpc, &event).into()))?,
                 Message::Complete => {
                     self.budget.append(text(rpc, &event), files(rpc, &event))?;
                 }
@@ -394,11 +393,11 @@ fn notice(count: usize, at_least: bool, missed: bool) -> Option<ProviderEvent> {
 
 /// Adds [`MAYBE_SENT`] to what the task fails with.
 fn maybe_sent(err: MuseError) -> ProviderError {
-    match ProviderError::from(err) {
-        ProviderError::Blocked { reason } => ProviderError::BlockedWithNote {
-            reason,
+    match err.block_reason() {
+        Some(reason) => ProviderError::BlockedWithNote {
+            reason: reason.into(),
             note: MAYBE_SENT,
         },
-        err => ProviderError::Failed(format!("{err}; {MAYBE_SENT}")),
+        None => ProviderError::Failed(format!("{err}; {MAYBE_SENT}").into()),
     }
 }

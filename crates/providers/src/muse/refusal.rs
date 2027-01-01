@@ -148,8 +148,10 @@ impl MuseError {
 impl From<MuseError> for ProviderError {
     fn from(error: MuseError) -> Self {
         match error.block_reason() {
-            Some(reason) => Self::Blocked { reason },
-            None => Self::Failed(error.to_string()),
+            Some(reason) => Self::Blocked {
+                reason: reason.into(),
+            },
+            None => Self::Failed(error.to_string().into()),
         }
     }
 }

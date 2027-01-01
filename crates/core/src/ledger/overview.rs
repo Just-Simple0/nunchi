@@ -1,4 +1,5 @@
 //! The three bounded task groups as of one ledger snapshot.
+use crate::text::ExternalText;
 use rusqlite::Transaction;
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +34,7 @@ impl<T> TaskGroup<T> {
 pub struct ActiveTask {
     pub id: String,
     pub agent: String,
-    pub preview: String,
+    pub preview: ExternalText,
     pub state: TaskState,
     pub last_event_ms: i64,
     pub progress: Option<ProgressPreview>,
@@ -42,7 +43,7 @@ pub struct ActiveTask {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgressPreview {
-    pub text: String,
+    pub text: ExternalText,
     pub ts_ms: i64,
 }
 

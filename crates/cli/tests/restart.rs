@@ -166,7 +166,7 @@ async fn requests_start_off_on_a_0_2_0_ledger_and_survive_kills_as_one_task_each
                     Asked {
                         requester: &request.requester,
                         recipient: &request.recipient,
-                        text: &request.text,
+                        text: request.text.raw(),
                         nonce: &request.nonce,
                     },
                 ),

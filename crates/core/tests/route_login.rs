@@ -43,7 +43,8 @@ async fn route_login_retries_stopping_old_and_closed_daemon() {
                 "a second writer opened the ledger while a daemon still answered"
             );
             if let Some(message) = message {
-                let reply = serde_json::json!({"v":PROTOCOL_VERSION,"body":Reply::Error(message)});
+                let reply =
+                    serde_json::json!({"v":PROTOCOL_VERSION,"body":Reply::Error(message.into())});
                 stream
                     .write_all(format!("{reply}\n").as_bytes())
                     .await

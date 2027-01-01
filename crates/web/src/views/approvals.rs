@@ -7,7 +7,6 @@ use axum::response::Response;
 use maud::{Html, html};
 use nunchi_core::ipc::ApprovalPage;
 use nunchi_core::model::{Approval, ApprovalState};
-use nunchi_core::text::reveal;
 use serde::Deserialize;
 
 use super::layout::{Section, shell};
@@ -43,10 +42,10 @@ pub(super) fn card(lang: Lang, base: Option<&str>, approval: &Approval) -> Html 
                     }
                 }
             }
-            div class="text" { (reveal(&approval.question)) }
+            div class="text" { (approval.question.shown()) }
             @if !approval.options.is_empty() {
                 ul class="options" {
-                    @for option in &approval.options { li class="text" { (reveal(option)) } }
+                    @for option in &approval.options { li class="text" { (option.shown()) } }
                 }
             }
             @if approval.state == ApprovalState::Pending {

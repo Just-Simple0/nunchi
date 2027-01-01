@@ -19,7 +19,7 @@ fn request(key: &str, kind: ApprovalKind) -> ProviderEvent {
     ProviderEvent::Approval(ApprovalRequest {
         key: key.into(),
         kind,
-        question: format!("{key}?"),
+        question: format!("{key}?").into(),
         options: vec!["네".into(), "아니요".into()],
     })
 }
@@ -84,7 +84,7 @@ fn approvals_hold_the_task_until_every_one_closes() {
         .into_iter()
         .map(|a| (a.key, a.kind, a.state, a.options))
         .collect();
-    let options = vec!["네".to_owned(), "아니요".to_owned()];
+    let options: Vec<nunchi_core::text::ExternalText> = vec!["네".into(), "아니요".into()];
     assert_eq!(
         all,
         [
@@ -116,7 +116,7 @@ fn approvals_hold_the_task_until_every_one_closes() {
         })
         .unwrap()
         .into_iter()
-        .map(|e| (e.kind, e.text))
+        .map(|e| (e.kind, e.text.raw().to_owned()))
         .collect();
     assert_eq!(
         history,

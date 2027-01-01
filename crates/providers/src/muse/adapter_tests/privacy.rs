@@ -48,7 +48,12 @@ async fn messages_before_the_prompt_are_counted_but_never_stored() {
             _ => normal(path, b),
         })
         .await;
-    assert_eq!(done.result.as_deref(), Some("current"), "{:?}", done.error);
+    assert_eq!(
+        done.result.as_ref().map(|text| text.raw()),
+        Some("current"),
+        "{:?}",
+        done.error
+    );
     let events = rig.events().await;
     let notes = unstored(&events);
     assert_eq!(notes.len(), 2, "{events:?}");

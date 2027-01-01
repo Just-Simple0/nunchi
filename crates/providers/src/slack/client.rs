@@ -160,10 +160,13 @@ impl Client {
         })
         .await
         .map_err(|failure| match failure {
-            Failure::Unknown(why) => ProviderError::Failed(format!(
-                "Slack did not confirm the message ({why}); it may have been posted, so check \
+            Failure::Unknown(why) => ProviderError::Failed(
+                format!(
+                    "Slack did not confirm the message ({why}); it may have been posted, so check \
                  the Slack channel before sending the task again"
-            )),
+                )
+                .into(),
+            ),
             other => explain(other),
         })?;
         if !posted.split_message_timestamps.is_empty() {

@@ -37,7 +37,7 @@ impl Dots {
     fn expired(&self) -> ProviderError {
         let seconds = self.settings.max_wait.as_secs();
         let unit = if seconds == 1 { "second" } else { "seconds" };
-        ProviderError::Failed(format!("dots did not reply within {seconds} {unit}"))
+        ProviderError::Failed(format!("dots did not reply within {seconds} {unit}").into())
     }
 
     fn observe(
@@ -65,7 +65,7 @@ impl Dots {
                         ),
                         _ => code,
                     };
-                    return Err(ProviderError::Failed(message));
+                    return Err(ProviderError::Failed(message.into()));
                 }
                 if !matches!(
                     status.reply_status,
@@ -95,7 +95,7 @@ impl Dots {
             tokio::task::spawn_blocking(move || keys::api_key(store.as_ref(), &home, &settings))
                 .await
                 .map_err(|_| ProviderError::Failed("cannot load dots API key".into()))?
-                .map_err(|e| ProviderError::Failed(e.to_string()))?;
+                .map_err(|e| ProviderError::Failed(e.to_string().into()))?;
         Bridge::new(&self.settings, key)
     }
 
@@ -121,12 +121,14 @@ impl Dots {
                 }
                 after = message.sequence;
                 match message.content {
-                    Content::Progress { text } => sink.emit(ProviderEvent::Progress(text))?,
-                    Content::Reply { text } => return sink.emit(ProviderEvent::Reply(text)),
+                    Content::Progress { text } => {
+                        sink.emit(ProviderEvent::Progress(text.into()))?
+                    }
+                    Content::Reply { text } => return sink.emit(ProviderEvent::Reply(text.into())),
                     Content::Cancel { superseded_by } => {
-                        return Err(ProviderError::Failed(format!(
-                            "superseded by {superseded_by}"
-                        )));
+                        return Err(ProviderError::Failed(
+                            format!("superseded by {superseded_by}").into(),
+                        ));
                     }
                 }
             }
@@ -151,7 +153,7 @@ impl Provider for Dots {
     }
 
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
-        if task.prompt.chars().nth(16_000).is_some() {
+        if task.prompt.raw().chars().nth(16_000).is_some() {
             return Err(ProviderError::Failed(
                 "dots prompt exceeds 16000 characters".into(),
             ));

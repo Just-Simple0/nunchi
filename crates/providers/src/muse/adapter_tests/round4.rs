@@ -66,7 +66,10 @@ async fn restart_keeps_unrecorded_block_and_rejects_its_confirmation_after_anoth
             login_refusal(&rig, "suspended").await;
             let fresh = client.routes().await.unwrap().remove(0).disabled.unwrap();
             assert!(fresh.changed_ms > seen.changed_ms);
-            assert_eq!(fresh.reason, format!("{}; blocked: suspend", seen.reason));
+            assert_eq!(
+                fresh.reason,
+                format!("{}; blocked: suspend", seen.reason.raw())
+            );
             assert!(matches!(
                 rig.hub
                     .enable_route("muse", seen.changed_ms, seen.confirm)

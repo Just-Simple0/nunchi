@@ -70,7 +70,10 @@ async fn reflected_vm_credentials_never_reach_storage_or_diagnostics() {
         let rig = Rig::new("").await;
         rig.backend.lock().unwrap().session_reply = Some(json!({"vm_id":format!("vm-{secret}")}));
         let done = rig.run(normal).await;
-        assert_eq!(done.error.as_deref(), Some("protocol: invalid VM id"));
+        assert_eq!(
+            done.error.as_ref().map(|text| text.raw()),
+            Some("protocol: invalid VM id")
+        );
         assert!(!format!("{done:?} {:?}", rig.events().await).contains(secret));
         let db = Connection::open(ledger_path(rig.home.path())).unwrap();
         assert_eq!(
@@ -94,7 +97,7 @@ async fn hashed_state_resumes_legacy_pin_and_cursor() {
         .set_provider_state("muse", "cursor:test-vm", "5")
         .unwrap();
     let done = rig.run(normal).await;
-    assert!(done.error.unwrap().contains("moved backwards"));
+    assert!(done.error.unwrap().raw().contains("moved backwards"));
     assert!(
         rig.events()
             .await
@@ -130,7 +133,10 @@ async fn reply_budget_survives_approval_changes() {
         })
         .await;
     assert_eq!(seq, 6);
-    assert_eq!(done.error.as_deref(), Some("Muse reply budget exceeded"));
+    assert_eq!(
+        done.error.as_ref().map(|text| text.raw()),
+        Some("Muse reply budget exceeded")
+    );
 }
 
 #[tokio::test]
@@ -153,7 +159,7 @@ async fn oversized_progress_and_excess_files_fail_before_recording() {
                 _ => normal(path, b),
             })
             .await;
-        assert_eq!(done.error.as_deref(), Some(reason));
+        assert_eq!(done.error.as_ref().map(|text| text.raw()), Some(reason));
         assert!(
             !rig.events()
                 .await
@@ -177,7 +183,7 @@ async fn oversized_history_and_approval_heads_fail_before_post() {
             })
             .await;
         assert_eq!(
-            done.error.as_deref(),
+            done.error.as_ref().map(|text| text.raw()),
             Some("protocol: RPC body exceeds route limit")
         );
     }
@@ -201,7 +207,7 @@ async fn unavailable_post_is_never_replayed() {
             .await;
         assert_eq!(posts, 1);
         assert_eq!(rig.count("/api/hatch/vm/wake"), 0);
-        assert!(done.error.unwrap().contains("vm_unavailable"));
+        assert!(done.error.unwrap().raw().contains("vm_unavailable"));
     }
 }
 
@@ -223,14 +229,17 @@ async fn post_failure_after_the_frame_left_says_it_may_have_been_sent() {
             })
             .await;
         let error = done.error.unwrap();
-        assert!(error.contains(MAYBE_SENT), "{reply:?}: {error}");
+        assert!(error.raw().contains(MAYBE_SENT), "{reply:?}: {error:?}");
         // The route's reason is about the account, not about this one task.
         let block = rig.hub.routes().await.unwrap().remove(0).disabled;
-        assert_eq!(block.map(|b| b.reason).as_deref(), blocked);
+        assert_eq!(block.as_ref().map(|b| b.reason.raw()), blocked);
         if let Some(reason) = blocked {
             // A task that passed the hub before the route went off must not be sent.
             let racing = run(&hub(&rig.muse)).await.error.unwrap();
-            assert!(racing.ends_with(&format!("not sent: {reason}")), "{racing}");
+            assert!(
+                racing.raw().ends_with(&format!("not sent: {reason}")),
+                "{racing:?}"
+            );
         }
     }
 }
@@ -272,8 +281,8 @@ async fn post_without_an_answer_says_it_may_have_been_sent() {
     };
     let error = done.error.unwrap();
     assert!(
-        error.contains("timeout") && error.contains(MAYBE_SENT),
-        "{error}"
+        error.raw().contains("timeout") && error.raw().contains(MAYBE_SENT),
+        "{error:?}"
     );
 }
 
@@ -294,7 +303,7 @@ async fn failure_before_the_post_frame_does_not_say_it_may_have_been_sent() {
             })
             .await;
         let error = done.error.unwrap();
-        assert!(!error.contains(MAYBE_SENT), "{error}");
+        assert!(!error.raw().contains(MAYBE_SENT), "{error:?}");
     }
 }
 
@@ -327,7 +336,7 @@ async fn non_json_or_oversized_auth_success_disables_route() {
         let rig = Rig::new("").await;
         rig.backend.lock().unwrap().fail = Some((200, body));
         let done = run(&rig.hub).await;
-        assert!(done.error.unwrap().contains("forbidden"));
+        assert!(done.error.unwrap().raw().contains("forbidden"));
         assert!(rig.hub.routes().await.unwrap()[0].disabled.is_some());
     }
 }

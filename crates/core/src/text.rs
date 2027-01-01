@@ -5,6 +5,53 @@ use std::borrow::Cow;
 
 use crate::room::SYMBOLS;
 
+/// Text from a client or agent. Serialization preserves the original, never the display form.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct ExternalText(String);
+
+impl ExternalText {
+    /// For people. The output medium still handles its own escaping.
+    pub fn shown(&self) -> Cow<'_, str> {
+        reveal(&self.0)
+    }
+
+    /// For storage, delivery and matching, not for display.
+    pub fn raw(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ExternalText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExternalText(..)")
+    }
+}
+
+impl From<String> for ExternalText {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl From<&str> for ExternalText {
+    fn from(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+}
+
+impl PartialEq<String> for ExternalText {
+    fn eq(&self, other: &String) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<&str> for ExternalText {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
 /// The tags after U+1F3F4 in the flags of England, Scotland and Wales.
 const FLAG_TAGS: [&str; 3] = [
     "\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",

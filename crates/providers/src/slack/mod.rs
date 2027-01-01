@@ -59,7 +59,7 @@ impl Slack {
         })
         .await
         .map_err(|_| ProviderError::Failed("cannot load the Slack bot token".into()))?
-        .map_err(ProviderError::Failed)?
+        .map_err(|err| ProviderError::Failed(err.into()))?
         .ok_or_else(|| {
             ProviderError::Failed(
                 "no Slack bot token for this home: run `nunchi login slack`".into(),
@@ -92,26 +92,27 @@ where
             sleep(settings.poll).await;
             read().await
         };
-        let snapshot = match timeout_at(deadline, next).await {
-            Ok(Ok(snapshot)) => snapshot,
-            stopped => {
-                let answered = !thread.is_empty();
-                for text in thread.flush() {
-                    sink.emit(ProviderEvent::Progress(text))?;
-                }
-                return Err(match stopped {
+        let snapshot =
+            match timeout_at(deadline, next).await {
+                Ok(Ok(snapshot)) => snapshot,
+                stopped => {
+                    let answered = !thread.is_empty();
+                    for text in thread.flush() {
+                        sink.emit(ProviderEvent::Progress(text.into()))?;
+                    }
+                    return Err(match stopped {
                     Ok(Err(ProviderError::Failed(why))) => ProviderError::Failed(format!(
-                        "{why}; the task is already in Slack, so check its thread before sending \
-                         it again"
-                    )),
+                        "{}; the task is already in Slack, so check its thread before sending \
+                         it again", why.raw()
+                    ).into()),
                     Ok(Err(error)) => error,
                     _ => expired(settings, answered),
                 });
-            }
-        };
+                }
+            };
         let update = thread.update(Instant::now(), snapshot);
         for text in update.progress {
-            sink.emit(ProviderEvent::Progress(text))?;
+            sink.emit(ProviderEvent::Progress(text.into()))?;
         }
         if let Some(reply) = update.reply {
             if reply.is_empty() {
@@ -119,7 +120,7 @@ where
                     "the assistant finished without any text; check the Slack thread".into(),
                 ));
             }
-            return sink.emit(ProviderEvent::Reply(reply));
+            return sink.emit(ProviderEvent::Reply(reply.into()));
         }
     }
 }
@@ -130,10 +131,13 @@ fn expired(settings: &Settings, answered: bool) -> ProviderError {
     } else {
         "no answer in Slack"
     };
-    ProviderError::Failed(format!(
-        "{what} within {} seconds; check the Slack channel before sending the task again",
-        settings.max_wait.as_secs_f64()
-    ))
+    ProviderError::Failed(
+        format!(
+            "{what} within {} seconds; check the Slack channel before sending the task again",
+            settings.max_wait.as_secs_f64()
+        )
+        .into(),
+    )
 }
 
 #[async_trait]
@@ -160,7 +164,7 @@ impl Provider for Slack {
     async fn send(&self, task: OutboundTask, sink: EventSink) -> Result<(), ProviderError> {
         let settings = &self.settings;
         let deadline = Instant::now() + settings.max_wait;
-        let message = Outgoing::new(&settings.address(), &task.prompt)?;
+        let message = Outgoing::new(&settings.address(), task.prompt.raw())?;
         let post = async {
             let client = self.client().await?;
             let ts = client.post(&settings.channel, &message.text).await?;
