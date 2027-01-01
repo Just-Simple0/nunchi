@@ -190,19 +190,17 @@ fn start_job(command: &Command) -> anyhow::Result<Option<Log>> {
             anyhow::ensure!(!agent.contains('/'), "invalid agent id");
             Job::Inbox(agent.clone())
         }
-        // The bridge starts its log only after the read-only runtime check.
+        Command::Dots(dots::Command::Serve { launchd: true }) => dots::job(),
         _ => return Ok(None),
     };
-    job_log(&job, &nunchi_core::home_dir()?).map(Some)
-}
-
-fn job_log(job: &Job, home: &Path) -> anyhow::Result<Log> {
-    nunchi_core::prepare_home(home)?;
-    let removed = Instance::remove(job, home);
-    let log = Log::open(&job.log_path(home))?;
+    let home = nunchi_core::home_dir()?;
+    nunchi_core::prepare_home(&home)?;
+    // Before anything else can fail, so a run that never gets its socket leaves no record.
+    let removed = Instance::remove(&job, &home);
+    let log = Log::open(&job.log_path(&home))?;
     log.record_panics();
     removed.inspect_err(|err| log.error(&format!("{err:#}")))?;
-    Ok(log)
+    Ok(Some(log))
 }
 
 async fn run(cli: Cli, log: Option<Log>) -> anyhow::Result<ExitCode> {

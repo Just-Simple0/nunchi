@@ -1,4 +1,4 @@
-//! Runs the real binary with `--launchd` outside launchd. Only preflight leaves no log.
+//! Runs the real binary with `--launchd` outside launchd: it must fail, and say why in its log.
 
 #[path = "../src/dots/versions/pins.rs"]
 mod pins;
@@ -54,24 +54,18 @@ fn job_that_gets_no_socket_removes_the_record_of_its_last_run() {
 }
 
 #[test]
-fn bridge_without_runtime_leaves_home_and_previous_record_untouched() {
+fn bridge_without_runtime_says_why_and_touches_no_bridge_state() {
     let home = tempfile::tempdir().unwrap();
-    let record = home.path().join("run/bridge-dots");
-    std::fs::create_dir(home.path().join("run")).unwrap();
-    std::fs::write(&record, "1 1").unwrap();
-    std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o750)).unwrap();
     std::fs::write(
         home.path().join("config.toml"),
         "[agents.dots]\ntransport='official'\npublic_base_url='https://x.example'\nredirect_uri=''",
     )
     .unwrap();
     failed_run(home.path(), &["dots", "serve", "--launchd"]);
-    assert_eq!(
-        home.path().metadata().unwrap().permissions().mode() & 0o777,
-        0o750
-    );
-    assert_eq!(std::fs::read_to_string(record).unwrap(), "1 1");
-    assert!(!home.path().join("logs").exists());
+    // launchd discards stderr, so this line is all a person gets to see.
+    let failure = log(home.path(), "bridge-dots.log");
+    assert_eq!(failure.lines().count(), 1);
+    assert!(failure.contains("install dots-bridge first"), "{failure}");
     assert!(!home.path().join("dots").exists());
 }
 

@@ -106,17 +106,10 @@ fn dispatch(command: Command, home: &Path, store: Arc<dyn SecretStore>) -> anyho
             Ok(())
         }
         Command::Serve { launchd } => {
-            // Protect launchd's descriptor from the probe as well as Keychain children.
-            // Defer reporting a handover error until after the read-only preflight.
+            // Neither the version check nor the Keychain child may inherit launchd's socket.
             let adopted = launchd.then(|| crate::launchd::listener(settings.port));
             launcher::require_runtime(home, &settings)?;
-            let Some(socket) = adopted else {
-                return serve(home, &settings, &*store, None);
-            };
-            let log = crate::job_log(&job(), home)?;
-            socket
-                .and_then(|socket| serve(home, &settings, &*store, Some(socket)))
-                .inspect_err(|err| log.error(&format!("{err:#}")))
+            serve(home, &settings, &*store, adopted.transpose()?)
         }
         Command::Revoke => {
             launcher::require_runtime(home, &settings)?;

@@ -76,9 +76,9 @@ ChatGPT ─▶ Tailscale Funnel https://<기기>.<tailnet>.ts.net (443) ─┬�
 - 소켓 디렉터리 소유자를 확인할 때는 기존 잠금 파일에 있던 `rustix`의 `getuid`를 써.
 
 ## 3. 사이드카 설치와 키
-- `nunchi dots serve`와 `nunchi dots revoke`는 홈 권한을 바꾸거나 잠금 파일을 만들거나 DB와 키를 읽기 전에 샌드박스 안에서 설치 정보를 확인해.
+- `nunchi dots serve`와 `nunchi dots revoke`는 잠금 파일을 만들거나 DB와 키를 읽기 전에 샌드박스 안에서 설치 정보를 확인해.
   `nunchi service install`에 Dots를 포함하면 다른 비서의 토큰을 읽거나 설치를 바꾸기 전에 같은 검사를 해.
-  이 검사에서 거절되면 launchd로 실행해도 로그 파일이나 실행 기록을 바꾸지 않아.
+  launchd로 띄웠을 때 거절된 이유는 `$NUNCHI_HOME/logs/bridge-dots.log`에 남아. 이때도 브리지의 폴더, DB, 키는 건드리지 않아.
   `dots-bridge`의 `direct_url.json`에 기록된 Git 커밋은 CI가 설치하는 커밋과, `uvicorn`과 `h11`의 버전은 이 빌드의 의존성 목록과 같아야 해.
   하나라도 다르거나 확인할 수 없으면 아래 절차대로 가상환경을 다시 만들어. `installed.txt`를 고쳐도 달라지지 않아.
   브리지 저장소와 연결 제한이 내부 구현에 의존하는 이 세 패키지만 비교해. 다른 기종에서 따로 만드는 목록도 이 셋은 같아야 하지만 나머지 의존성은 달라도 돼. 설치 정보 비교로 파일 변조까지 알아낼 수는 없어.
