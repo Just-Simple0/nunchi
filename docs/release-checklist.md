@@ -49,8 +49,8 @@ echo "audit exit $?"
      ```bash
      lsof -a -p "$(lsof -t "${NUNCHI_HOME:-$HOME/.nunchi}/daemon.lock")" -d txt -Fn | sed -n 's|^n\(.*/nunchi\)|\1|p'
      ```
-   - **원장 스키마:** 스키마가 같으면 원장은 그대로 두고, 옛 바이너리 복사본으로 4번부터 다시 하면 되돌아가. 새 버전이 스키마를 올렸으면 옛 바이너리는 그 원장을 열지 못해서, 옛 바이너리와 올리기 전의 원장 복사본이 둘 다 필요해. `idempotency_key`가 들어간 빌드(#34)는 데몬이 처음 뜰 때 스키마를 3에서 4로, 방이 들어간 빌드(#95)는 5로, 답 넘기기가 들어간 빌드(#96)는 6으로, 자동으로 넘기기가 들어간 빌드(#97)는 7로, 비서끼리 부탁하기가 들어간 0.3.0(#106)은 8로 저절로 올려. 8은 부탁 표(`agent_requests`)와 부탁하는 비서별 스위치(`request_senders`)를 더해. 0.3.1은 스키마 8 그대로라, 0.3.1에서 0.3.0으로 돌아갈 때는 옛 바이너리만 있으면 돼.
-   - **원장 복사:** 0.2.0 이하(원장 스키마 7 이하)에서 올릴 때는 [install.ko.md](install.ko.md#업데이트)의 업데이트 안내에 있는 명령을 써. 검사까지 통과해야 `backup ok`가 나와. 0.3.0에서 0.3.1로 올릴 때는 복사하지 않아도 되고, 그 명령은 스키마 8 원장을 일부러 거절해. 그 밖의 경우에는 `(umask 077; sqlite3 "$NUNCHI_HOME/ledger.db" ".backup '<원장 복사본>'")`로 복사하고(데몬이 떠 있어도 돼), `sqlite3 'file:<원장 복사본>?mode=ro&immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`이 `ok`와 지금 스키마 번호를 내는지 봐. 아니면 설치하지 마. 이때 복사본 경로에는 영문, 숫자, `/`, `.`, `_`, `-`만 써. `?`, `#`, `%`가 있으면 검사가 다른 파일을 볼 수 있어.
+   - **원장 스키마:** 스키마가 같으면 원장은 그대로 두고, 옛 바이너리 복사본으로 4번부터 다시 하면 되돌아가. 새 버전이 스키마를 올렸으면 옛 바이너리는 그 원장을 열지 못해서, 옛 바이너리와 올리기 전의 원장 복사본이 둘 다 필요해. `idempotency_key`가 들어간 빌드(#34)는 데몬이 처음 뜰 때 스키마를 3에서 4로, 방이 들어간 빌드(#95)는 5로, 답 넘기기가 들어간 빌드(#96)는 6으로, 자동으로 넘기기가 들어간 빌드(#97)는 7로, 비서끼리 부탁하기가 들어간 0.3.0(#106)은 8로 저절로 올려. 8은 부탁 표(`agent_requests`)와 부탁하는 비서별 스위치(`request_senders`)를 더해. 0.3.1과 0.3.2는 스키마 8 그대로라, 이 버전들 사이에서 0.3.0까지 돌아갈 때는 옛 바이너리만 있으면 돼.
+   - **원장 복사:** 0.2.0 이하(원장 스키마 7 이하)에서 올릴 때는 [install.ko.md](install.ko.md#업데이트)의 업데이트 안내에 있는 명령을 써. 검사까지 통과해야 `backup ok`가 나와. 0.3.0 이상에서 0.3.2로 올릴 때는 복사하지 않아도 되고, 그 명령은 스키마 8 원장을 일부러 거절해. 그 밖의 경우에는 `(umask 077; sqlite3 "$NUNCHI_HOME/ledger.db" ".backup '<원장 복사본>'")`로 복사하고(데몬이 떠 있어도 돼), `sqlite3 'file:<원장 복사본>?mode=ro&immutable=1' 'PRAGMA integrity_check; PRAGMA user_version'`이 `ok`와 지금 스키마 번호를 내는지 봐. 아니면 설치하지 마. 이때 복사본 경로에는 영문, 숫자, `/`, `.`, `_`, `-`만 써. `?`, `#`, `%`가 있으면 검사가 다른 파일을 볼 수 있어.
    - 복사본에는 작업 내용이 그대로 들어 있으니 나만 읽을 수 있는 폴더(`chmod 700`)에 두고, 되돌릴 일이 없어지면 지워. 데몬을 다시 켜면 돌던 자동 넘기기는 멈추고 이어지지 않아.
 4. `cargo build --release --locked -p nunchi-cli`로 빌드하고, 저장소 루트에서 아래를 실행해. `ref`는 지금부터 돌아야 할 바이너리야. 빌드하지 않고 받은 파일이면 그 절대 경로를 넣어. 8번까지 이 터미널에서 이어서 해.
    ```bash
@@ -65,17 +65,17 @@ echo "audit exit $?"
 6. 모든 프로세스가 응답하는지 봐.
    - **`nunchi service`:** `"$home/bin/nunchi" service status`의 종료 코드가 0이고, 데몬과 설치한 비서가 빠짐없이 나오고, 모두 `answering=true`여야 해.
    - **터미널:** `service status`는 터미널에서 띄운 프로세스를 보지 않아. 설치한 서비스가 없으면 종료 코드 0으로 끝나지만 확인해 주는 건 없어. 대신 `"$ref" agents`에 비서가 나오는지 보고, serve마다 `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/v1/ping`을 불러 봐(Duet은 `http://127.0.0.1:8788/duet/mcp`). 토큰 없이 불렀으니 `401`이면 응답하는 거야. Dots는 `"$ref" dots subscriptions`가 오류 없이 끝나야 해.
-7. 돌고 있는 파일이 `ref`와 같은지 봐. 나온 해시가 모두 같아야 해.
+7. 돌고 있는 파일이 `ref`와 같은지 봐. 나온 해시가 모두 같아야 해. Dots 브리지는 `nunchi`가 아니라 Python으로 돌아서 여기 나오지 않아. 4번에서 `ref`로 띄웠고 6번을 통과했으면 돼.
    - **`nunchi service`:** `shasum -a 256 "$ref" "$home/bin/nunchi"`
-   - **터미널:** `ref`와 이 홈의 데몬, serve마다 한 줄씩 나와야 해. MCP 클라이언트도 다시 켜.
+   - **터미널:** `ref`와 이 홈의 데몬, inbox serve마다 한 줄씩 나와야 해. MCP 클라이언트도 다시 켜.
      ```bash
      shasum -a 256 "$ref"
-     lsof -nPt -iTCP:8787,8788 -sTCP:LISTEN "$home/daemon.lock" "$home/dots/bridge.lock" 2>/dev/null | while read -r pid; do shasum -a 256 "$(ps -ww -o comm= -p "$pid")"; done
+     lsof -nPt -iTCP:8787,8788 -sTCP:LISTEN "$home/daemon.lock" 2>/dev/null | while read -r pid; do shasum -a 256 "$(ps -ww -o comm= -p "$pid")"; done
      ```
 8. `"$ref" --version`이 맞는 버전인지 보고, `"$ref" ask --wait echo "확인"`으로 왕복을 확인해. 출력에 `completed`가 있어야 해.
 
 ### 0.3.0(비서끼리 부탁하기)으로 올릴 때
-0.2.0 이하에서 올리면(0.3.1로 바로 올려도 같아) 부탁은 모든 비서에서 꺼져 있어. 순서대로 해. 앞 단계가 끝나기 전에는 부탁을 켜지 마.
+0.2.0 이하에서 올리면(0.3.1이나 0.3.2로 바로 올려도 같아) 부탁은 모든 비서에서 꺼져 있어. 순서대로 해. 앞 단계가 끝나기 전에는 부탁을 켜지 마.
 
 1. **올리기:** 위 1~4번대로 진행 중인 작업을 끝내고, 원장과 옛 바이너리를 복사하고, 띄운 방식에 맞춰 데몬과 모든 inbox serve를 함께 바꿔. 하나라도 옛 서버로 남으면 그 서버는 누가 부탁했는지 보여 주지 않아.
 2. **확인:** 위 6~8번을 띄운 방식에 맞는 쪽으로 확인해(`nunchi service`는 상태와 해시, 터미널은 경로·해시·버전과 serve 응답, 둘 다 버전과 echo 왕복). 모두 통과해야 다음으로 가.
@@ -88,7 +88,7 @@ echo "audit exit $?"
 ### 예전 버전으로 되돌리기
 0.3.0에서 0.2.0으로 돌아가는 순서야. 0.2.0 바이너리와, **올리기 전에** 만든 원장 복사본이 둘 다 있어야 해. 0.2.0은 스키마 8 원장을 열지 못해. 되돌리면 복사한 뒤의 것은 쓸 수 없어: 새 작업과 답, 기록, 경로 차단, 부탁과 비서별 스위치.
 
-0.3.1도 스키마 8이라 같은 순서야. 명령에서는 `new_bin`에 지금 쓰는 버전의 바이너리 경로만 넣고, 설명의 0.3.0은 지금 쓰는 버전으로 읽어. 원장 복사본 이름은 0.3.1로 바로 올렸어도 `ledger-before-0.3.0.db`니 `copy=` 줄은 바꾸지 마. 0.3.1에서 0.3.0으로만 돌아갈 때는 이 순서 말고, 0.3.0 바이너리로 위 설치 4번부터 하면 돼.
+0.3.1과 0.3.2도 스키마 8이라 같은 순서야. 명령에서는 `new_bin`에 지금 쓰는 버전의 바이너리 경로만 넣고, 설명의 0.3.0은 지금 쓰는 버전으로 읽어. 원장 복사본 이름은 0.3.1이나 0.3.2로 바로 올렸어도 `ledger-before-0.3.0.db`니 `copy=` 줄은 바꾸지 마. 0.3.2에서 0.3.1이나 0.3.0으로, 또는 0.3.1에서 0.3.0으로만 돌아갈 때는 이 순서 말고, 그 버전의 바이너리로 위 설치 4번부터 하면 돼.
 
 **3번부터는 한 단계라도 적힌 대로 되지 않으면 거기서 멈추고 아래 [그만두기](#그만두기)로 가.** 아무것도 새로 켜거나 지우지 마. 0.3.0을 그냥 켜면 옛 복사본을 새 원장으로 올려 버릴 수 있어.
 
@@ -211,13 +211,13 @@ echo "audit exit $?"
 
 1. `Cargo.toml`의 `[workspace.package]` 버전을 올리고 `Cargo.lock`도 맞춰서 PR로 `main`에 병합해. `main`의 CI와 Audit이 통과했는지 봐.
 2. 예행연습이 통과했는지 봐. 워크플로, 설치 스크립트, 패키징 스크립트, `about.toml`, `deny.toml`, `Cargo.toml`, `Cargo.lock`을 고친 PR에서는 Release가 저절로 돌아. 버전을 올린 PR도 여기에 들어가. 그 뒤에 Rust 코드가 더 병합됐으면 Actions의 Release에서 "Run workflow"로 `main`을 골라 한 번 더 돌려. 둘 다 같은 방법으로 두 파일을 만들어 실행해 보고, 릴리스와 출처 증명은 만들지 않아. `no Rosetta` 경고가 나오면 x86_64 파일은 실행해 보지 못한 거야. 태그로 돌 때는 경고로 넘어가지 않고 멈춰.
-3. 릴리스할 커밋을 적어 두고 그 커밋에 태그를 달아 올려. 태그가 버전과 다르거나 커밋이 `main`에 없으면 멈춰.
+3. 릴리스할 커밋을 적어 두고 그 커밋에 태그를 달아 올려. 태그가 버전과 다르거나 커밋이 `main`에 없으면 멈춰. `v0.1.0`은 실제 버전으로 바꾸고, `echo`가 보여 준 커밋은 4번에서 쓰니 적어 둬.
 
    ```bash
    git fetch origin
    commit=$(git rev-parse origin/main)
-   echo "$commit"                # 4번에서 써
-   git tag v0.1.0 "$commit"      # 실제 버전으로 바꿔
+   echo "$commit"
+   git tag v0.1.0 "$commit"
    git push origin v0.1.0
    ```
 4. 워크플로가 끝나면 초안을 새 폴더에 받아 확인해. `gh auth login`으로 로그인돼 있어야 해. 파일은 압축 파일 2개와 `SHA256SUMS`야. 태그가 아직 3번에서 적어 둔 커밋을 가리키는지도 봐. 하나라도 다르면 공개하지 마.
@@ -236,8 +236,9 @@ echo "audit exit $?"
    tar -xzf nunchi-aarch64-apple-darwin.tar.gz
    nunchi-aarch64-apple-darwin/nunchi --version
    tar -xzf nunchi-x86_64-apple-darwin.tar.gz
-   arch -x86_64 nunchi-x86_64-apple-darwin/nunchi --version   # Rosetta가 있는 Mac에서
+   arch -x86_64 nunchi-x86_64-apple-darwin/nunchi --version
    ```
+   마지막 줄은 Rosetta가 있는 Mac에서만 돼.
    압축 파일에는 `nunchi`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `LICENSES-CRATES.txt`, `LICENSES-RUST-STD.html`이 있어야 해.
 5. 초안의 `TODO: release notes`를 실제 내용으로 바꾸고, GitHub에서 "Publish release"를 눌러. 최신 버전으로 표시해야 설치 스크립트가 받아 가. `0.2.0-rc.1` 같은 시험판은 pre-release로 표시되고, `NUNCHI_VERSION`을 적은 사람만 받아.
 6. 공개한 뒤 실제 주소로 설치해 봐. 쓰던 파일을 건드리지 않게 임시 폴더에 넣고, 셸 시작 파일도 고치지 않게 해.

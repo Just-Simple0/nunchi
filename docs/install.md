@@ -7,21 +7,20 @@ The basic install command is in the [README](../README.md#install).
 ## Options
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.2 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 ## What this checks and what it doesn't
 
 The script aborts if the downloaded archive's SHA-256 doesn't match `SHA256SUMS` from the same release. That catches corrupted downloads, not a compromised release where both files were swapped, and it doesn't verify the install script itself. Files fetched with `curl` don't get macOS's quarantine flag, so macOS skips its first-run check. That makes the checksum and the provenance check below worth doing.
 
-To verify that an archive came from this repository's release workflow, download and verify it with the [GitHub CLI](https://cli.github.com) instead of the install script, then unpack it yourself. You need to be logged into GitHub. Downloading through a browser may trigger macOS to block the unsigned binary. On Intel Macs, replace `aarch64` with `x86_64`.
+To verify that an archive came from this repository's release workflow, download and verify it with the [GitHub CLI](https://cli.github.com) instead of the install script, then unpack it yourself. You need to be logged into GitHub, so run `gh auth login` once if you haven't. In the last line, replace `v0.3.2` with the version you downloaded. Downloading through a browser may trigger macOS to block the unsigned binary. On Intel Macs, replace `aarch64` with `x86_64`.
 
 ```bash
-gh auth login   # first time only
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.1   # replace with the downloaded version
+  --source-ref refs/tags/v0.3.2
 ```
 
 Attestation doesn't prove the code is safe. It only proves where and from which commit the binary was built.
@@ -63,14 +62,14 @@ To go back to the version you had, follow the [release checklist](release-checkl
 
 Everything recorded after the backup is lost, and unfinished inbox tasks in it may be handed out again.
 
-### Coming from 0.3.0
+### Coming from 0.3.0 or 0.3.1
 
-Your history is already in the format 0.3.1 uses (ledger schema 8), so no backup is required. Don't run the backup command above: it refuses this ledger by design. Go straight to installing the new version.
+Your history is already in the format 0.3.2 uses (ledger schema 8), so no backup is required. Don't run the backup command above: it refuses this ledger by design. Go straight to installing the new version.
 
-To go back, install 0.3.0 again and restart the same way as after an update. Leave the ledger where it is. If you installed to a custom directory, set `NUNCHI_INSTALL_DIR` to it here too.
+To go back, install the version you had again and restart the same way as after an update. The command below is for 0.3.1; if you had 0.3.0, write that instead. Leave the ledger where it is. If you installed to a custom directory, set `NUNCHI_INSTALL_DIR` to it here too.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 sh
 ```
 
 ### Installing the new version

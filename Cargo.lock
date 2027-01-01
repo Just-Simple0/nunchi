@@ -1592,7 +1592,7 @@ dependencies = [
 
 [[package]]
 name = "nunchi-cli"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1623,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "nunchi-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "rusqlite",
@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "nunchi-mcp"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "getrandom 0.3.4",
@@ -1657,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "nunchi-providers"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "axum",
@@ -1689,7 +1689,7 @@ dependencies = [
 
 [[package]]
 name = "nunchi-web"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "async-trait",
  "axum",

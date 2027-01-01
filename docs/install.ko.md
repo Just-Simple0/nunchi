@@ -7,21 +7,20 @@
 ## 옵션
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.2 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 ## 확인되는 것과 안 되는 것
 
 스크립트는 받은 파일의 SHA-256이 릴리스의 `SHA256SUMS`와 다르면 설치하지 않아. 전송 중에 깨진 파일은 걸러 내지만, 체크섬도 같은 릴리스에서 받으니 누가 릴리스를 통째로 바꿔치기하면 막지 못해. 설치 스크립트 자체도 확인해 주지 않아. curl로 받은 파일에는 macOS의 격리(quarantine) 표시가 붙지 않아서, macOS가 처음 실행할 때 하는 검사도 거치지 않아. 그래서 체크섬과 아래의 출처 증명이 중요해.
 
-파일이 이 저장소의 릴리스 워크플로에서 만들어졌는지까지 보려면 설치 스크립트 대신 [GitHub CLI](https://cli.github.com)로 받아 확인한 뒤 풀어서 써. GitHub에 로그인해야 확인할 수 있어. 브라우저로 받으면 macOS가 서명 없는 파일이라며 실행을 막을 수 있어. Intel Mac이면 파일 이름의 `aarch64`를 `x86_64`로 바꿔.
+파일이 이 저장소의 릴리스 워크플로에서 만들어졌는지까지 보려면 설치 스크립트 대신 [GitHub CLI](https://cli.github.com)로 받아 확인한 뒤 풀어서 써. GitHub에 로그인해야 확인할 수 있으니, 처음이면 `gh auth login`을 한 번 실행해. 마지막 줄의 `v0.3.2`는 받은 버전으로 바꿔. 브라우저로 받으면 macOS가 서명 없는 파일이라며 실행을 막을 수 있어. Intel Mac이면 파일 이름의 `aarch64`를 `x86_64`로 바꿔.
 
 ```bash
-gh auth login   # 처음 한 번만
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.1   # 받은 버전으로 바꿔
+  --source-ref refs/tags/v0.3.2
 ```
 
 이 확인도 코드가 안전하다는 뜻은 아니야. 어디서 어떤 커밋으로 빌드했는지만 알려 줘.
@@ -63,14 +62,14 @@ gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nun
 
 백업 뒤에 기록한 것은 모두 사라지고, 백업할 때 끝나지 않았던 inbox 작업은 다시 넘어갈 수 있어.
 
-### 0.3.0에서 올릴 때
+### 0.3.0이나 0.3.1에서 올릴 때
 
-기록은 이미 0.3.1이 쓰는 형식(원장 스키마 8)이라 백업은 꼭 하지 않아도 돼. 위의 백업 명령은 실행하지 마. 이 원장은 일부러 거절해. 바로 새 버전을 설치해.
+기록은 이미 0.3.2가 쓰는 형식(원장 스키마 8)이라 백업은 꼭 하지 않아도 돼. 위의 백업 명령은 실행하지 마. 이 원장은 일부러 거절해. 바로 새 버전을 설치해.
 
-되돌리려면 0.3.0을 다시 설치하고 업데이트한 뒤와 같은 방법으로 다시 시작해. 원장은 그대로 둬. 다른 폴더에 설치했다면 여기에도 `NUNCHI_INSTALL_DIR`로 그 폴더를 적어.
+되돌리려면 쓰던 버전을 다시 설치하고 업데이트한 뒤와 같은 방법으로 다시 시작해. 아래 명령은 0.3.1용이야. 0.3.0을 썼으면 그 번호로 바꿔. 원장은 그대로 둬. 다른 폴더에 설치했다면 여기에도 `NUNCHI_INSTALL_DIR`로 그 폴더를 적어.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 sh
 ```
 
 ### 새 버전 설치하기

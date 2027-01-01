@@ -7,21 +7,20 @@ El comando básico de instalación está en el [README](../README.es.md#instalac
 ## Opciones
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 NUNCHI_INSTALL_DIR="$HOME/bin" sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.2 NUNCHI_INSTALL_DIR="$HOME/bin" sh
 ```
 
 ## Qué verifica y qué no
 
 El script cancela la instalación si el SHA-256 del archivo descargado no coincide con `SHA256SUMS` de la misma publicación. Eso detecta archivos dañados en tránsito, pero no una publicación comprometida en la que se hayan reemplazado ambos archivos, y tampoco verifica el propio script de instalación. Los archivos bajados con `curl` no llevan la marca de cuarentena de macOS, así que el sistema omite su comprobación inicial. Por eso importan la suma de verificación y la comprobación de procedencia que se explica a continuación.
 
-Si quieres comprobar que el archivo salió del flujo de publicación de este repositorio, descárgalo y verifícalo con [GitHub CLI](https://cli.github.com) en lugar del script y descomprímelo manualmente. Necesitas iniciar sesión en GitHub. Si lo bajas con el navegador, macOS puede bloquear el binario sin firma. En Mac con Intel, cambia `aarch64` por `x86_64`.
+Si quieres comprobar que el archivo salió del flujo de publicación de este repositorio, descárgalo y verifícalo con [GitHub CLI](https://cli.github.com) en lugar del script y descomprímelo manualmente. Necesitas iniciar sesión en GitHub: la primera vez, ejecuta `gh auth login`. En la última línea, cambia `v0.3.2` por la versión que descargaste. Si lo bajas con el navegador, macOS puede bloquear el binario sin firma. En Mac con Intel, cambia `aarch64` por `x86_64`.
 
 ```bash
-gh auth login   # solo la primera vez
 gh release download --repo Just-Simple0/nunchi --pattern nunchi-aarch64-apple-darwin.tar.gz
 gh attestation verify nunchi-aarch64-apple-darwin.tar.gz --repo Just-Simple0/nunchi \
   --signer-workflow Just-Simple0/nunchi/.github/workflows/release.yml \
-  --source-ref refs/tags/v0.3.1   # cambia por la versión descargada
+  --source-ref refs/tags/v0.3.2
 ```
 
 Esta verificación no garantiza que el código sea seguro. Solo confirma dónde y desde qué commit se compiló el binario.
@@ -63,14 +62,14 @@ Para volver a la versión que tenías, sigue la [lista de publicación](release-
 
 Se pierde todo lo registrado después de la copia, y las tareas de inbox que estaban sin terminar pueden entregarse otra vez.
 
-### Si vienes de 0.3.0
+### Si vienes de 0.3.0 o 0.3.1
 
-Tu historial ya está en el formato que usa 0.3.1 (esquema 8 del registro), así que no hace falta una copia de seguridad. No ejecutes el comando de copia de arriba: rechaza este registro a propósito. Instala directamente la versión nueva.
+Tu historial ya está en el formato que usa 0.3.2 (esquema 8 del registro), así que no hace falta una copia de seguridad. No ejecutes el comando de copia de arriba: rechaza este registro a propósito. Instala directamente la versión nueva.
 
-Para volver atrás, instala de nuevo 0.3.0 y reinicia igual que después de actualizar. Deja el registro donde está. Si instalaste en otra carpeta, indícala aquí también con `NUNCHI_INSTALL_DIR`.
+Para volver atrás, instala de nuevo la versión que tenías y reinicia igual que después de actualizar. El comando de abajo es para 0.3.1; si tenías 0.3.0, pon ese número. Deja el registro donde está. Si instalaste en otra carpeta, indícala aquí también con `NUNCHI_INSTALL_DIR`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.0 sh
+curl -fsSL https://raw.githubusercontent.com/Just-Simple0/nunchi/main/install.sh | NUNCHI_VERSION=0.3.1 sh
 ```
 
 ### Instalar la versión nueva
